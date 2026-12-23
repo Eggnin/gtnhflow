@@ -1,0 +1,24 @@
+package com.gtnhflow.api.publicapi.task;
+
+import java.util.Optional;
+
+import com.gtnhflow.api.publicapi.action.ActionOutcome;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
+import com.gtnhflow.api.publicapi.perception.WorldPerception;
+
+/**
+ * Read-only runtime context supplied to a {@link FlowTask} when requesting its next action intent.
+ */
+public interface TaskExecutionView {
+
+    SessionId sessionId();
+
+    TaskGeneration generation();
+
+    WorldPerception perception();
+
+    Optional<ActionOutcome> lastOutcome();
+
+    long nowMonotonicNanos();
+}

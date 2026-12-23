@@ -32,6 +32,33 @@
 
 ## 更新记录
 
+## [2026-12-24] 搭建 GTNH 2.9.2 多模块 RFG 工程骨架、`platform-api` 纯契约层与 `B01` 架构测试
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：根目录构建文件、`platform-api`（`api-public` / `api-internal`）、`app-bootstrap`、其余 7 个模块的空壳 `build.gradle.kts`、`docs`（`CHANGELOG.md`）
+- **变更类型**：`新建模块`
+- **变更摘要**：
+  - **锁定目标 GTNH 2.9.2 构建基线**（实测自本地 `GTNH-2.9.2` 实例并记录于 `gradle.properties`）：Minecraft `1.7.10`、Forge `10.13.4.1614`（Forge-LWJGL3）、LWJGL3ify `3.1.0`（LWJGL `3.4.3`）、UniMixins `0.3.1`、GTNHLib `0.11.58`；构建采用官方 `GTNewHorizons/ExampleMod1.7.10` 体系（Gradle `9.7.1`、`com.gtnewhorizons.gtnhsettingsconvention 2.0.37` / `gtnhconvention` + RFG `2.0.10`、Gradle Daemon JDK `25.0.5.1`、Jabel / `--release 8` 输出 Java 8 字节码 `major=52`）；同时登记了 GTNH 2.9.2 关键外部模组版本清单（Waila `1.19.36`、HoloInventory `2.5.18-GTNH`、FindIt `1.4.8`、NEI `2.8.176-GTNH`、GT5U `5.09.54.277`、AE2 `rv3-beta-1104-GTNH`、ModularUI `1.3.4` / ModularUI2 `2.3.97-1.7.10`、StorageDrawers `2.2.31-GTNH`、JABBA `1.5.25`）。
+  - **落地 9 模块（10 Gradle 子项目）物理依赖隔离**（`specs/platform-core.md` §6）：`platform-api-public` 零项目依赖与零外部主依赖；`platform-api-internal` 仅依赖 `platform-api-public`；`platform-diagnostics` / `platform-ui` / `feature-crafting` 仅依赖 `platform-api-public`（物理不可见 `api-internal`）；`platform-runtime` / `platform-perception` / `platform-motor` / `platform-mixins` 仅依赖 `platform-api-public` + `platform-api-internal` 且彼此互不可见；`app-bootstrap` 作为唯一装配点启用 `gtnhconvention` 并提供 `-PgtnhflowEnableCraftingPlugin=false` 零插件开关；根目录提供 `verifyModuleBoundaries` 任务校验物理依赖图与无环约束。
+  - **完成 `platform-api` 纯契约层（零实现、零游戏对象、零 IO、零业务词汇）**：
+    - `platform-api-public`（74 个文件）：`id/`（`WorldKey`、`SessionId`、`DimensionId`、`TaskId`、`TaskGeneration`、`StepId`、`ActionId`、`ResourceKey`、`TargetRef`、`ContainerSessionId`、`AsyncRequestVersion`）、`model/`（`BlockPos3`、`BlockFace`、`NbtDigest`、`ItemKey`、`FluidKey`、`SlotPresence`、`SlotSnapshot`、`FluidSlotSnapshot`、`EvidenceState`、`EvidenceValue`、`TelemetrySource`、`SnapshotStamp`）、`action/`（`ActionKind`、`ExecutionMode`、`ActionOutcomeState`、`AccessCapability`、`ActionRequest`、`ActionOutcome`、`UnresolvedRestriction`）、`gate/`（`GateId`、`GateDecisionStatus`、`GateReason`、`GateDecision`、`GateCheckContext`、`GateCheck`、`CostComponent`、`CostVector`）、`perception/`、`diagnostics/`（含 10 类 `DiagCategory` 与健康预算接口）、`service/`（`ConfigService`、`I18nService`）、`task/`（`TaskKernel`、`FlowTask`、`FlowPlugin`、`FlowPluginContext`）、`ui/`（4 大插座、`UiThemeTokens`、`UiCommand`、`UiViewModel`、`UiSlotRegistry`、`UiKit`）。
+    - `platform-api-internal`（19 个文件）：`permit/`（`ActionPermit`、`ControlLease`、`LeaseRenewalStatus`、`PermitIssuer`）、`motor/`（`MotorService`、`MotorPrecheckResult`、`MotorExecutionReport`）、`probe/`（`ActiveProbePort`、`ProbeQuotaDecision`、`ProbeDispatchResult`）、`hook/`（`TelemetryPacketHook`、`ContainerWindowHook`、`MixinHookBinding` 等纯值载荷与转发决策）、`lifecycle/`（`PluginLifecycleHost`、`SessionLifecycleListener`）。
+  - **建立最小可启动空壳 `app-bootstrap`**（`GtnhFlowMod` `@Mod("gtnhflow")` + `mcmod.info`），仅保留 Forge 生命周期日志回调，不含业务逻辑、调度决策、渲染或静态全局服务定位器。
+  - **接入 ArchUnit `1.5.1` 跑通 `B01` 架构测试正反例**：`ArchitectureRulesSuite` 与 `ArchitectureBoundaryB01Test` 同时覆盖生产字节码合法对照与全部禁边反例（API 引 MC/IO、公共 API 泄漏内部端口、底座出现业务词、`motor` 引 `perception`、`runtime`/`ui`/`mixins` 引插件、跨插件互引、插件 `core/` 引 `ui/`/`adapter/`/第三方类、第三方类逃出 `adapter/`、插件与 UI 触碰 `api-internal`、静态可变服务定位器、模块循环依赖）。
+- **前置门禁链排查结论**：不适用（阶段 1 工程骨架与纯契约层初始化，未编写运行时/执行实现）。
+- **清理/删除的旧代码或死逻辑**：无。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，严格遵守两层世界、物理隔离、契约纯洁与零业务污染
+  - [x] 未触碰并行开发中的 `docs/ui-prototype/` 目录，未编写任何具体实现代码
+  - [x] 职责单一，`DiagnosticsSink` 契约与 `GATE_REJECT` 等 10 类事件模型已就位
+- **验证结果**：
+  - **文档审查**：已核对 `AGENTS.md`、`docs/ARCHITECTURE_RULES.md`、`docs/MODULE_MAP.md`、`docs/ROADMAP.md`、`docs/ACCEPTANCE.md`（B01–B03）与 `specs/platform-core.md`（1/2/3/6 节）。
+  - **编译与字节码测试（`B01` 通过）**：
+    - `.\gradlew.bat verifyModuleBoundaries check` 全量通过（10 模块物理依赖边界与无环检查通过；`:app-bootstrap:spotlessCheck` 与 `checkWildcardImports*` 通过；`TaskKernel`/`ActionPermit`/`GtnhFlowMod` 编译产物均为 Java 8 字节码 `major=52`）。
+    - JUnit 5 共 20 项测试全部通过（0 失败 / 0 错误 / 0 跳过）：`PlatformApiPublicContractTest` 6/6、`PlatformApiInternalContractTest` 2/2、`ArchitectureBoundaryB01Test` 12/12（1 项全量生产字节码正例 + 11 项全禁边反例）。
+    - 零插件装配编译验证 `.\gradlew.bat -PgtnhflowEnableCraftingPlugin=false :app-bootstrap:compileJava` 通过。
+  - **模拟单测**：`A/R/D` 组尚未开始（待阶段 1 后续实现 `platform-runtime` / `platform-diagnostics` 后执行）。
+  - **GTNH 2.9 实机结果**：未执行（本次仅骨架与契约层，按规范未打正式包、未部署至本地实例）。
+
 ## [2026-12-24] 游戏内终端布局与左右 NEI 留位
 - **提交 / 分支**　`main` / 待提交
 - **涉及模块**　`docs`（`platform-ui` 与 `feature-crafting` 界面评审）

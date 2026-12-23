@@ -1,0 +1,201 @@
+package com.gtnhflow.api.publicapi;
+
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+
+import com.gtnhflow.api.publicapi.action.AccessCapability;
+import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.action.ActionRequest;
+import com.gtnhflow.api.publicapi.action.ExecutionMode;
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.gate.CostComponent;
+import com.gtnhflow.api.publicapi.gate.CostVector;
+import com.gtnhflow.api.publicapi.gate.GateDecision;
+import com.gtnhflow.api.publicapi.gate.GateDecisionStatus;
+import com.gtnhflow.api.publicapi.gate.GateId;
+import com.gtnhflow.api.publicapi.gate.GateReason;
+import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.StepId;
+import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
+import com.gtnhflow.api.publicapi.id.TaskId;
+import com.gtnhflow.api.publicapi.model.BlockFace;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.EvidenceState;
+import com.gtnhflow.api.publicapi.model.EvidenceValue;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.NbtDigest;
+import com.gtnhflow.api.publicapi.model.SlotPresence;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
+import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
+
+final class PlatformApiPublicContractTest {
+
+    @Test
+    void itemKeyAndFluidKeyCompareExactNbtDigests() {
+        NbtDigest nbtA = new NbtDigest("hash-a", "{tag:1}");
+        NbtDigest nbtB = new NbtDigest("hash-b", "{tag:2}");
+
+        ItemKey plain = new ItemKey("minecraft:iron_ingot", 0);
+        ItemKey withEmptyNbt = new ItemKey("minecraft:iron_ingot", 0, NbtDigest.EMPTY);
+        ItemKey withA = new ItemKey("minecraft:iron_ingot", 0, nbtA);
+        ItemKey withB = new ItemKey("minecraft:iron_ingot", 0, nbtB);
+
+        Assertions.assertEquals(plain, withEmptyNbt);
+        Assertions.assertNotEquals(plain, withA);
+        Assertions.assertNotEquals(withA, withB);
+
+        FluidKey waterPlain = new FluidKey("water");
+        FluidKey waterNbt = new FluidKey("water", nbtA);
+        Assertions.assertNotEquals(waterPlain, waterNbt);
+    }
+
+    @Test
+    void slotSnapshotStrictlySeparatesUnknownEmptyZeroAndOccupied() {
+        ItemKey key = new ItemKey("minecraft:stone", 0);
+
+        SlotSnapshot unknown = SlotSnapshot.unknown(0);
+        SlotSnapshot empty = SlotSnapshot.empty(0);
+        SlotSnapshot zero = SlotSnapshot.zeroQuantity(0, key);
+        SlotSnapshot occupied = SlotSnapshot.occupied(0, key, 16L);
+
+        Assertions.assertEquals(SlotPresence.UNKNOWN, unknown.presence());
+        Assertions.assertFalse(unknown.isKnown());
+        Assertions.assertEquals(SlotPresence.EMPTY, empty.presence());
+        Assertions.assertTrue(empty.isKnown());
+        Assertions.assertEquals(SlotPresence.ZERO_QUANTITY, zero.presence());
+        Assertions.assertEquals(0L, zero.count());
+        Assertions.assertEquals(SlotPresence.OCCUPIED, occupied.presence());
+        Assertions.assertEquals(16L, occupied.count());
+
+        Assertions.assertThrows(IllegalArgumentException.class, () -> SlotSnapshot.occupied(0, key, 0L));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> SlotSnapshot.empty(-1));
+    }
+
+    @Test
+    void actionRequestDefensivelyCopiesMutableInputsAndIncludesTargetResource() {
+        SessionId session = new SessionId("sess-1");
+        DimensionId dim = new DimensionId(0);
+        ResourceKey targetRes = new ResourceKey("container", dim, "10,64,20");
+        ResourceKey extraRes = new ResourceKey("container", dim, "11,64,20");
+        TargetRef target = new TargetRef(session, dim, new BlockPos3(10, 64, 20), "main", 1L, targetRes);
+
+        Set<ResourceKey> mutableResources = new HashSet<ResourceKey>();
+        mutableResources.add(extraRes);
+        Map<String, String> mutableParams = new HashMap<String, String>();
+        mutableParams.put("slot", "0");
+
+        ActionRequest req = new ActionRequest(
+            new ActionId("act-1"),
+            new TaskId("task-1"),
+            TaskGeneration.INITIAL,
+            new StepId("step-1"),
+            "test-plugin",
+            ActionKind.CONTAINER_CLICK,
+            ExecutionMode.ATOMIC_PERMIT,
+            target,
+            AccessCapability.EXTRACT,
+            mutableResources,
+            mutableParams,
+            1_000_000L);
+
+        mutableResources.clear();
+        mutableParams.put("slot", "99");
+
+        Assertions.assertTrue(req.requiredResources().contains(targetRes));
+        Assertions.assertTrue(req.requiredResources().contains(extraRes));
+        Assertions.assertEquals("0", req.parameters().get("slot"));
+        Assertions.assertThrows(
+            UnsupportedOperationException.class,
+            () -> req.parameters().put("hack", "true"));
+    }
+
+    @Test
+    void costVectorComparesLexicographicallyAndRejectsUnitMismatch() {
+        CostVector preferred = new CostVector(Arrays.asList(
+            new CostComponent("priority", "rank", 0.0),
+            new CostComponent("deficit", "count", 2.0)));
+        CostVector worse = new CostVector(Arrays.asList(
+            new CostComponent("priority", "rank", 0.0),
+            new CostComponent("deficit", "count", 5.0)));
+        CostVector mismatchedUnit = new CostVector(Arrays.asList(
+            new CostComponent("priority", "rank", 0.0),
+            new CostComponent("deficit", "mb", 1.0)));
+
+        Assertions.assertTrue(preferred.compareTo(worse) < 0);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> preferred.compareTo(mismatchedUnit));
+    }
+
+    @Test
+    void evidenceSnapshotStampAndTopologyEnforceInvariants() {
+        EvidenceValue<Boolean> unknown = EvidenceValue.unknown("not_probed");
+        EvidenceValue<Boolean> na = EvidenceValue.notApplicable("idle");
+        Assertions.assertEquals(EvidenceState.UNKNOWN, unknown.state());
+        Assertions.assertTrue(na.isNotApplicable());
+
+        SnapshotStamp stamp = new SnapshotStamp(
+            new SessionId("s-1"),
+            new DimensionId(0),
+            TelemetrySource.CLIENT_WORLD,
+            1_000_000_000L,
+            42L,
+            3L);
+        Assertions.assertEquals(250L, stamp.freshnessMs(1_250_000_000L));
+        Assertions.assertEquals(0L, stamp.freshnessMs(500_000_000L));
+
+        BlockPos3 solidPos = new BlockPos3(1, 64, 1);
+        BlockPos3 unloadedPos = new BlockPos3(16, 64, 1);
+        Map<BlockPos3, BlockTopologyState> cells = new HashMap<BlockPos3, BlockTopologyState>();
+        cells.put(solidPos, BlockTopologyState.SOLID);
+        Set<BlockPos3> unloaded = new HashSet<BlockPos3>();
+        unloaded.add(unloadedPos);
+
+        SparseTopologySnapshot topology = new SparseTopologySnapshot(
+            stamp,
+            new BlockPos3(0, 60, 0),
+            new BlockPos3(16, 70, 16),
+            cells,
+            unloaded,
+            false);
+
+        Assertions.assertEquals(BlockTopologyState.SOLID, topology.stateAt(solidPos));
+        Assertions.assertEquals(BlockTopologyState.UNLOADED, topology.stateAt(unloadedPos));
+        Assertions.assertEquals(BlockTopologyState.AIR, topology.stateAt(solidPos.offset(BlockFace.UP)));
+    }
+
+    @Test
+    void monotonicVersionsAndGateDecisionsValidateRules() {
+        AsyncRequestVersion v1 = AsyncRequestVersion.INITIAL;
+        AsyncRequestVersion v2 = v1.next();
+        Assertions.assertTrue(v1.isStaleComparedTo(v2));
+        Assertions.assertFalse(v2.isStaleComparedTo(v1));
+
+        GateReason reason = new GateReason(GateId.G02, "ACCESS_DENIED", "denied", null);
+        GateDecision rejected = GateDecision.reject(GateId.G02, Arrays.asList(GateId.G01), reason);
+        Assertions.assertEquals(GateDecisionStatus.REJECT, rejected.status());
+        Assertions.assertFalse(rejected.isAllowed());
+
+        DiagnosticsEvent event = DiagnosticsEvent.builder("evt-1", "platform-runtime", DiagCategory.GATE_REJECT, DiagSeverity.WARN)
+            .sequenceNumber(1L)
+            .reasonCode("ACCESS_DENIED")
+            .build();
+        Assertions.assertEquals(DiagnosticsEvent.CURRENT_SCHEMA_VERSION, event.schemaVersion());
+        Assertions.assertEquals(DiagCategory.GATE_REJECT, event.category());
+    }
+}
