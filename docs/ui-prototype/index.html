@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="foundry">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>GTNH Flow · 交互原型</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="kit.css">
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="crafting/view.css">
+</head>
+<body>
+  <div id="app"></div>
+  <noscript>请在浏览器中启用 JavaScript 体验离线原型。</noscript>
+  <script src="kit.js"></script>
+  <script src="shell.js"></script>
+  <script src="crafting/items.js"></script>
+  <script src="crafting/furnace.js"></script>
+  <script src="crafting/model.js"></script>
+  <script src="crafting/view.js"></script>
+  <script>
+    mountPrototype(document.getElementById('app'), createKit(), [
+      craftingPlugin(itemArt, createCraftingDemo, furnaceSchematic)
+    ])
+  </script>
+</body>
+</html>
