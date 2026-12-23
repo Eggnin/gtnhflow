@@ -1,5 +1,7 @@
 function createKit() {
   const paths = {
+    width: 'M2 4v16M22 4v16M5 12h14M9 8l-4 4 4 4M15 8l4 4-4 4',
+    split: 'M3 4h18v16H3zM15 4v16',
     grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
     list: 'M8 5h13M8 12h13M8 19h13M3 5h.1M3 12h.1M3 19h.1',
     queue: 'M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4',

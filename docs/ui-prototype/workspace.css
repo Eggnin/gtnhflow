@@ -1,0 +1,72 @@
+/* Mock game viewport. The two external rails never overlap the mod frame. */
+#game {
+  width: 100%; height: 100dvh; overflow: hidden; position: relative; isolation: isolate;
+  --top: clamp(30px,calc(16vh - 80px),96px);
+  --bottom: max(54px,var(--top));
+  background: linear-gradient(#06081194,#03060bb8), url(workshop.png) center / cover;
+}
+#game.full { --top: 0px; --bottom: 0px }
+#sides { font-family: var(--mono),var(--ui); color: white; text-shadow: 2px 2px #15151d }
+.rail { position: absolute; top: 10px; bottom: 10px; display: flex; flex-direction: column; container-type: inline-size; padding: 0 8px; user-select: none }
+.rail.left { left: 0; width: var(--left) }
+.rail.right { right: 0; width: var(--right) }
+.rail-head,.paging { display: flex; align-items: center; justify-content: space-between; gap: 6px }
+.rail-head { font-size: 14px; padding: 0 0 8px }
+.rail-head strong { padding-left: 6px; color: #fff3cc; font-family: var(--ui) }
+.paging button { width: 25px; height: 25px; font-size: 11px; background: #64646e; border: 1px solid #13131a; box-shadow: inset 2px 2px #fff4,inset -2px -2px #15151e88 }
+.paging button:hover:enabled { background: #7879a8 }
+.slots { display: grid; grid-template-columns: repeat(auto-fill,var(--slot)); grid-auto-rows: var(--slot); align-content: start; flex: 1; overflow: hidden }
+.slots button { width: var(--slot); height: var(--slot); background: #0607123b; border: 1px solid #ffffff09 }
+.slots button:hover, .slots button:focus-visible { background: #ddd8ff5c; outline: 1px solid #e0e0f0; outline-offset: -1px }
+.slots svg { width: 88%; height: 88%; filter: drop-shadow(1px 2px 0 #0008) }
+.item-search { position: absolute; height: 32px; bottom: calc((var(--bottom) - 32px)/2); display: flex; align-items: center; padding: 0 9px; gap: 10px;
+  left: calc((100% + var(--left) - var(--right))/2); transform: translateX(-50%); width: min(38vw,420px);
+  background: #08080ace; border: 2px solid #838389; outline: 1px solid #000 }
+.item-search input { flex: 1; color: #fff; font-family: var(--ui); outline: none }
+.item-search input::placeholder { color: #b6b6bb }
+.item-search span { color: #ffd476; font-weight: bold }
+.item-search:focus-within { border-color: #fff }
+.game-tip,.grip::after { background: #120821f7; border: 2px solid #522699; outline: 2px solid #10061c;
+  color: #f6edff; padding: 6px 10px; pointer-events: none; white-space: nowrap; position: absolute; z-index: 10; font-size: 14px }
+@container (width < 178px) {
+  .rail-head { justify-content: center }
+  .rail-head strong { display: none }
+}
+@container (width < 92px) {
+  .paging { gap: 2px; flex-wrap: wrap; justify-content: center; font-size: 11px }
+  .paging button { width: 20px; height: 20px }
+  .paging span { display: none }
+}
+.grip { width: 19px; height: 104px; position: absolute; top: 50%; transform: translateY(-50%); z-index: 6; display: grid;
+  place-items: center; touch-action: none; cursor: ew-resize; user-select: none;
+  background: var(--steel); border: 2px solid var(--rim); box-shadow: var(--raised),0 2px #0006 }
+.grip.left { left: -10px }
+.grip.right { right: -10px }
+.grip.left.flush { left: -6px }
+.grip.right.flush { right: -6px }
+.grip::before { content: ""; position: absolute; height: calc(100dvh - var(--top) - var(--bottom) - 12px); width: 9px; top: 50%; transform: translateY(-50%) }
+.grip.left::before { left: 6px }
+.grip.right::before { right: 6px }
+.grip.left.flush::before { left: 2px }
+.grip.right.flush::before { right: 2px }
+.grip i { width: 7px; height: 54px; background: repeating-linear-gradient(#14191f 0 3px,#c6cbd0 3px 5px,#454953 5px 7px); position: relative }
+.grip i::before,.grip i::after { content:""; position:absolute; left:0; height: 8px; width: 7px; background: var(--accent) }
+.grip i::before { top: -15px }
+.grip i::after { bottom: -15px }
+.grip:hover,.grip:focus-visible,.grip.moving { background: var(--accent) }
+.grip::after { content: attr(data-hint); display:none; font: 13px var(--ui) }
+.grip.left::after { left: 23px }
+.grip.right::after { right: 23px }
+.grip:hover::after, .grip:focus-visible::after, .grip.moving::after { display: block }
+.column-step { display: flex; align-items: center; background: var(--well); border: var(--border) }
+.column-step output { width: 68px; text-align: center }
+.column-step button { width: 30px; height: 26px; background: var(--tile); box-shadow: var(--raised) }
+@media (max-height:580px) {
+  #game:not(.full) { --top: 8px; --bottom: 8px }
+  .item-search { display: none }
+}
+@media(max-width:740px) {
+  .item-search { width: 65vw }
+  .grip { width: 16px; height: 80px }
+  .grip i { height: 36px }
+}

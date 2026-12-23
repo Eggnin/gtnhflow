@@ -1,5 +1,5 @@
 // Generic host for the offline review. All state is scoped to this instance.
-function mountPrototype(root, kit, plugins) {
+function mountPrototype(root, kit, plugins, createFrame) {
   const {icon, square, toggle, freeze} = kit
   const themes = {foundry:['熔炉橙','#ff923e'], cryogenic:['冷却蓝','#53d9f5'], quartz:['石英白','#c8e3e3']}
   const registry = new Map()
@@ -63,6 +63,7 @@ function mountPrototype(root, kit, plugins) {
     <div id="layer"></div><div id="toast" role="status"></div>`
   const main = root.querySelector('main')
   const layer = root.querySelector('#layer')
+  const frame = createFrame(prefs('layout'), message=>log('UI_ACTION',message))
   const logo = `<div class="brand"><svg viewBox="0 0 36 38" fill="currentColor" aria-hidden="true">
     <path d="M18 1 35 10 28 14 11 5zM9 6 26 15 19 19 2 10z"/>
     <path d="M1 12 17 21V37L1 28z" opacity=".77"/>
@@ -85,6 +86,7 @@ function mountPrototype(root, kit, plugins) {
       <button class="verify ${restricted?'':'dim'}" title="待核对资源" aria-label="待核对资源" data-act="open:verify">
         ${icon(restricted?'warn':'shield')}<span class="caption">待核对资源</span><span class="tag">${+restricted}</span></button>
       <span class="sep"></span>
+      <button class="layout-switch" data-act="layout:fill" aria-keyshortcuts="O">${icon('width')}<span></span></button>
       ${square('log','黑匣子 · 打开本地日志目录','open:logs:dir','ghost '+(fault?'bad':''))}
       ${square('gear','设置','open:settings','ghost')}
       <button class="btn danger" data-act="${stopped?'open:resume':'stop'}">${icon('stop')}${stopped?'已急停':'急停 <kbd>F8</kbd>'}</button></div>`
@@ -108,6 +110,7 @@ function mountPrototype(root, kit, plugins) {
       <div class="dialog-body stack">${dialog.body}</div></section>` : ''
     main.inert = !!dialog
     root.querySelector('footer').inert = !!dialog
+    frame.sync(!!dialog)
     if (dialog) (layer.querySelector('[autofocus]')||layer.querySelector('button'))?.focus({preventScroll:true})
     if (active) registry.get(active.owner).afterDraw?.(main,active.vm)
     if (modal?.owner) registry.get(modal.owner).afterDialog?.(layer)
@@ -115,6 +118,7 @@ function mountPrototype(root, kit, plugins) {
 
   function platformDialog(name,settings) {
     if (name==='settings') return {title:'设置', body:`
+      ${frame.settings()}
       <h4>界面主题</h4>
       <div class="row">${Object.entries(themes).map(([id,[label,color]])=>
         `<button class="swatch ${theme===id?'active':''}" data-act="theme:${id}"><i style="background:${color}"></i>${label}</button>`).join('')}</div>
@@ -168,6 +172,7 @@ function mountPrototype(root, kit, plugins) {
     const [op,...parts] = action.split(':')
     const key = parts.join(':')
     if (op==='stop') return emergency()
+    if (op==='layout') return frame.change(key)
     if (!op && !registry.has(owner)) return
     const before = modal
     const oldPage = current
@@ -232,6 +237,10 @@ function mountPrototype(root, kit, plugins) {
     if (e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return
     if (e.key==='F8') { e.preventDefault(); emergency() }
     if (e.key==='Escape' && modal) act('close')
+    if (e.key.toLowerCase()==='o' && !e.isComposing && !e.target.matches('input,select,textarea')) {
+      e.preventDefault()
+      frame.change('fill')
+    }
     if (!modal && e.key==='/' && !e.target.matches('input,select,textarea')) {
       const trigger = root.querySelector('[aria-keyshortcuts="/"]')
       if (trigger) { e.preventDefault(); trigger.click() }

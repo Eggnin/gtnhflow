@@ -138,7 +138,7 @@ function craftingPlugin(artFactory, modelFactory, schematic) {
             <div class="row">
               <div class="group"><button class="${v.table?'':'active'}" data-act=":table:no">${icon('tree')}配方树</button>
                 <button class="${v.table?'active':''}" data-act=":table:yes">${icon('list')}物料表</button></div>
-              ${square('expand',v.compact?'显示合成计划':'展开画布',':compact')}
+              ${square('split',v.compact?'显示合成计划':'收起合成计划',':compact')}
             </div>
           </div>
           ${v.table?bill(v):graph(v)}

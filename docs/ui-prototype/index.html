@@ -3,17 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>GTNH Flow · 交互原型</title>
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="kit.css">
+  <link rel="stylesheet" href="workspace.css">
   <link rel="stylesheet" href="shell.css">
   <link rel="stylesheet" href="crafting/view.css">
 </head>
 <body>
-  <div id="app"></div>
+  <div id="game">
+    <div id="sides"></div>
+    <div id="app"></div>
+  </div>
   <noscript>请在浏览器中启用 JavaScript 体验离线原型。</noscript>
   <script src="kit.js"></script>
+  <script src="workspace.js"></script>
+  <script src="nei-preview.js"></script>
   <script src="shell.js"></script>
   <script src="crafting/items.js"></script>
   <script src="crafting/furnace.js"></script>
@@ -22,7 +28,8 @@
   <script>
     mountPrototype(document.getElementById('app'), createKit(), [
       craftingPlugin(itemArt, createCraftingDemo, furnaceSchematic)
-    ])
+    ], (prefs, record) => createWorkspace(document.getElementById('game'),
+      createSidePreview(document.getElementById('sides'), itemArt()), prefs, record))
   </script>
 </body>
 </html>
