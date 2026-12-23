@@ -13,6 +13,7 @@
    - 1 号插件（自动合成白名单与规划）：[specs/feature-crafting.md](specs/feature-crafting.md)
    - 改动任意模块前，必读该目录下 `modules/<module>/README.md`。
 
-## 交付与打包红线
+## 同步与交付规范
+- **先改本地，再自动同步 GitHub**：在本地工作区完成修改、通过对应检查并在 [docs/CHANGELOG.md](docs/CHANGELOG.md) 登记后，自动 `git add` / `git commit` 并同步推送到 GitHub 远端（推送前若远端有新提交先 `git pull --rebase`；遇冲突立即停止并汇报，**严禁 `git push --force` 强推**）。
 - 日常改文档、写代码、编译或跑单测时，**不打正式包、不递增正式版本号、不自动部署**。
 - 仅在项目所有者明确要求打包并部署时，再构建正式包并部署到其指定的本地 GTNH 测试实例 `mods/` 目录，保持目录内仅启用一个 `gtnhflow` 版本并核对 SHA-256。
