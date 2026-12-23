@@ -1,14 +1,6 @@
-# `platform-runtime` — 调度互斥内核与基础运行时模块
+# `platform-runtime` · 会话、门禁与互斥内核
 
-## 唯一职责
-实现 `platform-api` 中的 `TaskKernel`、`ConfigService`、`I18nService` 与客户端基础设施：
-- `kernel/`：不懂业务的极薄任务调度内核——管理玩家手脚控制权独占/排队、方块与容器坐标占用锁、任务启动/暂停/恢复/全局急停；
-- `config/`：按世界/服务器严格隔离的配置读写与本地持久化存储（杜绝切换存档或多人服串档）；
-- `i18n/` 与 `input/`：统一中英文多语言资源与快捷键注册管理。
-
-## 允许依赖
-- 仅 `modules/platform-api`。
-
-## 严禁事项（AI 红线）
-- 严禁硬编码任何具体插件名称（如合成、挖矿、建造），严禁向内核塞入具体业务状态机；
-- 严禁直接依赖其他 `platform-*` 实现模块或 `feature-*` 插件。
+- **唯一职责**：实现 `TaskKernel`、`ConfigService`、`I18nService`，持有唯一门禁流水线（`G01–G07`），管理会话/代次、整组资源锁、精准未决限制、分档持久化、多语言、快捷键与急停，以及 `G04` 缺遥测时的自动只读探测派生。
+- **允许依赖**：仅 `platform-api`（`api-public` + `api-internal`）。
+- **核心禁区**：严禁硬编码具体插件或业务状态机、严禁直接发包点击、严禁引用其他实现模块；急停与释放输入不得依赖磁盘或日志健康。
+- **主规格与验收**：[specs/platform-core.md](../../specs/platform-core.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)

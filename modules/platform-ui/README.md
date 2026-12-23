@@ -1,16 +1,6 @@
-# `platform-ui` — 插槽式全新 UI 外壳与样式引擎
+# `platform-ui` · 插槽式 UI 空壳与主题引擎
 
-## 唯一职责
-实现 `platform-api` 中的 `UiSlotRegistry` 与 `UiKit`：
-- `shell/`：完全不懂业务的空壳主窗口与 4 大标准扩展插座宿主（导航入口、状态/HUD 卡片、快捷工具栏、设置分区）；
-- `theme/`：独立视觉样式 Token（配色、字体、圆角、间距、阴影、动效），支持整套 UI 零业务改动换皮；
-- `widgets/`：可组合布局容器与标准化基础控件（按钮、列表、进度条、卡片、弹窗、搜索框）。
-
-## 允许依赖
-- 仅 `modules/platform-api`。
-
-## 严禁事项（AI 红线）
-- 严禁在 UI 外壳中硬编码任何具体业务页签（如“合成页”“挖矿页”）；
-- 严禁直接引用任何规划器、执行器、世界扫描器、Minecraft `TileEntity` / `Container` 或 `feature-*` 插件；
-- 严禁在巨型单文件里手算满屏魔法像素坐标；
-- 所有关键用户交互必须通过 `DiagnosticsSink` 上报 `UI_ACTION`。
+- **唯一职责**：实现 `UiSlotRegistry` 与 `UiKit`，承载导航、状态/HUD、快捷工具栏（含日志导出、急停与待核对资源解除入口）及设置四大插座；实现独立的主题样式 Token、组合布局与基础控件。
+- **允许依赖**：仅 `platform-api`（`api-public`）。
+- **核心禁区**：严禁硬编码任何插件页面、持有受限执行端口或访问游戏容器对象；严禁在巨型渲染文件堆砌像素坐标；关键交互须上报 `UI_ACTION`。
+- **主规格与验收**：[specs/platform-core.md](../../specs/platform-core.md) · [specs/platform-diagnostics.md](../../specs/platform-diagnostics.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)

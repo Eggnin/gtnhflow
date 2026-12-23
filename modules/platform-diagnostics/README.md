@@ -1,18 +1,6 @@
-# `platform-diagnostics` — 全量异步黑匣子诊断模块
+# `platform-diagnostics` · 两级异步黑匣子
 
-## 唯一职责
-实现 `platform-api` 中的 `DiagnosticsSink`：
-- 维护世界会话级连续轻日志与任务级独立归档目录（`logs/gtnhflow/`）；
-- 独立后台线程流式写入 `timeline.jsonl` 与异步 GZIP 压缩落盘 `snapshots/*.json.gz`；
-- 检测外部管道/模组引起的容器槽位突变（`EXTERNAL_INVENTORY_MUTATION`）；
-- 自动生成一页纸中文根因摘要 `summary.md`（区分环境/机器/外部干扰/超出白名单/模组异常）。
-
-详细格式见 [specs/platform-diagnostics.md](../../specs/platform-diagnostics.md)。
-
-## 允许依赖
-- 仅 `modules/platform-api`。
-
-## 严禁事项（AI 红线）
-- 严禁修改任何游戏世界、背包或业务状态；
-- 严禁在客户端主线程执行同步磁盘写入或大体积 JSON 压缩；
-- 严禁直接依赖任何 `feature-*` 插件或其他 `platform-*` 实现模块。
+- **唯一职责**：实现 `DiagnosticsSink`，异步写入 `world-sessions/<时间>_<SessionId>/` 与 `sessions/<时间>_<TaskId>/` 时间线、节流分级压缩快照与中文 `summary.md`，提供有界队列故障告警及整区块平移+真实 `Y` 脱敏导出。
+- **允许依赖**：仅 `platform-api`（`api-public`）。
+- **核心禁区**：严禁访问游戏世界对象、严禁在主线程同步写盘或压缩、严禁调度或恢复任务、严禁因写盘故障阻塞急停。
+- **主规格与验收**：[specs/platform-diagnostics.md](../../specs/platform-diagnostics.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)

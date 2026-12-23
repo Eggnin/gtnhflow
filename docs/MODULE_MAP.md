@@ -1,40 +1,39 @@
-# GTNH Flow 模块地图与多 AI 协作禁区（MODULE_MAP）
+# GTNH Flow 模块地图与协作边界（MODULE_MAP）
 
-本文件用于让多个 AI 或开发者在协作时**一眼明确目录职责、改动边界与禁止越界范围**。修改任何模块前，除本表外，还必须先阅读该模块目录下的 `README.md`。
+遵循 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)。修改任意模块前，必须先读该模块目录下的 `README.md` 边界卡及对应主规格。
 
 ---
 
-## 1. 顶层目录分类
+## 1. 九个模块及唯一责任
 
-| 目录 | 定位 | 谁可以改 | 严禁放入什么 |
+| 模块 | 唯一职责 | 严禁承担 | 主规格 |
 | --- | --- | --- | --- |
-| `docs/` | 架构宪法、协作地图、更新日志、路线图 | 仅 `ARCHITECTURE_RULES.md` 锁定禁改；其余按流程更新 | 禁止放业务代码或临时草稿 |
-| `specs/` | 各模块/插件独立规格与支持白名单 | 变更白名单需经项目所有者确认 | 禁止与宪法互相冲突 |
-| `modules/platform-*` | 6+1 块纯通用底座实现与契约 | 仅做通用平台能力演进 | **严禁出现任何合成、配方、挖矿、农业、建造等业务词或业务判断** |
-| `modules/feature-*` | 平级可插拔业务插件（首期：`feature-crafting`） | 负责对应功能的 AI / 开发者 | **严禁跨插件互引、严禁绕过 `platform-api` 直接调用底座实现类** |
-| `modules/app-bootstrap` | 模组入口与依赖注入装配胶水 | 新增模块或插件接线时同步修改 | **严禁写任何业务逻辑、算法或 UI 渲染** |
+| [platform-api](../modules/platform-api/README.md) | 公共与受限契约、不可变模型、门禁/UI/钩子接口 | 实现类、游戏对象、IO、业务概念 | [platform-core.md](../specs/platform-core.md) |
+| [platform-runtime](../modules/platform-runtime/README.md) | 会话、代次、唯一门禁执行器、锁与未决限制、分档配置/语言/按键 | 具体业务判断、发包点击 | [platform-core.md](../specs/platform-core.md) |
+| [platform-perception](../modules/platform-perception/README.md) | 被动证据、受控探测、WAILA/仓储适配、空间权限事实、稀疏拓扑 | 控制玩家、点击容器、选配方 | [platform-perception.md](../specs/platform-perception.md) |
+| [platform-motor](../modules/platform-motor/README.md) | 连续控制租约（寻路/转向）、原子交互、静默窗口核对、差异即停 | 自行授权、业务重试、主观归因 | [platform-motor.md](../specs/platform-motor.md) |
+| [platform-diagnostics](../modules/platform-diagnostics/README.md) | 两级异步黑匣子、分级快照压缩、证据归因、健康告警、脱敏导出 | 读写游戏世界、调度或恢复任务 | [platform-diagnostics.md](../specs/platform-diagnostics.md) |
+| [platform-ui](../modules/platform-ui/README.md) | 四大插座宿主、独立主题 Token、布局容器、基础控件、未决限制解除入口 | 硬编码具体插件页、持有执行端口 | [platform-core.md](../specs/platform-core.md) |
+| [platform-mixins](../modules/platform-mixins/README.md) | 必要注入点的参数提取与受限钩子即时转发 | 缓存策略、业务逻辑、插件引用 | [platform-core.md](../specs/platform-core.md) |
+| [feature-crafting](../modules/feature-crafting/README.md) | 1 号插件：白名单内自动合成规划、预留、子引擎、专属适配与 UI 页面 | 直接操作游戏、调用平台实现、跨插件 | [feature-crafting.md](../specs/feature-crafting.md) |
+| [app-bootstrap](../modules/app-bootstrap/README.md) | `@Mod("gtnhflow")` 入口、DI 构造接线、钩子绑定与插件注册 | 业务逻辑、调度决策、渲染 | [platform-core.md](../specs/platform-core.md) |
 
 ---
 
-## 2. 模块级所有权与依赖矩阵
+## 2. 跨模块交接表（避免扯皮与重复造轮子）
 
-| 模块路径 | 唯一职责 | 编译期允许依赖 | 绝对禁区（Don't Touch） |
-| --- | --- | --- | --- |
-| `modules/platform-api` | 全平台纯契约：通用模型、门禁框架、感知/行动/运行时/黑匣子接口、UI 插座与通用控件契约 | 零项目内模块依赖（仅 JDK / 极少通用基础库） | 禁止放任何具体实现、Minecraft 世界逻辑、第三方模组类名或业务概念 |
-| `modules/platform-diagnostics` | 两级全量异步黑匣子、环境稀疏快照压缩、外部篡改检测、中文 `summary.md` | 仅 `platform-api` | 禁止修改游戏状态、禁止反向调用业务或寻路 |
-| `modules/platform-perception` | 世界感知：WAILA/HoloInventory/FindIt/GT5U 独立适配器、仓储快照、环境拓扑、白名单空间权限 | 仅 `platform-api` | 禁止移动玩家、禁止点击容器、禁止跑配方规划 |
-| `modules/platform-motor` | 寻路移动、可达站位与选面、静默容器开窗/点击回执、标准方块与物品交互 | 仅 `platform-api`（通过 DI 使用感知与黑匣子接口） | 禁止理解订单、配方、多方块工艺流程 |
-| `modules/platform-runtime` | 任务互斥内核（玩家控制权锁、坐标占用锁、启停急停）+ 分档配置/存档隔离/多语言/按键 | 仅 `platform-api` | 禁止硬编码任何具体插件名或业务逻辑 |
-| `modules/platform-ui` | 插槽式 UI 空壳宿主、主题样式 Token 引擎、通用布局与基础控件实现 | 仅 `platform-api` | 禁止硬编码任何具体功能页签；改风格不得触碰插件代码 |
-| `modules/platform-mixins` | 极薄字节码注入钩子（如 WAILA 回包拦截、静默容器钩子），仅做事件转发 | 仅 `platform-api` | 禁止在 Mixin 里写业务逻辑或超过必要转发的代码，严禁引用 `feature-*` |
-| `modules/feature-crafting` | 1 号插件：自动合成（内部按 `core/`、`fluid/`、`multiblock/`、`adapter/`、`ui/` 分治） | 仅 `platform-api` | 禁止直接引用 `platform-*` 实现类，禁止修改底座绕过限制，禁止被其他插件依赖 |
-| `modules/app-bootstrap` | `@Mod("gtnhflow")` 启动入口、创建底座实例、DI 接线、向 UI 插座注册插件 | 全部启用模块（唯一装配点） | 禁止编写任何业务逻辑 |
+| 问题 | 唯一责任流转 |
+| --- | --- |
+| 谁能操作什么 | `runtime` 持有玩家分档授权 → `perception` 解析目标与区域事实 → 插件提供白名单 → `runtime` 在 `G02` 裁决 |
+| 缺少新鲜机器遥测怎么办 | `G04` 报 `EVIDENCE_STALE/UNKNOWN` → `runtime` 自动派生短生命周期只读探测步骤 → `perception` 消费探测许可完成后唤醒原步骤重过 `G01` |
+| 谁能发出物理动作 | `runtime` 在 `G07` 签发原子许可或连续租约 → `motor` 执行物理动作；`perception` 受限端口仅执行主动探测 |
+| 槽位变化与预期不符 | `motor` 立即停手并提交前后事实 → `runtime` 挂起精确资源未决限制并处置任务 → `diagnostics` 仅用于复盘报告归因 |
+| UI 怎么触发动作与解除限制 | 插件页面发 Command → 插件提交意图给 `runtime`；未决限制通过 `platform-ui` 工具栏/状态插座向 `runtime` 发起显式核对与解除 |
 
 ---
 
-## 3. 多 AI 并行协作防冲突协议
+## 3. 多 AI 协作防冲突协议
 
-1. **单任务单模块优先**：一次任务尽量聚焦单个模块内部，避免顺手“重构隔壁模块”。
-2. **修改 `platform-api` 契约必须先审阅**：因为所有模块都依赖 `platform-api`，改动其中任何接口签名或数据字段前，必须明确列出受影响模块并同步更新对应实现与测试。
-3. **跨模块协作靠契约，不靠私下约定**：如果需要另一个模块提供新数据（例如 `feature-crafting` 需要感知层新增字段），按顺序执行：① 在 `platform-api` 增加字段 → ② 在 `platform-perception` 实现并补单测 → ③ 在 `feature-crafting` 消费。
-4. **任何改动结束前必改 `docs/CHANGELOG.md`**：让下一个接手的 AI 能在 1 分钟内看清你改了哪几个模块、为什么改、验证了什么。
+1. **单任务聚焦单模块**：不顺手修改无关模块。
+2. **先契约后实现**：需跨模块新增字段时，按 `platform-api` → 生产者实现 + 单测 → 消费者 + 回归测试 顺序推进，并同步登记 [CHANGELOG.md](CHANGELOG.md)。
+3. **单一事实源**：规则写主规格，边界卡 `README.md` 严禁重复抄写大段规则正文，避免修改漂移。
