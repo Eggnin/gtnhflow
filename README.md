@@ -17,7 +17,7 @@
 | 共享契约、统一门禁、运行时、编译隔离 | [specs/platform-core.md](specs/platform-core.md) |
 | 世界感知、WAILA 归属、缓存与空间权限 | [specs/platform-perception.md](specs/platform-perception.md) |
 | 寻路连续租约、原子动作与 1.7.10 回执 | [specs/platform-motor.md](specs/platform-motor.md) |
-| 两级异步黑匣子、分级快照与脱敏导出 | [specs/platform-diagnostics.md](specs/platform-diagnostics.md) |
+| 两级异步黑匣子、分级快照与中文摘要 | [specs/platform-diagnostics.md](specs/platform-diagnostics.md) |
 | 1 号插件（自动合成）白名单、规划与子域 | [specs/feature-crafting.md](specs/feature-crafting.md) |
 | 开发阶段路线与全量验收清单 | [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) |
 | 每次变更与审计记录 | [docs/CHANGELOG.md](docs/CHANGELOG.md) |

@@ -32,6 +32,21 @@
 
 ## 更新记录
 
+## [2026-12-23] 砍掉多余的脱敏坐标平移导出，阶段 0 正式封板（获项目所有者书面授权）
+- **提交 / 分支**：`main`
+- **涉及模块**：`docs`、`specs`、`AGENTS.md`、`README.md`、`modules/platform-diagnostics/README.md`
+- **变更类型**：`文档治理`、`规格变更`
+- **变更摘要**：
+  - 经项目所有者明确授权，从 [docs/ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)、[specs/platform-diagnostics.md](../specs/platform-diagnostics.md)、[docs/ACCEPTANCE.md](ACCEPTANCE.md) 等全部文档中移除多余的“分享脱敏导出与 16 格坐标平移”设计，收敛为极简本地保存原则：不采集账号凭据与聊天内容，按原始坐标保存在本地硬盘、绝不自动上传。
+  - 阶段 0 文档基线至此正式封板，停止纯文档循环推演，转入阶段 1 工程开发与真机验证。
+- **前置门禁链排查结论**：不适用（阶段 0 封板减法）。
+- **清理/删除的旧代码或死逻辑**：移除全部脱敏坐标平移与脱敏导出弹窗相关需求描述。
+- **宪法与边界自检**：
+  - [x] 本次宪法修订已获项目所有者授权，后续继续锁定
+  - [x] 全部相对链接与残留词检查清零
+- **验证结果**：
+  - 文档静态扫描零残留、零断链，阶段 0 正式封板，准备进入阶段 1。
+
 ## [2026-12-23] 明确证据刷新、动作核对与部分填格的处理规则
 - **提交 / 分支**　`main`
 - **涉及模块**　`platform-api`、`platform-runtime`、`platform-perception`、`platform-motor`、`feature-crafting`、`specs`、`docs`

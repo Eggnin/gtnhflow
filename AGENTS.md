@@ -9,7 +9,7 @@
    - 契约 / 门禁 / 运行时 / 编译边界：[specs/platform-core.md](specs/platform-core.md)
    - 世界感知 / WAILA / 权限：[specs/platform-perception.md](specs/platform-perception.md)
    - 寻路 / 物理交互 / 容器回执：[specs/platform-motor.md](specs/platform-motor.md)
-   - 黑匣子日志 / 快照 / 脱敏导出：[specs/platform-diagnostics.md](specs/platform-diagnostics.md)
+   - 黑匣子日志 / 快照 / 本地保存：[specs/platform-diagnostics.md](specs/platform-diagnostics.md)
    - 1 号插件（自动合成白名单与规划）：[specs/feature-crafting.md](specs/feature-crafting.md)
    - 改动任意模块前，必读该目录下 `modules/<module>/README.md`。
 
