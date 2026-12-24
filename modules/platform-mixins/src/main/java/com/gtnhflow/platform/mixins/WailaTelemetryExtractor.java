@@ -12,7 +12,7 @@ import net.minecraftforge.common.util.Constants.NBT;
 import com.gtnhflow.api.internal.hook.TelemetryHookDecision;
 import com.gtnhflow.api.internal.hook.TelemetryPacketPayload;
 
-/** Copies the WAILA 1.19.36 reply envelope and the top-level scalars consumed by perception. */
+/** Copies the reply envelope and bounded scalar fields only. Interpretation belongs to perception. */
 public final class WailaTelemetryExtractor {
 
     private static final int ANY_SCALAR = -1;
@@ -40,7 +40,7 @@ public final class WailaTelemetryExtractor {
         }
 
         Map<String, String> fields = new LinkedHashMap<>();
-        // Keep all aliases separate for conflict checks. Never traverse arbitrary inventories or nested NBT.
+        // Keep all aliases separate. Never traverse inventory lists, item tags or arbitrary keys.
         // The verified provider writes these as longs and an int. A numeric-looking string is invalid.
         copyScalars(tag, fields, NBT.TAG_LONG, "Eu", "MaxEu");
         copyScalars(tag, fields, NBT.TAG_INT, "temperature");
@@ -52,9 +52,54 @@ public final class WailaTelemetryExtractor {
             "mMaxProgresstime", "stutteringSingleBlock", "stuttering", "blockedSteamVentSingleBlock",
             "blockedSteamVent", "incompleteStructure", "hasProblems", "shutDownReasonID", "shutDownReason",
             "efficiency", "boilerTemperature", "boilerMaxTemperature", "isPowered", "isBooting", "mID");
+        if ("BaseMetaTileEntity".equals(tag.getString("WailaID"))) copyDisplayFields(tag, fields);
         return new TelemetryPacketPayload(
             tag.getInteger("WailaX"), tag.getInteger("WailaY"), tag.getInteger("WailaZ"),
             tag.getString("WailaID"), fields, receivedAtMonotonicNanos);
+    }
+
+    private static void copyDisplayFields(NBTTagCompound root, Map<String, String> fields) {
+        copyScalars(root, fields, NBT.TAG_INT, "outputItemLength", "outputFluidLength",
+            "mOutputItemsLength", "mOutputFluidsLength");
+        copyCompound(root, fields, "outputRecipeFluid", true);
+        copyCompound(root, fields, "mOutputFluid", true);
+        // Fixed wire budget, independent of all counts supplied by the server.
+        for (int i = 0; i < 64; i++) {
+            copyCompound(root, fields, "outputRecipeItems" + i, false);
+            copyCompound(root, fields, "outputItemStack" + i, false);
+            copyCompound(root, fields, "mOutputItem" + i, false);
+            copyCompound(root, fields, "mOutputFluids" + i, true);
+            copyInt(root, fields, "outputItemCount" + i, "outputItemCount" + i);
+            copyInt(root, fields, "outputFluidCount" + i, "outputFluidCount" + i);
+            copyName(root, fields, "outputFluidName" + i, "outputFluidName" + i);
+        }
+    }
+
+    private static void copyCompound(NBTTagCompound root, Map<String, String> fields, String key, boolean fluid) {
+        if (!root.hasKey(key, NBT.TAG_COMPOUND)) return;
+        NBTTagCompound value = root.getCompoundTag(key);
+        if (fluid) {
+            copyName(value, fields, "FluidName", key + ".FluidName");
+            copyInt(value, fields, "Amount", key + ".Amount");
+        } else {
+            copyInt(value, fields, "id", key + ".id");
+            copyInt(value, fields, "Damage", key + ".Damage");
+            copyInt(value, fields, "Count", key + ".Count");
+        }
+        if (value.hasKey("tag") || value.hasKey("Tag")) fields.put(key + ".tagged", "1");
+    }
+
+    private static void copyName(NBTTagCompound tag, Map<String, String> fields, String name, String key) {
+        if (!tag.hasKey(name)) return;
+        String raw = tag.getString(name);
+        fields.put(key, raw.length() <= 128 ? raw : "");
+    }
+
+    private static void copyInt(NBTTagCompound tag, Map<String, String> fields, String name, String key) {
+        NBTBase value = tag.getTag(name);
+        if (value == null) return;
+        boolean integral = value.getId() >= NBT.TAG_BYTE && value.getId() <= NBT.TAG_INT;
+        fields.put(key, integral ? Integer.toString(tag.getInteger(name)) : "");
     }
 
     private static void copyScalars(

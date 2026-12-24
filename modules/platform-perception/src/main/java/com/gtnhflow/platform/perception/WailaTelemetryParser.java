@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.function.Function;
 
 import com.gtnhflow.api.internal.hook.TelemetryPacketPayload;
+import com.gtnhflow.platform.perception.adapter.omniocular.OmniOcularData;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.EvidenceState;
 import com.gtnhflow.api.publicapi.model.EvidenceValue;
@@ -76,6 +77,10 @@ public final class WailaTelemetryParser {
         if (gt) {
             copyStringAttributeIfPresent(fields, attributes, "mStoredSteam", "steamStored");
             copyStringAttributeIfPresent(fields, attributes, "mMaxSteam", "steamCapacity");
+            if (active.isKnown() && active.value().get()) {
+                OmniOcularData.project(fields, attributes,
+                    liveBlock.category() == PhysicalBlockInfo.ContainerCategory.GT_MULTIBLOCK);
+            }
         }
 
         // Machine disabled semantic: NEVER assume soft mallet without direct evidence.

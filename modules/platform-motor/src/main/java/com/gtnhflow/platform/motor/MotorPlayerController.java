@@ -11,6 +11,7 @@ import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.platform.motor.container.WindowLayout;
 import com.gtnhflow.platform.motor.nav.Rotation;
 import com.gtnhflow.platform.motor.container.WindowTransport;
 
@@ -21,6 +22,11 @@ import com.gtnhflow.platform.motor.container.WindowTransport;
  * <p>All methods MUST be invoked exclusively on the Minecraft client main thread.
  */
 public interface MotorPlayerController {
+
+    /** Read-only foreground observations never imply protocol support or ownership. */
+    default Optional<WindowLayout.Source> visibleWindows() {
+        return Optional.empty();
+    }
 
     /** Explicitly mapped, non-virtual backing indices to physical slots in this exact live window. */
     default Map<Integer, Integer> backingSlots(int windowId, TargetRef target) {

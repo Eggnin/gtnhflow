@@ -74,7 +74,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         this.clock = Objects.requireNonNull(clock, "clock");
         Objects.requireNonNull(playerController, "playerController");
         this.reachabilityAnalyzer = new ReachabilityAnalyzer();
-        this.observations = new WindowObserver(clock, diagnosticsSink);
+        this.observations = new WindowObserver(clock, diagnosticsSink, playerController.visibleWindows().orElse(null));
         this.leaseController = new ContinuousLeaseController(
             clock,
             playerController,
@@ -273,6 +273,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public void onWindowContentsApplied(int id, int count, long now) {
         requireClientThread();
+        observations.contentsApplied(id, count, now);
         deliverApplied(applied.contentsApplied(id, count, now));
     }
 
@@ -290,6 +291,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
         requireClientThread();
+        observations.display(event);
         // A player opening the inventory takes the controls, not ownership of a navigation task.
         leaseController.yieldForPlayerInput();
         if (applied.deferDisplay(event)) return ContainerHookDecision.PASS_THROUGH;

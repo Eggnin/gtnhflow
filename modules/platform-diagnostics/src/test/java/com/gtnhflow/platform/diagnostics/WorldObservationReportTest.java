@@ -67,6 +67,27 @@ final class WorldObservationReportTest {
     }
 
     @Test
+    void mappedRoundsCountOnlyMatchedSingleRequestsAndDoNotExposeLocalLayout() {
+        WorldObservationReport report = new WorldObservationReport();
+        report.observe(packet("S30_APPLIED", "WINDOW_LAYOUT_OBSERVED", "slotCount", "39", "position", "private-coordinate"));
+        report.observe(packet("C0E", "WINDOW_CLICK_OBSERVED"));
+        report.observe(packet("S32", "TRANSACTION_OBSERVED", "accepted", "true", "matched", "true",
+            "slotUpdateBeforeReply", "true"));
+        report.observe(packet("S32", "TRANSACTION_OBSERVED", "accepted", "true", "matched", "true",
+            "slotUpdateBeforeReply", "true"));
+        report.observe(packet("C0E", "WINDOW_CLICK_OBSERVED", "actionNumber", "7"));
+        report.observe(packet("LAYOUT", "WINDOW_LAYOUT_UNAVAILABLE"));
+        report.observe(packet("S32", "TRANSACTION_OBSERVED", "actionNumber", "7", "accepted", "true",
+            "matched", "true", "slotUpdateBeforeReply", "true"));
+        String result = report.render(false);
+        assertTrue(result.contains("前台完整布局（S30 应用后）：1 次"));
+        assertTrue(result.contains("布局缺失或变化：1 次"));
+        assertTrue(result.contains("单笔匹配接受回复：1 次"));
+        assertTrue(result.contains("回复前收到同槽更新（S2F）：1 次"));
+        assertFalse(result.contains("private-"));
+    }
+
+    @Test
     void switchSealsOnlyWrittenWorldEvidenceAndCloseDoesNotRevealFreeText() throws Exception {
         try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(DiagnosticsConfig.defaults(root))) {
             Path first = open(sink, world);

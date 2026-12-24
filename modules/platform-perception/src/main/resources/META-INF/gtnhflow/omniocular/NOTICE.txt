@@ -1,0 +1,10 @@
+OmniOcular client integration for GTNH Flow
+Portions derived from OmniOcular-Unofficial, Epix and contributors.
+https://github.com/luomolhx/OmniOcular-Unofficial/tree/4eb95ee248bad90341874513d0b528fe3e2b7ded
+Original file: src/main/java/me/exz/omniocular/waila/TileEntityHandler.java
+License: Apache License, Version 2.0. See LICENSE.txt in this directory.
+
+Modified by GTNH Flow contributors. Only the client-side WAILA body extension
+is adapted. Replaced the script engine and shared item-hash cache with bounded
+native rules and session-scoped observations. Removed server NBT publication,
+external configuration downloads, and standalone mod registration.

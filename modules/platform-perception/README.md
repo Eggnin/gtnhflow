@@ -7,6 +7,8 @@
 
 ## 阶段 2 装配交接
 
+内置 [OmniOcular 预计产出提示](../../docs/omniocular.md) 位于 `adapter/omniocular/`，由客户端接入 WAILA。预计产出沿用原始遥测的归属和时效，不参与库存统计。关闭业务插件也保留此能力。
+
 1. 在客户端主线程构造 `Mc1710WorldProbeAccess` 和 `WorldPerceptionService`，与运行时共用单调时钟和客户端 tick。把同一个服务实例作为只读感知、受限探测端口和遥测钩子注入。运行时已经驱动探测端口的会话切换和 tick，避免重复驱动。
 2. 每次会话开始后按当前 `WorldKey` 调用 `reloadSpatialPolicyFromConfig`。新会话默认拒绝，禁止沿用上一存档的授权。网络回调只交给 `onTelemetryPacketReceived`，由主线程核验和发布证据。
 3. 在主线程转发方块和区块事件至 `notifyBlockChanged`、`notifyChunkUnloaded`。窗口归属核对后才可交付 `ingestAuthoritativeContainerSync`，关窗、换窗或失去归属时立即调用 `notifyWindowInvalidated`。展示缓存、FindIt 线索和客户端可见库存均不能作为窗口回执。

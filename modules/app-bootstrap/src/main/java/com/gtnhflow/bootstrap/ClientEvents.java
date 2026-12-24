@@ -21,6 +21,7 @@ import com.gtnhflow.platform.diagnostics.DiagnosticsConfig;
 import com.gtnhflow.platform.diagnostics.NioDiagnosticsFileSystem;
 import com.gtnhflow.platform.motor.adapter.Mc1710MotorPlayerController;
 import com.gtnhflow.platform.perception.adapter.Mc1710WorldProbeAccess;
+import com.gtnhflow.platform.perception.adapter.omniocular.OmniOcular;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -59,6 +60,10 @@ public final class ClientEvents {
             world.itemKeyAdapter()::fromItemStack,
             StorageWiring.ENABLED);
         ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics);
+        OmniOcular.install(
+            platform.diagnosticPerception,
+            clock,
+            reason -> platform.perception.reportAdapterDegradation("omniocular", "DISPLAY_UNAVAILABLE", reason));
         StorageWiring.install(platform, world, clock);
         CraftingWiring.install(platform);
         ClientEvents events = new ClientEvents(client, platform);

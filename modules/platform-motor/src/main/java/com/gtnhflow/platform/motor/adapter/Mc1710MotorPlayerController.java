@@ -18,6 +18,7 @@ import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.platform.motor.MotorPlayerController;
 import com.gtnhflow.platform.motor.MotorWorldTopology;
+import com.gtnhflow.platform.motor.container.WindowLayout;
 import com.gtnhflow.platform.motor.container.WindowTransport;
 import com.gtnhflow.platform.motor.nav.Rotation;
 
@@ -41,6 +42,12 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
 
     private static final int MAIN_INVENTORY_SIZE = 36;
     private final Thread clientThread = Thread.currentThread();
+    private final VisibleWindowSource visibleWindows = new VisibleWindowSource();
+
+    @Override
+    public Optional<WindowLayout.Source> visibleWindows() {
+        return Optional.of(visibleWindows);
+    }
 
     private final Map<SimulatedInput, Boolean> simulatedInputs =
         new EnumMap<SimulatedInput, Boolean>(SimulatedInput.class);
@@ -268,6 +275,9 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
             if (slot == null || slot.inventory == p.inventory) {
                 continue;
             }
+            if (VisibleWindowSource.TYPE.equals(container.getClass().getName()) && ModularWindowLayout.playerSlot(slot)) {
+                continue;
+            }
             out.add(toSlotSnapshot(slot.slotNumber, slot.getStack()));
         }
         return Collections.unmodifiableList(out);
@@ -295,7 +305,10 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
             if (!(entry instanceof Slot)) return -1;
             Slot slot = (Slot) entry;
             if (slot.slotNumber != i) return -1;
-            if (slot.inventory == playerInventory && slot.getSlotIndex() == inventoryIndex) {
+            boolean wrapped = VisibleWindowSource.TYPE.equals(container.getClass().getName())
+                && playerInventory.player != null && ModularWindowLayout.playerSlot(slot)
+                && ModularWindowLayout.belongsTo(slot, playerInventory.player);
+            if ((slot.inventory == playerInventory || wrapped) && slot.getSlotIndex() == inventoryIndex) {
                 if (match >= 0) return -1;
                 match = slot.slotNumber;
             }

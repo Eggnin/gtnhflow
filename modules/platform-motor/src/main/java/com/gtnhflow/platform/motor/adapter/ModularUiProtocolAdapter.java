@@ -1,13 +1,11 @@
 package com.gtnhflow.platform.motor.adapter;
 
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
 import com.cleanroommc.modularui.factory.PosGuiData;
 import com.cleanroommc.modularui.screen.ModularContainer;
-import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.gtnewhorizons.modularui.common.internal.wrapper.ModularUIContainer;
 import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
@@ -22,7 +20,6 @@ import com.gtnhflow.platform.motor.container.SlotDeltaVerifier;
 
 import gregtech.api.modularui2.CoverGuiData;
 import net.minecraft.inventory.Container;
-import net.minecraft.inventory.Slot;
 import net.minecraft.tileentity.TileEntity;
 
 /**
@@ -137,7 +134,8 @@ public final class ModularUiProtocolAdapter implements ProtocolAdapter {
     }
 
     public static Map<Integer, Integer> backingSlots(Object container, BlockPos3 position) {
-        return LiveMuiBridge.backingSlots(container, position);
+        return ModularWindowLayout.inspect(container, position)
+            .map(layout -> layout.backing()).orElse(Collections.emptyMap());
     }
 
     private static Integer parseOptionalInt(String raw) {
@@ -165,23 +163,6 @@ public final class ModularUiProtocolAdapter implements ProtocolAdapter {
     private static final class LiveMuiBridge {
 
         private LiveMuiBridge() {}
-
-        static Map<Integer, Integer> backingSlots(Object container, BlockPos3 position) {
-            if (!(container instanceof ModularContainer) || ((ModularContainer) container).getGuiData() instanceof CoverGuiData
-                || !extractTargetPosition(container).filter(position::equals).isPresent()) return Collections.emptyMap();
-            Container current = (Container) container;
-            Map<Integer, Integer> mapping = new LinkedHashMap<>();
-            for (int i = 0; i < current.inventorySlots.size(); i++) {
-                Slot slot = (Slot) current.inventorySlots.get(i);
-                if (slot == null || slot.slotNumber != i) return Collections.emptyMap();
-                if (ModularSlot.isPlayerSlot(slot)) continue;
-                if (!(slot instanceof ModularSlot)) return Collections.emptyMap();
-                ModularSlot actual = (ModularSlot) slot;
-                if (actual.isPhantom() || !actual.func_111238_b()) continue;
-                if (slot.getSlotIndex() < 0 || mapping.put(slot.getSlotIndex(), i) != null) return Collections.emptyMap();
-            }
-            return Collections.unmodifiableMap(mapping);
-        }
 
         static boolean isModularUiContainer(Object obj) {
             if (!(obj instanceof Container)) {

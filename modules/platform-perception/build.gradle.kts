@@ -71,6 +71,7 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:$junitVersion"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation(rfgMcClasspath)
+    testImplementation("com.github.GTNewHorizons:waila:$wailaVersion:dev") { isTransitive = false }
     testImplementation(ae2) { isTransitive = false }
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

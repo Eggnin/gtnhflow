@@ -32,6 +32,44 @@ final class WailaTelemetryExtractorTest {
     }
 
     @Test
+    void copiesBoundedOutputNumbersOnlyAndNeverCarriesItemTagsOrInventory() {
+        NBTTagCompound root = reply(4);
+        root.setString("WailaID", "BaseMetaTileEntity");
+        NBTTagCompound item = new NBTTagCompound();
+        item.setShort("id", (short) 123);
+        item.setShort("Damage", (short) 42);
+        item.setInteger("Count", 1024);
+        NBTTagCompound privateData = new NBTTagCompound();
+        privateData.setString("display", "PRIVATE");
+        item.setTag("tag", privateData);
+        root.setTag("outputRecipeItems1", item);
+        root.setTag("outputItems0", item);
+        root.setTag("mOutputItem64", item);
+        root.setTag("mOutputItem3", item);
+        root.setTag("outputItemStack0", item);
+        root.setInteger("outputItemCount0", 50000);
+        root.setInteger("outputItemLength", 1);
+        root.setTag("Inventory", privateData);
+        NBTTagCompound fluid = new NBTTagCompound();
+        fluid.setString("FluidName", "steam");
+        fluid.setInteger("Amount", 1700);
+        root.setTag("outputRecipeFluid", fluid);
+        Map<String, String> fields = WailaTelemetryExtractor.extract(root, 2).extractedFields();
+        item.setInteger("Count", 7);
+        Assertions.assertEquals("1024", fields.get("outputRecipeItems1.Count"));
+        Assertions.assertEquals("123", fields.get("mOutputItem3.id"));
+        Assertions.assertEquals("42", fields.get("outputItemStack0.Damage"));
+        Assertions.assertEquals("50000", fields.get("outputItemCount0"));
+        Assertions.assertEquals("1", fields.get("outputRecipeItems1.tagged"));
+        Assertions.assertEquals("1700", fields.get("outputRecipeFluid.Amount"));
+        Assertions.assertEquals("steam", fields.get("outputRecipeFluid.FluidName"));
+        Assertions.assertFalse(fields.containsKey("outputItems0.id"));
+        Assertions.assertFalse(fields.containsKey("mOutputItem64.id"));
+        Assertions.assertFalse(fields.toString().contains("PRIVATE"));
+        Assertions.assertFalse(fields.toString().contains("Inventory"));
+    }
+
+    @Test
     void copiesOnlyRecognizedTopLevelScalarsAndPreservesConflictingAliases() {
         NBTTagCompound root = reply(100);
         root.setInteger("x", -1);

@@ -14,6 +14,11 @@ final class WorldObservationReport {
     private boolean passive;
     private boolean observationGap;
     private long opens;
+    private long mappedWindows;
+    private long invalidLayouts;
+    private long mappedReplies;
+    private long updatesBeforeReply;
+    private boolean mapped;
     private long initialSyncs;
     private long partialSyncs;
     private long cursors;
@@ -29,6 +34,7 @@ final class WorldObservationReport {
 
     void endRound() {
         round = 0;
+        mapped = false;
         clicks.clear();
         seenSync = false;
     }
@@ -51,7 +57,19 @@ final class WorldObservationReport {
         long observed = number(fields.get("observationRound"));
         boolean sameRound = round > 0 && round == observed;
         boolean current = sameRound && window == id;
-        if ("S2D".equals(packet) && "WINDOW_OPEN_OBSERVED".equals(event.reasonCode())) {
+        if ("LAYOUT".equals(packet) && "WINDOW_LAYOUT_UNAVAILABLE".equals(event.reasonCode())) {
+            invalidLayouts++;
+            endRound();
+        } else if ("S30_APPLIED".equals(packet) && "WINDOW_LAYOUT_OBSERVED".equals(event.reasonCode())) {
+            endRound();
+            if (observed > 0 && id > 0 && number(fields.get("slotCount")) > 36) {
+                mappedWindows++;
+                round = observed;
+                window = id;
+                mapped = true;
+                seenSync = true;
+            }
+        } else if ("S2D".equals(packet) && "WINDOW_OPEN_OBSERVED".equals(event.reasonCode())) {
             if (observed > 0 && id > 0) {
                 endRound();
                 opens++;
@@ -126,6 +144,11 @@ final class WorldObservationReport {
             clicks.clear(index);
             if ("true".equals(result)) {
                 accepted++;
+                String before = fields.get("slotUpdateBeforeReply");
+                if (mapped && isBoolean(before)) {
+                    mappedReplies++;
+                    if ("true".equals(before)) updatesBeforeReply++;
+                }
             } else {
                 rejected++;
             }
@@ -154,6 +177,10 @@ final class WorldObservationReport {
     private String overview(boolean gap, long replies) {
         String warning = gap ? "日志有缺口，部分操作可能没有记下来。" : "";
         String blockInfo = passive ? "收到了方块信息。" : "没有记录到服务器发来的方块信息。";
+        if (mappedWindows > 0 || invalidLayouts > 0) {
+            return warning + blockInfo + "核对了 " + mappedWindows + " 次前台窗口布局，另有 " + invalidLayouts
+                + " 次无法核对。单槽更新与交易回复的顺序仅供检查，不证明物品归属。";
+        }
         if (opens == 0 && clickCount == 0 && replies == 0) {
             return warning + blockInfo + "没有记录到开窗、点击或服务器交易回复。";
         }
@@ -169,6 +196,10 @@ final class WorldObservationReport {
             + "- 日志缺口：" + (gap ? "有，以下仅统计留存记录" : "未观察到") + "\n"
             + "- 被动遥测（WAILA）：" + (passive ? "已观察到" : "未观察到") + "\n"
             + "- 开窗（S2D）：" + count(opens) + "\n"
+            + "- 前台完整布局（S30 应用后）：" + count(mappedWindows) + "\n"
+            + "- 布局缺失或变化：" + count(invalidLayouts) + "\n"
+            + "- 已映射窗口的单笔匹配接受回复：" + count(mappedReplies) + "\n"
+            + "- 其中回复前收到同槽更新（S2F）：" + count(updatesBeforeReply) + "\n"
             + "- 同轮初始同步（S30）：" + count(initialSyncs) + "（仅核对普通箱布局及背包格数）\n"
             + "- 首次同步不完整或布局未核实：" + count(partialSyncs) + "\n"
             + "- 光标更新（S2F）：" + count(cursors) + "\n"

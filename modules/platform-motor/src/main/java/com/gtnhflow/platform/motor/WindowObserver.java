@@ -5,6 +5,7 @@ import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.WindowItemCounts;
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
@@ -13,8 +14,9 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.platform.motor.container.WindowLayout;
 
-/** Main-thread wire observations only. A round identifies an S2D, never a target or a verified session. */
+/** Wire observations only. Neither an S2D nor a mapped foreground layout creates a controlled session. */
 final class WindowObserver {
 
     private static final int MAX_COUNTS = 90;
@@ -33,20 +35,95 @@ final class WindowObserver {
     private long lastBoundary;
     private int failures;
 
-    WindowObserver(MotorClock clock, DiagnosticsSink sink) {
+    private final WindowLayout.Source visible;
+    private ContainerWindowEvent candidate;
+    private WindowLayout layout;
+    private int singleSlot = -1;
+    private boolean updateSeen;
+    private long updateAt;
+
+    WindowObserver(MotorClock clock, DiagnosticsSink sink, WindowLayout.Source visible) {
         this.clock = clock;
         this.sink = sink;
+        this.visible = visible;
     }
 
     void reset(SessionId session, DimensionId dimension) {
         this.session = session;
         this.dimension = dimension;
+        candidate = null;
+        layout = null;
+        singleSlot = -1;
         activeId = 0;
         round = 0;
         lastBoundary = Long.MIN_VALUE;
         clicks.clear();
         Arrays.fill(seenNumbers, null);
         failures = 0;
+    }
+
+    // Some protocols assign a positive server ID before displaying the GUI, without an S2D.
+    // Only bind a diagnostic round after the matching full sync has actually been applied.
+    void display(ContainerWindowEvent event) {
+        if (session == null || visible == null || event == null || event.receivedAtMonotonicNanos() < lastBoundary) return;
+        if (layout != null) close(activeId, event.receivedAtMonotonicNanos());
+        candidate = null;
+        if (event.windowId() <= 0 || event.windowId() > 255) return;
+        try {
+            if (visible.recognizes(event.containerTypeName())) {
+                candidate = event;
+                activeId = 0;
+                clicks.clear();
+                lastBoundary = event.receivedAtMonotonicNanos();
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            mappingFailure(event.windowId(), event.receivedAtMonotonicNanos());
+        }
+    }
+
+    void contentsApplied(int id, int count, long time) {
+        if (candidate == null || id != candidate.windowId() || time < lastBoundary) return;
+        candidate = null;
+        try {
+            layout = visible.inspect(id, count).filter(value -> value.count() == count).orElse(null);
+        } catch (RuntimeException | LinkageError unavailable) {
+            layout = null;
+        }
+        if (layout == null) {
+            mappingFailure(id, time);
+            return;
+        }
+        activeId = id;
+        lastBoundary = time;
+        round++;
+        clicks.clear();
+        singleSlot = -1;
+        Map<String, String> details = fields("S30_APPLIED", id, true);
+        details.put("position", layout.position().toString());
+        details.put("slotCount", Integer.toString(count));
+        details.put("inputSlots", layout.inputs().toString());
+        details.put("outputSlots", layout.outputs().toString());
+        details.put("playerSlots", layout.backpack().toString());
+        record(time, "WINDOW_LAYOUT_OBSERVED", "已核对前台窗口与完整槽位布局，仅供观察", details);
+    }
+
+    private void mappingFailure(int id, long time) {
+        record(time, "WINDOW_LAYOUT_UNAVAILABLE", "无法核对前台窗口布局，跳过本轮关联",
+            fields("LAYOUT", id, false));
+    }
+
+    private boolean stillVisible(long time) {
+        if (layout == null) return true;
+        if (time < lastBoundary) return false;
+        try {
+            if (visible.stillCurrent(layout)) return true;
+        } catch (RuntimeException | LinkageError unavailable) {
+            // The same fail-closed path below records the loss and discards pending observations.
+            layout = null;
+        }
+        mappingFailure(activeId, time);
+        close(activeId, time);
+        return false;
     }
 
     void blockUse(BlockPos3 position, int face, long time) {
@@ -67,6 +144,9 @@ final class WindowObserver {
         }
         boolean current = time >= lastBoundary;
         if (current) {
+            candidate = null;
+            layout = null;
+            singleSlot = -1;
             clicks.clear();
             activeId = id;
             lastBoundary = time;
@@ -79,7 +159,16 @@ final class WindowObserver {
     }
 
     void items(int id, WindowItemCounts counts, long time) {
-        if (id <= 0 || id != activeId || counts == null) {
+        if (id <= 0 || id != activeId || counts == null || !stillVisible(time)) {
+            return;
+        }
+        if (layout != null) {
+            // A full resync breaks ordering for an outstanding single-slot observation.
+            singleSlot = -1;
+            if (counts.size() != layout.count()) {
+                mappingFailure(id, time);
+                close(id, time);
+            }
             return;
         }
         int empty = 0;
@@ -118,7 +207,16 @@ final class WindowObserver {
         if (activeId == 0 || (!cursor && id != activeId)) {
             return;
         }
+        if (!stillVisible(time)) return;
         Map<String, String> details = fields("S2F", id, time >= lastBoundary);
+        if (layout != null && !cursor) {
+            details.put("slotRole", layout.role(index));
+            if (singleSlot >= 0 && index == singleSlot && clicks.size() == 1
+                && time >= clicks.values().iterator().next()) {
+                updateSeen = true;
+                updateAt = time;
+            }
+        }
         details.put("slotIndex", String.valueOf(index));
         details.put("cursor", String.valueOf(cursor));
         details.put("count", String.valueOf(count));
@@ -129,8 +227,13 @@ final class WindowObserver {
         if (session == null || id <= 0) {
             return;
         }
-        boolean current = id == activeId && time >= lastBoundary;
+        boolean current = id == activeId && time >= lastBoundary && stillVisible(time);
         Map<String, String> details = fields("C0E", id, current);
+        if (current && layout != null) {
+            details.put("slotRole", layout.role(index));
+            singleSlot = clicks.isEmpty() && index >= 0 && index < layout.count() ? index : -1;
+            updateSeen = false;
+        }
         if (id < seenNumbers.length) {
             if (seenNumbers[id] == null) {
                 seenNumbers[id] = new BitSet();
@@ -162,13 +265,19 @@ final class WindowObserver {
         if (session == null || id <= 0) {
             return;
         }
-        boolean current = id == activeId && time >= lastBoundary;
+        boolean current = id == activeId && time >= lastBoundary && stillVisible(time);
         Long sent = current ? clicks.get(number) : null;
         boolean matched = sent != null && time >= sent;
         if (matched) {
             clicks.remove(number);
         }
         Map<String, String> details = fields("S32", id, current);
+        if (layout != null && matched && singleSlot >= 0 && clicks.isEmpty()) {
+            details.put("slotRole", layout.role(singleSlot));
+            details.put("slotIndex", Integer.toString(singleSlot));
+            details.put("slotUpdateBeforeReply", Boolean.toString(updateSeen && updateAt <= time));
+            singleSlot = -1;
+        }
         details.put("actionNumber", String.valueOf(number));
         details.put("accepted", String.valueOf(accepted));
         details.put("matched", String.valueOf(matched));
@@ -180,7 +289,10 @@ final class WindowObserver {
             return;
         }
         boolean current = id == activeId && time >= lastBoundary;
+        if (candidate != null && id == candidate.windowId() && time >= lastBoundary) candidate = null;
         if (current) {
+            layout = null;
+            singleSlot = -1;
             activeId = 0;
             lastBoundary = time;
             clicks.clear();
