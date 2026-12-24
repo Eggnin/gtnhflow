@@ -9,7 +9,7 @@ import java.util.Objects;
 
 import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
 
-/** Immutable text and button snapshot for a mounted view. */
+/** Immutable content and control snapshot for a mounted view. */
 public final class UiPanelModel implements UiViewModel {
 
     static final UiPanelModel EMPTY = new UiPanelModel(
@@ -18,8 +18,14 @@ public final class UiPanelModel implements UiViewModel {
     private final AsyncRequestVersion version;
     private final List<String> lines;
     private final Map<String, String> actions;
+    private final UiLayout layout;
 
     public UiPanelModel(AsyncRequestVersion version, List<String> lines, Map<String, String> actions) {
+        this(version, lines, actions, UiLayout.empty());
+    }
+
+    public UiPanelModel(AsyncRequestVersion version, List<String> lines, Map<String, String> actions, UiLayout layout) {
+        this.layout = Objects.requireNonNull(layout, "layout");
         this.version = Objects.requireNonNull(version, "version");
         List<String> text = new ArrayList<>(Objects.requireNonNull(lines, "lines"));
         for (String line : text) {
@@ -31,7 +37,7 @@ public final class UiPanelModel implements UiViewModel {
         for (Map.Entry<String, String> entry : Objects.requireNonNull(actions, "actions").entrySet()) {
             String id = requireNonBlank(entry.getKey(), "commandId");
             String title = requireNonBlank(entry.getValue(), "title");
-            if (buttons.put(id, title) != null) {
+            if (layout.dropIds().contains(id) || buttons.put(id, title) != null) {
                 throw new IllegalArgumentException("Duplicate commandId: " + id);
             }
         }
@@ -50,6 +56,15 @@ public final class UiPanelModel implements UiViewModel {
     /** Command IDs mapped to visible button titles in the supplied map's iteration order. */
     public Map<String, String> actions() {
         return actions;
+    }
+
+    public UiLayout layout() { return layout; }
+
+    /** Pixel position depends on iteration order even though Map.equals does not. */
+    public boolean sameFrame(UiPanelModel other) {
+        return this == other || other != null && version.equals(other.version) && lines.equals(other.lines)
+            && layout.equals(other.layout) && actions.equals(other.actions)
+            && new ArrayList<>(actions.keySet()).equals(new ArrayList<>(other.actions.keySet()));
     }
 
     private static String requireNonBlank(String value, String name) {

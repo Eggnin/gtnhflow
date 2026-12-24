@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Immutable user command emitted by UI pages/controls instead of invoking execution ports directly
@@ -15,17 +16,30 @@ public final class UiCommand {
     private final String commandId;
     private final Map<String, String> arguments;
     private final long issuedAtMonotonicNanos;
+    private final UiItemDrop drop;
 
     public UiCommand(
         UiEntryKey sourceEntry,
         String commandId,
         Map<String, String> arguments,
         long issuedAtMonotonicNanos) {
+        this(sourceEntry, commandId, arguments, issuedAtMonotonicNanos, null);
+    }
+
+    public static UiCommand itemDrop(UiEntryKey entry, String targetId, UiItemDrop drop, long nanos) {
+        return new UiCommand(entry, targetId, Collections.emptyMap(), nanos, Objects.requireNonNull(drop, "drop"));
+    }
+
+    private UiCommand(UiEntryKey sourceEntry, String commandId, Map<String, String> arguments,
+        long issuedAtMonotonicNanos, UiItemDrop drop) {
+        this.drop = drop;
         this.sourceEntry = Objects.requireNonNull(sourceEntry, "sourceEntry");
         this.commandId = requireNonBlank(commandId, "commandId");
         this.arguments = copyArgs(arguments);
         this.issuedAtMonotonicNanos = issuedAtMonotonicNanos;
     }
+
+    public Optional<UiItemDrop> itemDrop() { return Optional.ofNullable(drop); }
 
     public UiEntryKey sourceEntry() {
         return sourceEntry;
@@ -77,12 +91,12 @@ public final class UiCommand {
         return issuedAtMonotonicNanos == other.issuedAtMonotonicNanos
             && sourceEntry.equals(other.sourceEntry)
             && commandId.equals(other.commandId)
-            && arguments.equals(other.arguments);
+            && arguments.equals(other.arguments) && Objects.equals(drop, other.drop);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(sourceEntry, commandId, arguments, issuedAtMonotonicNanos);
+        return Objects.hash(sourceEntry, commandId, arguments, issuedAtMonotonicNanos, drop);
     }
 
     @Override
