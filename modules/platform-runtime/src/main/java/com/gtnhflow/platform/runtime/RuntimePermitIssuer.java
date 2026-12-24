@@ -123,11 +123,8 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             throw new IllegalArgumentException("maxDurationTicks must be >= 1, got " + maxDurationTicks);
         }
 
-        long durationNanos = (long) maxDurationTicks * RuntimeConfig.NANOS_PER_TICK;
-        long expiresAt = nowMonotonicNanos + durationNanos;
-        if (request.deadlineMonotonicNanos() > 0L && request.deadlineMonotonicNanos() < expiresAt) {
-            expiresAt = Math.max(nowMonotonicNanos, request.deadlineMonotonicNanos());
-        }
+        int boundedTicks = Math.min(config.defaultLeaseDurationTicks(), maxDurationTicks);
+        long expiresAt = leaseExpiry(nowMonotonicNanos, boundedTicks, request.deadlineMonotonicNanos());
 
         ControlLease lease = new ControlLease(
             idGenerator.nextLeaseId(),
@@ -136,13 +133,19 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             request.generation(),
             request.actionKind(),
             request.targetRef(),
-            maxDurationTicks,
+            boundedTicks,
             nowMonotonicNanos,
             expiresAt,
             stopConditions);
 
-        activeLeases.put(lease.leaseId(), new LeaseRecord(lease, request.requiredCapability(), expiresAt));
+        activeLeases.put(lease.leaseId(), new LeaseRecord(lease, request));
         return lease;
+    }
+
+    private static long leaseExpiry(long now, int ticks, long requestDeadline) {
+        long duration = ticks * RuntimeConfig.NANOS_PER_TICK;
+        long end = now > Long.MAX_VALUE - duration ? Long.MAX_VALUE : now + duration;
+        return requestDeadline > 0L ? Math.min(end, requestDeadline) : end;
     }
 
     @Override
@@ -223,7 +226,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             return LeaseRenewalStatus.REVOKED_CONDITION_DEVIATED;
         }
 
-        if (nowMonotonicNanos > record.currentExpiresAtNanos) {
+        if (record.isExpiredAt(nowMonotonicNanos)) {
             revokeLease(lease.leaseId(), "LEASE_EXPIRED");
             return LeaseRenewalStatus.REVOKED_CONDITION_DEVIATED;
         }
@@ -236,8 +239,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             }
         }
 
-        long extensionNanos = (long) lease.maxDurationTicks() * RuntimeConfig.NANOS_PER_TICK;
-        record.currentExpiresAtNanos = nowMonotonicNanos + extensionNanos;
+        record.currentExpiresAtNanos = leaseExpiry(nowMonotonicNanos, lease.maxDurationTicks(), record.requestDeadline);
         recordLeaseEvent(lease, "LEASE_RENEWED", "Continuous control lease renewed");
         return LeaseRenewalStatus.RENEWED;
     }
@@ -269,7 +271,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         List<ControlLease> expired = new ArrayList<ControlLease>();
         List<String> overdueIds = new ArrayList<String>();
         for (LeaseRecord record : activeLeases.values()) {
-            if (!record.revoked && nowMonotonicNanos > record.currentExpiresAtNanos) {
+            if (!record.revoked && record.isExpiredAt(nowMonotonicNanos)) {
                 overdueIds.add(record.lease.leaseId());
                 expired.add(record.lease);
             }
@@ -428,13 +430,20 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
         private final ControlLease lease;
         private final AccessCapability requiredCapability;
+        private final long requestDeadline;
         private long currentExpiresAtNanos;
         private boolean revoked;
 
-        private LeaseRecord(ControlLease lease, AccessCapability requiredCapability, long currentExpiresAtNanos) {
+        private LeaseRecord(ControlLease lease, ActionRequest request) {
             this.lease = lease;
-            this.requiredCapability = Objects.requireNonNull(requiredCapability, "requiredCapability");
-            this.currentExpiresAtNanos = currentExpiresAtNanos;
+            this.requiredCapability = request.requiredCapability();
+            this.requestDeadline = request.deadlineMonotonicNanos();
+            this.currentExpiresAtNanos = lease.expiresAtMonotonicNanos();
+        }
+
+        private boolean isExpiredAt(long now) {
+            // The motor may renew on the last tick of a period, but never at the hard request deadline.
+            return now > currentExpiresAtNanos || (requestDeadline > 0L && now >= requestDeadline);
         }
     }
 }

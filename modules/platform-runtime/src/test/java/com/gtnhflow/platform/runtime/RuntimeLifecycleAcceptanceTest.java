@@ -50,6 +50,7 @@ import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
 import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
 import com.gtnhflow.api.publicapi.task.FlowPlugin;
 import com.gtnhflow.api.publicapi.task.FlowPluginContext;
+import com.gtnhflow.api.publicapi.task.TaskKernel;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
 import com.gtnhflow.api.publicapi.ui.UiEntryKey;
@@ -595,6 +596,7 @@ final class RuntimeLifecycleAcceptanceTest {
         };
 
         h.runtime.pluginLifecycleHost().registerPlugin(testPlugin);
+        h.runtime.actionSupportPolicy().registerPluginWhitelist(customPluginId, request -> Optional.empty());
         Assertions.assertTrue(h.runtime.pluginLifecycleHost().registeredPluginIds().contains(customPluginId));
         Assertions.assertEquals(1, h.uiSlots.entries(UiSlotKind.NAVIGATION).size());
 
@@ -645,7 +647,14 @@ final class RuntimeLifecycleAcceptanceTest {
         h.runtime.onClientTick();
 
         // Unregister plugin -> UI slots removed, active task cancelled, plugin removed from host.
+        Assertions.assertEquals(1, h.motor.executedPermits.size());
+        Assertions.assertEquals(new ActionId("act-b03-1"), h.motor.executedPermits.get(0).actionId());
+        Assertions.assertEquals(1, h.runtime.resourceLockManager().activeLockCount());
+        Assertions.assertTrue(h.diagnostics.activeReservations.contains(new ActionId("act-b03-1")));
         Assertions.assertTrue(h.runtime.pluginLifecycleHost().unregisterPlugin(customPluginId));
+        Assertions.assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
+        Assertions.assertTrue(h.diagnostics.activeReservations.isEmpty());
+        Assertions.assertEquals(1, h.runtime.taskKernel().unresolvedRestrictions().size());
         Assertions.assertFalse(h.runtime.pluginLifecycleHost().registeredPluginIds().contains(customPluginId));
         Assertions.assertTrue(h.uiSlots.entries(UiSlotKind.NAVIGATION).isEmpty(), "All plugin UI slots must be removed");
         Assertions.assertEquals(TaskState.CANCELLED, h.runtime.taskKernel().taskSnapshot(pluginTask).get().state());
@@ -664,6 +673,79 @@ final class RuntimeLifecycleAcceptanceTest {
         Assertions.assertEquals(TaskState.CANCELLED, rejectedSnap.state());
         Assertions.assertEquals("PLUGIN_UNREGISTERED", rejectedSnap.terminalReasonCode().get());
         Assertions.assertTrue(h.runtime.taskKernel().activeTasks().isEmpty());
+    }
+
+    @Test
+    void b03OldRegistrationCannotSubmitOrControlTasksAfterReinstallEvenWithTheSamePluginObject() {
+        RuntimeTestHarness h = new RuntimeTestHarness();
+        String id = "reload";
+        RuntimeTestHarness.StubPlugin plugin = h.registerSimplePlugin(id);
+        TaskKernel stale = plugin.capturedContext.taskKernel();
+        Assertions.assertTrue(h.runtime.pluginLifecycleHost().unregisterPlugin(id));
+        h.runtime.pluginLifecycleHost().registerPlugin(plugin);
+        h.runtime.actionSupportPolicy().registerPluginWhitelist(id, request -> Optional.empty());
+        TaskKernel current = plugin.capturedContext.taskKernel();
+        TaskKernel foreign = h.registerSimplePlugin("foreign").capturedContext.taskKernel();
+        TargetRef target = h.registerTarget(
+            new BlockPos3(2, 64, 0), 1L, new ResourceKey("container", RuntimeTestHarness.OVERWORLD, "2,64,0"));
+        TaskId taskId = new TaskId("after-reload");
+        RuntimeTestHarness.ScriptedTask task = new RuntimeTestHarness.ScriptedTask(taskId, id, null, null,
+            view -> Optional.of(RuntimeTestHarness.atomicRequest("fresh", taskId, view.generation(), "s", id,
+                ActionKind.OPEN_CONTAINER, target, AccessCapability.OPEN, null, null, null, null, 0L)));
+
+        Assertions.assertEquals("PLUGIN_UNREGISTERED", stale.submitTask(task).terminalReasonCode().get());
+        Assertions.assertEquals("TASK_IDENTITY_MISMATCH", foreign.submitTask(task).terminalReasonCode().get());
+        Assertions.assertFalse(h.runtime.taskKernel().taskSnapshot(taskId).isPresent());
+        Assertions.assertEquals(TaskState.QUEUED, current.submitTask(task).state());
+        current.pauseTask(taskId, "paused");
+        stale.resumeTask(taskId);
+        foreign.resumeTask(taskId);
+        Assertions.assertEquals(TaskState.PAUSED, current.taskSnapshot(taskId).get().state());
+        current.resumeTask(taskId);
+        stale.pauseTask(taskId, "old");
+        foreign.cancelTask(taskId, "foreign");
+        stale.cancelTask(taskId, "old");
+        h.runtime.onClientTick();
+        Assertions.assertEquals(1, h.motor.executedPermits.size());
+        Assertions.assertEquals(taskId, h.motor.executedPermits.get(0).taskId());
+        Assertions.assertEquals(7, h.diagnostics.gateRejectEvents().size());
+    }
+
+    @Test
+    void b03OnlyPlayerCanResetEmergencyStopAndClearInterruptedResources() {
+        RuntimeTestHarness h = new RuntimeTestHarness();
+        String id = "safety";
+        TaskKernel old = h.registerSimplePlugin(id).capturedContext.taskKernel();
+        h.runtime.pluginLifecycleHost().unregisterPlugin(id);
+        TaskKernel current = h.registerSimplePlugin(id).capturedContext.taskKernel();
+        TaskKernel platform = h.runtime.taskKernel();
+        TargetRef target = h.registerTarget(
+            new BlockPos3(1, 64, 0), 1L, new ResourceKey("container", RuntimeTestHarness.OVERWORLD, "1,64,0"));
+        TaskId taskId = new TaskId("in-flight");
+        h.motor.immediateAtomicState = ActionOutcomeState.PENDING;
+        current.submitTask(new RuntimeTestHarness.ScriptedTask(taskId, id, null, null,
+            view -> Optional.of(RuntimeTestHarness.atomicRequest("pending", taskId, view.generation(), "s", id,
+                ActionKind.OPEN_CONTAINER, target, AccessCapability.OPEN, null, null, null, null, 0L))));
+        h.runtime.onClientTick();
+        Assertions.assertEquals(1, h.motor.executedPermits.size());
+        current.triggerEmergencyStop("stop");
+        Assertions.assertTrue(platform.isEmergencyStopped());
+        Assertions.assertEquals(1, platform.unresolvedRestrictions().size());
+        h.diagnostics.clearEvents();
+        for (TaskKernel pluginView : Arrays.asList(old, current)) {
+            Assertions.assertFalse(pluginView.resetEmergencyStop("confirmed"));
+            Assertions.assertFalse(pluginView.reconcileAndClearRestriction(target.resourceKey(), "confirmed"));
+        }
+        Assertions.assertTrue(platform.isEmergencyStopped());
+        Assertions.assertEquals(1, platform.unresolvedRestrictions().size());
+        Assertions.assertEquals(4, h.diagnostics.gateRejectEvents().size());
+        Assertions.assertTrue(h.diagnostics.gateRejectEvents().stream().allMatch(e ->
+            "PLAYER_CONFIRMATION_REQUIRED".equals(e.reasonCode()) && id.equals(e.details().get("pluginId"))));
+        Assertions.assertTrue(platform.resetEmergencyStop("player acknowledged"));
+        Assertions.assertTrue(platform.reconcileAndClearRestriction(target.resourceKey(), "player checked"));
+        Assertions.assertFalse(platform.isEmergencyStopped());
+        Assertions.assertTrue(platform.unresolvedRestrictions().isEmpty());
+        Assertions.assertEquals(TaskState.CANCELLED, platform.taskSnapshot(taskId).get().state());
     }
 
     private static RuntimeTestHarness.ScriptedTask singleActionTask(

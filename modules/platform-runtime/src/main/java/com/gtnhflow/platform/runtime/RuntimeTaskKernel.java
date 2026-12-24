@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 import com.gtnhflow.api.internal.motor.ControlLeaseReport;
 import com.gtnhflow.api.internal.motor.ControlLeaseState;
@@ -40,6 +41,7 @@ import com.gtnhflow.api.publicapi.gate.GateDecisionStatus;
 import com.gtnhflow.api.publicapi.gate.GateId;
 import com.gtnhflow.api.publicapi.gate.GateReason;
 import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
@@ -168,33 +170,34 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public TaskSnapshot submitTask(FlowTask task) {
+        return submitTask(task, null, null);
+    }
+
+    TaskSnapshot submitTask(FlowTask task, String callerPlugin, BooleanSupplier registrationActive) {
         Objects.requireNonNull(task, "task");
         TaskId taskId = Objects.requireNonNull(task.taskId(), "task.taskId()");
         String pluginId = requireNonBlank(task.pluginId(), "task.pluginId()");
-        String title = task.title() == null ? taskId.value() : task.title();
+        String title = task.title();
+        if (title == null) {
+            title = taskId.value();
+        }
         long now = clock.monotonicNanos();
 
+        // Validate after reading plugin-provided properties once. The plugin may have been reloaded meanwhile.
+        if (callerPlugin != null && !callerPlugin.equals(pluginId)) {
+            recordSimpleGateReject(GateId.G01, "TASK_IDENTITY_MISMATCH", "插件不能代其他插件提交任务",
+                taskId, TaskGeneration.INITIAL, callerPlugin);
+            return new TaskSnapshot(taskId, TaskGeneration.INITIAL, callerPlugin, TaskState.CANCELLED, title, null,
+                "TASK_IDENTITY_MISMATCH", now);
+        }
+        if ((registrationActive != null && !registrationActive.getAsBoolean()) || !isPluginRegistered(pluginId)) {
+            recordSimpleGateReject(GateId.G02, "PLUGIN_UNREGISTERED", "插件未启用或当前上下文已失效",
+                taskId, TaskGeneration.INITIAL, pluginId);
+            return new TaskSnapshot(taskId, TaskGeneration.INITIAL, pluginId, TaskState.CANCELLED, title, null,
+                "PLUGIN_UNREGISTERED", now);
+        }
         if (tasks.containsKey(taskId)) {
             throw new IllegalStateException("TaskId already submitted: " + taskId);
-        }
-
-        if (!isPluginRegistered(pluginId)) {
-            recordSimpleGateReject(
-                GateId.G02,
-                "PLUGIN_UNREGISTERED",
-                "Cannot submit task for unregistered plugin: " + pluginId,
-                taskId,
-                TaskGeneration.INITIAL,
-                pluginId);
-            return new TaskSnapshot(
-                taskId,
-                TaskGeneration.INITIAL,
-                pluginId,
-                TaskState.CANCELLED,
-                title,
-                null,
-                "PLUGIN_UNREGISTERED",
-                now);
         }
 
         Optional<SessionId> activeSession = sessionManager.currentSessionId();
@@ -561,6 +564,12 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             return;
         }
 
+        ManagedTask task = pending.task;
+        if (task.state.isTerminal() || task.generationRevoked || !task.generation.equals(pending.generation)
+            || !actionId.equals(task.inFlightAtomicActionId)) {
+            recordActionTrace(null, actionId, "LATE_ATOMIC_RECEIPT", "已撤销动作的回执仅记录，不再结算");
+            return;
+        }
         if (report.state() == ActionOutcomeState.PENDING) {
             // Still awaiting protocol confirmation; never resend or release lock yet.
             return;
@@ -569,13 +578,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         // Settle strictly once per ActionId (specs/platform-core.md §2.2).
         pendingAtomics.remove(actionId);
         settledActionIds.add(actionId);
+        task.inFlightAtomicActionId = null;
         lockManager.release(pending.lockHandle);
         safeReleaseDiagnosticsReservation(actionId);
-
-        ManagedTask task = pending.task;
-        if (actionId.equals(task.inFlightAtomicActionId)) {
-            task.inFlightAtomicActionId = null;
-        }
 
         Set<ResourceKey> affected = resolveAffectedResources(report.affectedResources(), pending.canonicalResources);
         if (report.state() == ActionOutcomeState.UNKNOWN) {
@@ -592,15 +597,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 report.completedAtMonotonicNanos());
         }
 
-        if (task.state.isTerminal() || task.generationRevoked || !task.generation.equals(pending.generation)) {
-            recordActionTrace(
-                task,
-                actionId,
-                "LATE_ATOMIC_RECEIPT",
-                "Late atomic receipt (" + report.state() + ") logged; revoked/terminal task NOT revived");
-            return;
-        }
-
         ActionOutcome outcome = new ActionOutcome(
             actionId,
             report.state(),
@@ -608,7 +604,8 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             report.message(),
             report.verifiedUnits(),
             affected,
-            report.completedAtMonotonicNanos());
+            report.completedAtMonotonicNanos(),
+            confirmedWindow(pending, report));
         task.lastOutcome = outcome;
         task.updatedAtMonotonicNanos = clock.monotonicNanos();
 
@@ -625,6 +622,29 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             task.generationRevoked = true;
             task.state = TaskState.RECONCILING;
             recordLifecycleEvent(task, "TASK_RECONCILING", "Action ended UNKNOWN; awaiting resource reconciliation");
+        }
+    }
+
+    private ContainerSessionId confirmedWindow(PendingAtomicAttempt pending, MotorExecutionReport report) {
+        if (report.state() != ActionOutcomeState.CONFIRMED || !report.containerSessionId().isPresent()) {
+            return null;
+        }
+        ContainerSessionId window = report.containerSessionId().get();
+        ActionRequest request = pending.request;
+        boolean opening = request.actionKind() == ActionKind.OPEN_CONTAINER;
+        boolean boundOperation = request.actionKind() == ActionKind.CONTAINER_CLICK
+            || request.actionKind() == ActionKind.ATOMIC_TRANSFER;
+        if (!opening && (!boundOperation || !report.containerSessionId().equals(request.containerSessionId()))) {
+            return null;
+        }
+        if (!GatePipeline.belongsToRequest(window, request)) {
+            return null;
+        }
+        try {
+            return report.containerSessionId().equals(motorService.activeContainerSession()) ? window : null;
+        } catch (RuntimeException ex) {
+            recordTaskUncaughtError(pending.task, "WINDOW_LOOKUP_FAILED", ex);
+            return null;
         }
     }
 
@@ -712,23 +732,23 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             || task.state != TaskState.WAITING
             || task.generationRevoked
             || !task.generation.equals(waiter.generation)
-            || !sessionManager.isSessionActive(event.sessionId())
-            || !event.sessionId().equals(waiter.originalRequest.targetRef().sessionId())
-            || !event.targetRef().dimensionId().equals(waiter.originalRequest.targetRef().dimensionId())
-            || !event.targetRef().position().equals(waiter.originalRequest.targetRef().position())) {
+            || !sessionManager.isSessionActive(task.sessionId)) {
             recordPerceptionEvent(
                 task,
                 event.probeActionId(),
                 "STALE_PROBE_DISCARDED",
-                "Probe completion arrived for revoked/paused/stale task or mismatched target; ignored");
+                "Probe completion arrived for revoked/paused/stale task; ignored");
             return;
         }
 
         waiter.wokenUp = true;
         long now = clock.monotonicNanos();
-        if (waiter.originalRequest.deadlineMonotonicNanos() > 0L
-            && now > waiter.originalRequest.deadlineMonotonicNanos()) {
-            failWaitingTask(task, waiter.originalRequest, "DEADLINE_EXCEEDED", "Step deadline expired during probe wait");
+        if (Math.max(now, event.completedAtMonotonicNanos()) >= waiter.timeoutAtNanos) {
+            failRefreshTimeout(task, waiter.originalRequest, waiter.timeoutAtNanos);
+            return;
+        }
+        if (!event.sessionId().equals(task.sessionId) || !event.targetRef().equals(waiter.originalRequest.targetRef())) {
+            failWaitingTask(task, waiter.originalRequest, "TARGET_CHANGED", "探测回包的会话或目标与等待中的请求不匹配");
             return;
         }
 
@@ -743,11 +763,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         // Verify the refreshed telemetry actually satisfies required fields before waking (A05).
-        TargetTelemetrySnapshot refreshed = event.telemetrySnapshot()
-            .orElse(perception.latestTelemetry(waiter.originalRequest.targetRef()).orElse(null));
         GatePipeline.TelemetryCheckResult check = gatePipeline.checkTelemetrySatisfaction(
-            refreshed,
-            waiter.originalRequest.evidenceRequirement(),
+            event.telemetrySnapshot().get(),
+            waiter.originalRequest,
             sessionManager.currentSessionId().orElse(null),
             sessionManager.currentDimensionId().orElse(null),
             now);
@@ -804,7 +822,8 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     private void dispatchThroughPipeline(ManagedTask task, ActionRequest request) {
         long now = clock.monotonicNanos();
-        GateEvaluationResult result = gatePipeline.evaluateLive(request, task.flowTask.gateChecks(), gateContext);
+        GateEvaluationResult result = gatePipeline.evaluateLive(
+            task.snapshot(), request, task.flowTask::gateChecks, gateContext);
         task.lastGateDecision = result.decision();
         task.updatedAtMonotonicNanos = now;
 
@@ -977,8 +996,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             timeoutAt);
 
         GateEvaluationResult probeGate = gatePipeline.evaluateLive(
+            task.snapshot(),
             probeRequest,
-            Collections.<GateCheck>emptyList(),
+            Collections::emptyList,
             gateContext);
         if (!probeGate.decision().isAllowed()) {
             GateReason reason = probeGate.decision().reason().get();
@@ -1100,7 +1120,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
         List<ActionId> timedOutIds = new ArrayList<ActionId>();
         for (PendingProbeAttempt waiter : pendingProbes.values()) {
-            if (now > waiter.timeoutAtNanos) {
+            if (now >= waiter.timeoutAtNanos) {
                 timedOutIds.add(waiter.probeActionId);
             }
         }
@@ -1116,11 +1136,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 && !waiter.task.generationRevoked
                 && waiter.task.generation.equals(waiter.generation)) {
                 waiter.wokenUp = true;
-                failWaitingTask(
-                    waiter.task,
-                    waiter.originalRequest,
-                    "PROBE_TIMEOUT",
-                    "Active telemetry probe timed out before fresh evidence arrived");
+                failRefreshTimeout(waiter.task, waiter.originalRequest, waiter.timeoutAtNanos);
             }
         }
     }
@@ -1142,28 +1158,32 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 continue;
             }
 
+            if (now >= waiter.timeoutAtNanos) {
+                pendingPassiveWaits.remove(task.taskId);
+                failRefreshTimeout(task, waiter.originalRequest, waiter.timeoutAtNanos);
+                continue;
+            }
             TargetTelemetrySnapshot telemetry = perception.latestTelemetry(waiter.originalRequest.targetRef()).orElse(null);
             GatePipeline.TelemetryCheckResult check = gatePipeline.checkTelemetrySatisfaction(
                 telemetry,
-                waiter.originalRequest.evidenceRequirement(),
+                waiter.originalRequest,
                 sessionManager.currentSessionId().orElse(null),
                 sessionManager.currentDimensionId().orElse(null),
                 now);
             if (check.satisfied) {
                 pendingPassiveWaits.remove(task.taskId);
                 wakeAndRecheckFromG01(task, waiter.originalRequest, now);
-                continue;
-            }
-
-            if (now > waiter.timeoutAtNanos) {
+            } else if (check.conflicting) {
                 pendingPassiveWaits.remove(task.taskId);
-                failWaitingTask(
-                    task,
-                    waiter.originalRequest,
-                    "PROBE_TIMEOUT",
-                    "Passive telemetry refresh timed out before fresh evidence arrived");
+                failWaitingTask(task, waiter.originalRequest, check.reasonCode, check.message);
             }
         }
+    }
+
+    private void failRefreshTimeout(ManagedTask task, ActionRequest request, long timeoutAtNanos) {
+        boolean stepExpired = request.deadlineMonotonicNanos() > 0L && timeoutAtNanos == request.deadlineMonotonicNanos();
+        failWaitingTask(task, request, stepExpired ? "DEADLINE_EXCEEDED" : "PROBE_TIMEOUT",
+            stepExpired ? "等待遥测期间步骤已到期" : "等待遥测刷新超时");
     }
 
     private void failWaitingTask(ManagedTask task, ActionRequest originalRequest, String reasonCode, String message) {
@@ -1246,11 +1266,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             }
         }
 
-        // For in-flight PENDING atomic actions: record boundary, raise precise ResourceKey restrictions,
-        // keep pending entry so late receipt logs properly, then release task locks & unused diagnostics
-        // reservation so interrupted actions without a late receipt never leak budget (specs/platform-core.md §4).
+        // Detach the interrupted action before cleanup. Late reports belong only in the world log.
         if (task.inFlightAtomicActionId != null) {
-            PendingAtomicAttempt pending = pendingAtomics.get(task.inFlightAtomicActionId);
+            PendingAtomicAttempt pending = pendingAtomics.remove(task.inFlightAtomicActionId);
             if (pending != null) {
                 if (raiseRestrictionsForPending) {
                     raiseRestrictionsForResources(
@@ -1338,7 +1356,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     }
 
     private boolean isPluginRegistered(String pluginId) {
-        return pluginLookup == null || pluginLookup.isPluginRegistered(pluginId);
+        return pluginLookup != null && pluginLookup.isPluginRegistered(pluginId);
     }
 
     private static boolean isFatalToTask(String reasonCode) {
@@ -1521,6 +1539,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
     }
 
+    void recordPluginDenial(String pluginId, String code, String operation) {
+        recordSimpleGateReject(GateId.G01, code, operation, null, null, pluginId);
+    }
+
     private void recordSimpleGateReject(
         GateId gateId,
         String reasonCode,
@@ -1666,10 +1688,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             if (task == null || task.generationRevoked || !task.generation.equals(generation)) {
                 return false;
             }
-            if (isDerivedProbe) {
-                return task.state == TaskState.WAITING || task.state == TaskState.RUNNING;
-            }
-            return task.state == TaskState.RUNNING || task.state == TaskState.QUEUED;
+            return task.state == (isDerivedProbe ? TaskState.WAITING : TaskState.RUNNING);
         }
 
         @Override
@@ -1720,11 +1739,11 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 target.dimensionId(),
                 target.position(),
                 target.endpointId().orElse(null));
-            if (!resolved.isPresent() || resolved.get().instanceVersion() != target.instanceVersion()) {
+            if (!resolved.isPresent() || !target.equals(resolved.get())) {
                 return false;
             }
             SpatialAccessDecision access = perception.evaluateSpatialAccess(target, requiredCapability);
-            return access != null && access.allowed();
+            return access != null && access.allowed() && access.capability() == requiredCapability;
         }
 
         @Override

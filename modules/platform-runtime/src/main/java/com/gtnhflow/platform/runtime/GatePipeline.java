@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import com.gtnhflow.api.internal.motor.MotorPrecheckResult;
 import com.gtnhflow.api.internal.motor.MotorService;
@@ -51,6 +52,7 @@ import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.perception.SpatialAccessDecision;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
+import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 
 /**
  * Sole explicit unified gate pipeline (G01-G07) owned by {@code platform-runtime}
@@ -157,9 +159,11 @@ public final class GatePipeline {
      * Evaluates a live action request across all 7 explicit gates G01-G07.
      */
     public GateEvaluationResult evaluateLive(
+        TaskSnapshot scheduledTask,
         ActionRequest request,
-        List<GateCheck> pluginChecks,
+        Supplier<List<GateCheck>> pluginChecks,
         RuntimeGateContext runtimeContext) {
+        Objects.requireNonNull(scheduledTask, "scheduledTask");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(runtimeContext, "runtimeContext");
 
@@ -170,17 +174,23 @@ public final class GatePipeline {
 
         try {
             // === G01: Session, dimension, generation, deadline, emergency stop & player takeover ===
-            GateReason g01Reject = evaluateG01(request, runtimeContext, now);
+            GateReason g01Reject = evaluateG01(scheduledTask, request, runtimeContext, now);
             if (g01Reject != null) {
-                return rejectAndCleanup(request, passed, g01Reject, null, false);
+                // No budget or lock yet. Attribute the rejection to the actual caller, never a borrowed task.
+                recordGateReject(request, g01Reject, scheduledTask);
+                return GateEvaluationResult.rejected(GateDecision.reject(GateId.G01, passed, g01Reject));
             }
             passed.add(GateId.G01);
 
             // === G02: Diagnostics health/budget, registration, whitelist, spatial authorization ===
-            G02Outcome g02 = evaluateG02(request, runtimeContext);
-            diagnosticsReserved = g02.budgetReserved;
-            if (g02.rejectReason != null) {
-                return rejectAndCleanup(request, passed, g02.rejectReason, null, diagnosticsReserved);
+            GateReason g02Reject = reserveDiagnosticsBudget(request);
+            if (g02Reject == null) {
+                // The outer cleanup owns the reservation before calling any plugin or perception code.
+                diagnosticsReserved = true;
+                g02Reject = evaluateG02Policy(request, runtimeContext);
+            }
+            if (g02Reject != null) {
+                return rejectAndCleanup(request, passed, g02Reject, null, diagnosticsReserved);
             }
             passed.add(GateId.G02);
 
@@ -243,7 +253,8 @@ public final class GatePipeline {
             passed.add(GateId.G04);
 
             // === G05: Plugin read-only rules (strictly tightening, no duplicates, exception-safe) ===
-            GateReason g05Reject = evaluateG05(request, pluginChecks, now, false);
+            List<GateCheck> rules = Objects.requireNonNull(pluginChecks.get(), "Null plugin gate check list");
+            GateReason g05Reject = evaluateG05(request, rules, now, false);
             if (g05Reject != null) {
                 return rejectAndCleanup(request, passed, g05Reject, acquiredLock, diagnosticsReserved);
             }
@@ -302,14 +313,15 @@ public final class GatePipeline {
 
     /**
      * Evaluates whether a newly arrived telemetry snapshot satisfies all required fields in
-     * {@code requirement}. Used both by G04 and by probe-completion wakeup validation (A05).
+     * the request. Used both by G04 and by probe-completion wakeup validation (A05).
      */
     TelemetryCheckResult checkTelemetrySatisfaction(
         TargetTelemetrySnapshot telemetry,
-        EvidenceRequirement requirement,
+        ActionRequest request,
         SessionId activeSessionId,
         DimensionId activeDimensionId,
         long nowMonotonicNanos) {
+        EvidenceRequirement requirement = request.evidenceRequirement();
         if (requirement.requiredTelemetryFields().isEmpty()) {
             return TelemetryCheckResult.satisfied();
         }
@@ -320,6 +332,14 @@ public final class GatePipeline {
                 Collections.<String>emptyList(),
                 false,
                 "No telemetry snapshot available for target");
+        }
+        if (!request.targetRef().equals(telemetry.targetRef())) {
+            return TelemetryCheckResult.missing(
+                "TARGET_CHANGED",
+                Collections.<String>emptyList(),
+                Collections.<String>emptyList(),
+                true,
+                "遥测快照与当前请求的目标不匹配");
         }
         if (activeSessionId != null && !telemetry.stamp().sessionId().equals(activeSessionId)) {
             return TelemetryCheckResult.missing(
@@ -399,7 +419,13 @@ public final class GatePipeline {
         return TelemetryCheckResult.satisfied();
     }
 
-    private GateReason evaluateG01(ActionRequest request, RuntimeGateContext runtimeContext, long nowMonotonicNanos) {
+    private GateReason evaluateG01(
+        TaskSnapshot scheduledTask,
+        ActionRequest request,
+        RuntimeGateContext runtimeContext,
+        long nowMonotonicNanos) {
+        // A failed attempt also consumes its number. Higher-priority stop and identity reasons still win.
+        boolean firstAttempt = idGenerator.claimActionId(request.actionId());
         if (runtimeContext.isEmergencyStopped()) {
             return new GateReason(
                 GateId.G01,
@@ -436,6 +462,14 @@ public final class GatePipeline {
                 "Request dimension does not match active player dimension",
                 measured);
         }
+        if (!scheduledTask.taskId().equals(request.taskId()) || !scheduledTask.pluginId().equals(request.pluginId())) {
+            Map<String, String> measured = new LinkedHashMap<>();
+            measured.put("scheduledTaskId", scheduledTask.taskId().value());
+            measured.put("scheduledPluginId", scheduledTask.pluginId());
+            measured.put("requestedTaskId", request.taskId().value());
+            measured.put("requestedPluginId", request.pluginId());
+            return new GateReason(GateId.G01, "TASK_IDENTITY_MISMATCH", "动作与当前调度任务或插件不匹配", measured);
+        }
         boolean isDerivedProbe = request.actionKind() == ActionKind.ACTIVE_PROBE;
         if (!runtimeContext.isTaskGenerationActiveForGate(request.taskId(), request.generation(), isDerivedProbe)) {
             Map<String, String> measured = new LinkedHashMap<String, String>();
@@ -457,10 +491,14 @@ public final class GatePipeline {
                 "Action request deadline has already expired",
                 measured);
         }
+        if (!firstAttempt) {
+            return new GateReason(GateId.G01, "ACTION_ID_REUSED", "动作号已使用，不能重复提交",
+                singletonMap("actionId", request.actionId().value()));
+        }
         return null;
     }
 
-    private G02Outcome evaluateG02(ActionRequest request, RuntimeGateContext runtimeContext) {
+    private GateReason reserveDiagnosticsBudget(ActionRequest request) {
         DiagnosticsHealthSnapshot health = diagnosticsSink.health();
         if (health == null || !health.canAcceptNewActions()) {
             Map<String, String> measured = new LinkedHashMap<String, String>();
@@ -470,44 +508,46 @@ public final class GatePipeline {
                 measured.put("queueCapacity", String.valueOf(health.queueCapacity()));
                 measured.put("gappedEventsCount", String.valueOf(health.gappedEventsCount()));
             }
-            return new G02Outcome(
-                false,
-                new GateReason(
-                    GateId.G02,
-                    "DIAGNOSTICS_DEGRADED",
-                    "Diagnostics writer is degraded or failed; new actions are halted",
-                    measured));
+            return new GateReason(
+                GateId.G02,
+                "DIAGNOSTICS_DEGRADED",
+                "Diagnostics writer is degraded or failed; new actions are halted",
+                measured);
         }
 
         boolean reserved = diagnosticsSink.reserveBudget(request.actionId(), config.estimatedEventsPerAction());
         if (!reserved) {
-            return new G02Outcome(
-                false,
-                new GateReason(
-                    GateId.G02,
-                    "DIAGNOSTICS_DEGRADED",
-                    "Diagnostics queue budget reservation denied",
-                    singletonMap("reservation", "DENIED")));
+            return new GateReason(
+                GateId.G02,
+                "DIAGNOSTICS_DEGRADED",
+                "Diagnostics queue budget reservation denied",
+                singletonMap("reservation", "DENIED"));
         }
+        return null;
+    }
 
+    private GateReason evaluateG02Policy(ActionRequest request, RuntimeGateContext runtimeContext) {
         if (!runtimeContext.isPluginRegistered(request.pluginId())) {
-            return new G02Outcome(
-                true,
-                new GateReason(
-                    GateId.G02,
-                    "PLUGIN_UNREGISTERED",
-                    "Owning plugin is not registered or has been disabled",
-                    singletonMap("pluginId", request.pluginId())));
+            return new GateReason(
+                GateId.G02,
+                "PLUGIN_UNREGISTERED",
+                "Owning plugin is not registered or has been disabled",
+                singletonMap("pluginId", request.pluginId()));
         }
 
         if (!actionSupportPolicy.isActionSupported(request.actionKind())) {
-            return new G02Outcome(
-                true,
-                new GateReason(
-                    GateId.G02,
-                    "ACTION_UNSUPPORTED",
-                    "ActionKind is not registered or enabled on this runtime",
-                    singletonMap("actionKind", request.actionKind().name())));
+            return new GateReason(
+                GateId.G02,
+                "ACTION_UNSUPPORTED",
+                "ActionKind is not registered or enabled on this runtime",
+                singletonMap("actionKind", request.actionKind().name()));
+        }
+
+        if (!actionSupportPolicy.matchesCapability(request)) {
+            Map<String, String> measured = new LinkedHashMap<>();
+            measured.put("actionKind", request.actionKind().name());
+            measured.put("capability", request.requiredCapability().name());
+            return new GateReason(GateId.G02, "CAPABILITY_MISMATCH", "请求的权限与动作类型不匹配", measured);
         }
 
         Optional<String> verifiableReject = actionSupportPolicy.checkVerifiableActionContract(request);
@@ -515,30 +555,26 @@ public final class GatePipeline {
             Map<String, String> measured = new LinkedHashMap<String, String>();
             measured.put("actionKind", request.actionKind().name());
             measured.put("violation", verifiableReject.get());
-            return new G02Outcome(
-                true,
-                new GateReason(
-                    GateId.G02,
-                    verifiableReject.get(),
-                    "Action violates single-operation verifiable execution contract",
-                    measured));
+            return new GateReason(
+                GateId.G02,
+                verifiableReject.get(),
+                "Action violates single-operation verifiable execution contract",
+                measured);
         }
 
         Optional<String> whitelistReject = actionSupportPolicy.checkPluginWhitelist(request);
         if (whitelistReject.isPresent()) {
-            return new G02Outcome(
-                true,
-                new GateReason(
-                    GateId.G02,
-                    whitelistReject.get(),
-                    "Action rejected by plugin whitelist policy",
-                    singletonMap("pluginId", request.pluginId())));
+            return new GateReason(
+                GateId.G02,
+                whitelistReject.get(),
+                "插件未配置白名单或白名单拒绝了该动作",
+                singletonMap("pluginId", request.pluginId()));
         }
 
         SpatialAccessDecision access = perception.evaluateSpatialAccess(
             request.targetRef(),
             request.requiredCapability());
-        if (access == null || !access.allowed()) {
+        if (access == null || !access.allowed() || access.capability() != request.requiredCapability()) {
             Map<String, String> measured = new LinkedHashMap<String, String>();
             measured.put("capability", request.requiredCapability().name());
             measured.put("targetPos", request.targetRef().position().toString());
@@ -546,16 +582,14 @@ public final class GatePipeline {
                 measured.put("perceptionReason", access.reasonCode());
                 measured.put("ruleSource", access.ruleSource());
             }
-            return new G02Outcome(
-                true,
-                new GateReason(
-                    GateId.G02,
-                    "ACCESS_DENIED",
-                    "Spatial authorization denied for target and capability",
-                    measured));
+            return new GateReason(
+                GateId.G02,
+                "ACCESS_DENIED",
+                "Spatial authorization denied for target and capability",
+                measured);
         }
 
-        return new G02Outcome(true, null);
+        return null;
     }
 
     private G04Outcome evaluateG04(
@@ -571,6 +605,7 @@ public final class GatePipeline {
         TargetTelemetrySnapshot telemetry = telemetryOpt.orElse(null);
 
         if (telemetry != null
+            && targetRef.equals(telemetry.targetRef())
             && telemetry.stamp().sessionId().equals(activeSession)
             && telemetry.stamp().dimensionId().equals(activeDimension)) {
             if (telemetry.chunkLoaded().isKnown()
@@ -613,14 +648,14 @@ public final class GatePipeline {
         }
 
         TargetRef resolved = resolvedOpt.get();
-        if (resolved.instanceVersion() != targetRef.instanceVersion()) {
+        if (!targetRef.equals(resolved)) {
             Map<String, String> measured = new LinkedHashMap<String, String>();
-            measured.put("expectedInstanceVersion", String.valueOf(targetRef.instanceVersion()));
-            measured.put("actualInstanceVersion", String.valueOf(resolved.instanceVersion()));
+            measured.put("expectedTarget", targetRef.toString());
+            measured.put("actualTarget", resolved.toString());
             return G04Outcome.reject(new GateReason(
                 GateId.G04,
                 "TARGET_CHANGED",
-                "Target instance version changed since request creation",
+                "目标已变化，请重新确认目标实例和资源",
                 measured));
         }
 
@@ -643,6 +678,10 @@ public final class GatePipeline {
                     singletonMap("minimumInventoryTrustSource", minTrust.name())));
             }
             ContainerInventorySnapshot inv = invOpt.get();
+            if (!targetRef.equals(inv.targetRef())) {
+                return G04Outcome.reject(new GateReason(GateId.G04, "TARGET_CHANGED",
+                    "库存快照与当前请求的目标不匹配", singletonMap("inventoryTarget", inv.targetRef().toString())));
+            }
             if (!inv.stamp().sessionId().equals(activeSession)
                 || !inv.stamp().dimensionId().equals(activeDimension)
                 || (requirement.maxFreshnessMs() > 0L
@@ -668,7 +707,7 @@ public final class GatePipeline {
 
         TelemetryCheckResult telemetryCheck = checkTelemetrySatisfaction(
             telemetry,
-            requirement,
+            request,
             activeSession,
             activeDimension,
             nowMonotonicNanos);
@@ -721,7 +760,7 @@ public final class GatePipeline {
         }
 
         SpatialAccessDecision viewAccess = perception.evaluateSpatialAccess(targetRef, AccessCapability.VIEW);
-        if (viewAccess == null || !viewAccess.allowed()) {
+        if (viewAccess == null || !viewAccess.allowed() || viewAccess.capability() != AccessCapability.VIEW) {
             measured.put("refreshBlockedReason", "VIEW_ACCESS_DENIED");
             return G04Outcome.reject(new GateReason(
                 GateId.G04,
@@ -836,18 +875,9 @@ public final class GatePipeline {
             return null;
         }
 
-        if (request.containerSessionId().isPresent()) {
-            Optional<ContainerSessionId> activeWindow = motorService.activeContainerSession();
-            if (!activeWindow.isPresent() || !activeWindow.get().equals(request.containerSessionId().get())) {
-                Map<String, String> measured = new LinkedHashMap<String, String>();
-                measured.put("expectedContainerSession", request.containerSessionId().get().toString());
-                measured.put("activeContainerSession", activeWindow.isPresent() ? activeWindow.get().toString() : "NONE");
-                return new GateReason(
-                    GateId.G06,
-                    "WINDOW_CHANGED",
-                    "Active container window session no longer matches request",
-                    measured);
-            }
+        GateReason windowReject = checkWindowBinding(request, GateId.G06);
+        if (windowReject != null) {
+            return windowReject;
         }
 
         MotorPrecheckResult precheck = motorService.evaluateFeasibility(request);
@@ -913,7 +943,7 @@ public final class GatePipeline {
         SpatialAccessDecision access = perception.evaluateSpatialAccess(
             request.targetRef(),
             request.requiredCapability());
-        if (access == null || !access.allowed()) {
+        if (access == null || !access.allowed() || access.capability() != request.requiredCapability()) {
             Map<String, String> measured = new LinkedHashMap<String, String>();
             measured.put("capability", request.requiredCapability().name());
             if (access != null) {
@@ -931,12 +961,10 @@ public final class GatePipeline {
             request.targetRef().dimensionId(),
             request.targetRef().position(),
             request.targetRef().endpointId().orElse(null));
-        if (!resolvedOpt.isPresent() || resolvedOpt.get().instanceVersion() != request.targetRef().instanceVersion()) {
+        if (!resolvedOpt.isPresent() || !request.targetRef().equals(resolvedOpt.get())) {
             Map<String, String> measured = new LinkedHashMap<String, String>();
-            measured.put("expectedInstanceVersion", String.valueOf(request.targetRef().instanceVersion()));
-            measured.put(
-                "actualInstanceVersion",
-                resolvedOpt.isPresent() ? String.valueOf(resolvedOpt.get().instanceVersion()) : "ABSENT");
+            measured.put("expectedTarget", request.targetRef().toString());
+            measured.put("actualTarget", resolvedOpt.isPresent() ? resolvedOpt.get().toString() : "ABSENT");
             return new GateReason(
                 GateId.G07,
                 "REQUEST_CHANGED",
@@ -945,15 +973,9 @@ public final class GatePipeline {
         }
 
         // Re-check container window binding if required.
-        if (request.containerSessionId().isPresent()) {
-            Optional<ContainerSessionId> activeWindow = motorService.activeContainerSession();
-            if (!activeWindow.isPresent() || !activeWindow.get().equals(request.containerSessionId().get())) {
-                return new GateReason(
-                    GateId.G07,
-                    "WINDOW_CHANGED",
-                    "Container session changed prior to G07 permit issuance",
-                    Collections.<String, String>emptyMap());
-            }
+        GateReason windowReject = checkWindowBinding(request, GateId.G07);
+        if (windowReject != null) {
+            return windowReject;
         }
 
         // Re-check lock integrity and absence of new unresolved restrictions.
@@ -979,6 +1001,29 @@ public final class GatePipeline {
         return null;
     }
 
+    private GateReason checkWindowBinding(ActionRequest request, GateId gate) {
+        Optional<ContainerSessionId> expected = request.containerSessionId();
+        if (!expected.isPresent() && request.actionKind() != ActionKind.CONTAINER_CLICK
+            && request.actionKind() != ActionKind.CLOSE_CONTAINER && request.actionKind() != ActionKind.ATOMIC_TRANSFER) {
+            return null;
+        }
+        Optional<ContainerSessionId> active = motorService.activeContainerSession();
+        // With no window on either side the protocol-specific precheck remains with the motor.
+        if (expected.equals(active) && (!active.isPresent() || belongsToRequest(active.get(), request))) {
+            return null;
+        }
+        Map<String, String> measured = new LinkedHashMap<>();
+        measured.put("expectedContainerSession", expected.map(Object::toString).orElse("NONE"));
+        measured.put("activeContainerSession", active.map(Object::toString).orElse("NONE"));
+        return new GateReason(gate, "WINDOW_CHANGED", "活动窗口与任务、目标或开窗轮次不匹配", measured);
+    }
+
+    static boolean belongsToRequest(ContainerSessionId window, ActionRequest request) {
+        return window.windowId() > 0
+            && window.taskId().equals(request.taskId())
+            && window.targetRef().equals(request.targetRef());
+    }
+
     private GateEvaluationResult rejectAndCleanup(
         ActionRequest request,
         List<GateId> passedGates,
@@ -989,7 +1034,7 @@ public final class GatePipeline {
             lockManager.release(acquiredLock);
         }
         releaseDiagnosticsReservation(request, diagnosticsReserved);
-        recordGateReject(request, reason);
+        recordGateReject(request, reason, null);
         GateDecision decision = GateDecision.reject(reason.gateId(), passedGates, reason);
         return GateEvaluationResult.rejected(decision);
     }
@@ -1005,7 +1050,7 @@ public final class GatePipeline {
         }
     }
 
-    private void recordGateReject(ActionRequest request, GateReason reason) {
+    private void recordGateReject(ActionRequest request, GateReason reason, TaskSnapshot scheduledTask) {
         try {
             long seq = idGenerator.nextEventSequence();
             Map<String, String> details = new LinkedHashMap<String, String>();
@@ -1013,7 +1058,11 @@ public final class GatePipeline {
             details.put("actionKind", request.actionKind().name());
             details.put("targetPos", request.targetRef().position().toString());
             details.put("resourceKey", request.targetRef().resourceKey().toString());
-            details.put("pluginId", request.pluginId());
+            details.put("pluginId", scheduledTask == null ? request.pluginId() : scheduledTask.pluginId());
+            if (scheduledTask != null) {
+                // Diagnostics charges events with an ActionId against its reservation. G01 has no such claim.
+                details.put("requestedActionId", request.actionId().value());
+            }
             details.putAll(reason.measuredValues());
 
             diagnosticsSink.record(DiagnosticsEvent.builder(
@@ -1027,10 +1076,10 @@ public final class GatePipeline {
                 .clientTick(clock.clientTick())
                 .sessionId(request.targetRef().sessionId())
                 .dimensionId(request.targetRef().dimensionId())
-                .taskId(request.taskId())
-                .taskGeneration(request.generation())
+                .taskId(scheduledTask == null ? request.taskId() : scheduledTask.taskId())
+                .taskGeneration(scheduledTask == null ? request.generation() : scheduledTask.generation())
                 .stepId(request.stepId())
-                .actionId(request.actionId())
+                .actionId(scheduledTask == null ? request.actionId() : null)
                 .reasonCode(reason.reasonCode())
                 .message(reason.message())
                 .details(details)
@@ -1134,17 +1183,6 @@ public final class GatePipeline {
             sb.append(items.get(i));
         }
         return sb.toString();
-    }
-
-    private static final class G02Outcome {
-
-        private final boolean budgetReserved;
-        private final GateReason rejectReason;
-
-        private G02Outcome(boolean budgetReserved, GateReason rejectReason) {
-            this.budgetReserved = budgetReserved;
-            this.rejectReason = rejectReason;
-        }
     }
 
     private static final class G04Outcome {

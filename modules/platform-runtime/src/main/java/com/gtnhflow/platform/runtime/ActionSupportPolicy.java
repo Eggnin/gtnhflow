@@ -1,5 +1,6 @@
 package com.gtnhflow.platform.runtime;
 
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -7,6 +8,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
+import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 
@@ -25,11 +27,28 @@ public final class ActionSupportPolicy {
     }
 
     private final Set<ActionKind> supportedActions;
+    private final Map<ActionKind, Set<AccessCapability>> capabilities = new EnumMap<>(ActionKind.class);
     private final Map<String, PluginWhitelistPredicate> pluginWhitelists =
         new LinkedHashMap<String, PluginWhitelistPredicate>();
 
     public ActionSupportPolicy() {
-        this.supportedActions = EnumSet.allOf(ActionKind.class);
+        capabilities.put(ActionKind.OPEN_CONTAINER, EnumSet.of(AccessCapability.OPEN));
+        capabilities.put(ActionKind.CLOSE_CONTAINER, EnumSet.of(AccessCapability.OPEN));
+        capabilities.put(ActionKind.CONTAINER_CLICK, EnumSet.of(AccessCapability.EXTRACT, AccessCapability.INSERT));
+        capabilities.put(ActionKind.ATOMIC_TRANSFER, EnumSet.of(AccessCapability.EXTRACT, AccessCapability.INSERT));
+        capabilities.put(ActionKind.ACTIVE_PROBE, EnumSet.of(AccessCapability.VIEW));
+        capabilities.put(ActionKind.MOVE_TO_TARGET, EnumSet.of(AccessCapability.VIEW));
+        capabilities.put(ActionKind.LOOK_AT_TARGET, EnumSet.of(AccessCapability.VIEW));
+        capabilities.put(ActionKind.CONTINUOUS_INTERACT, EnumSet.of(AccessCapability.INTERACT));
+        capabilities.put(ActionKind.RIGHT_CLICK_BLOCK, EnumSet.of(AccessCapability.INTERACT));
+        capabilities.put(ActionKind.PLACE_BLOCK, EnumSet.of(AccessCapability.INTERACT));
+        capabilities.put(ActionKind.SELECT_HOTBAR_SLOT, EnumSet.of(AccessCapability.INTERACT));
+        this.supportedActions = EnumSet.copyOf(capabilities.keySet());
+    }
+
+    boolean matchesCapability(ActionRequest request) {
+        Set<AccessCapability> allowed = capabilities.get(request.actionKind());
+        return allowed != null && allowed.contains(request.requiredCapability());
     }
 
     public void setActionSupported(ActionKind kind, boolean supported) {
@@ -88,14 +107,14 @@ public final class ActionSupportPolicy {
 
     public Optional<String> checkPluginWhitelist(ActionRequest request) {
         Objects.requireNonNull(request, "request");
-        if (request.actionKind() == ActionKind.ACTIVE_PROBE) {
-            return Optional.empty();
-        }
         PluginWhitelistPredicate predicate = pluginWhitelists.get(request.pluginId());
         if (predicate == null) {
-            return Optional.empty();
+            return Optional.of("WHITELIST_MISSING");
         }
-        Optional<String> reason = predicate.rejectionReason(request);
-        return reason == null ? Optional.<String>empty() : reason;
+        Optional<String> reason = Objects.requireNonNull(predicate.rejectionReason(request), "Null whitelist decision");
+        if (reason.isPresent() && reason.get().trim().isEmpty()) {
+            throw new IllegalStateException("Blank whitelist rejection reason");
+        }
+        return reason;
     }
 }

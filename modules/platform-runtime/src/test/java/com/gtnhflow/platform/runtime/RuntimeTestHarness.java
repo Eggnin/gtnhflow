@@ -124,6 +124,7 @@ final class RuntimeTestHarness {
     StubPlugin registerSimplePlugin(String pluginId) {
         StubPlugin plugin = new StubPlugin(pluginId);
         runtime.pluginLifecycleHost().registerPlugin(plugin);
+        runtime.actionSupportPolicy().registerPluginWhitelist(pluginId, request -> Optional.empty());
         return plugin;
     }
 
@@ -234,6 +235,7 @@ final class RuntimeTestHarness {
 
         final List<DiagnosticsEvent> events = new ArrayList<DiagnosticsEvent>();
         final Set<ActionId> activeReservations = new LinkedHashSet<ActionId>();
+        final List<ActionId> releasedReservations = new ArrayList<>();
         final List<SessionId> openedWorldSessions = new ArrayList<SessionId>();
         final List<SessionId> closedWorldSessions = new ArrayList<SessionId>();
         final List<TaskId> openedTaskArchives = new ArrayList<TaskId>();
@@ -306,6 +308,7 @@ final class RuntimeTestHarness {
 
         @Override
         public void releaseUnusedReservation(ActionId actionId) {
+            releasedReservations.add(actionId);
             activeReservations.remove(actionId);
         }
 
@@ -701,7 +704,7 @@ final class RuntimeTestHarness {
         Optional<ActionRequest> next(TaskExecutionView view);
     }
 
-    static final class ScriptedTask implements FlowTask {
+    static class ScriptedTask implements FlowTask {
 
         private final TaskId taskId;
         private final String pluginId;

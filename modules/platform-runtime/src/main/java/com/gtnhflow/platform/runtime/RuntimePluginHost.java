@@ -51,7 +51,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
     private final RuntimeClock clock;
     private final RuntimeIdGenerator idGenerator;
-    private final TaskKernel taskKernel;
+    private final RuntimeTaskKernel taskKernel;
     private final WorldPerception worldPerception;
     private final DiagnosticsSink diagnosticsSink;
     private final ConfigService configService;
@@ -61,12 +61,12 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
     private final ActionSupportPolicy actionSupportPolicy;
     private PluginRevocationHook revocationHook;
 
-    private final Map<String, FlowPlugin> plugins = new LinkedHashMap<String, FlowPlugin>();
+    private final Map<String, PublicTaskKernelView> plugins = new LinkedHashMap<>();
 
     public RuntimePluginHost(
         RuntimeClock clock,
         RuntimeIdGenerator idGenerator,
-        TaskKernel taskKernel,
+        RuntimeTaskKernel taskKernel,
         WorldPerception worldPerception,
         DiagnosticsSink diagnosticsSink,
         ConfigService configService,
@@ -99,9 +99,10 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             throw new IllegalStateException("Plugin already registered: " + pluginId);
         }
 
-        plugins.put(pluginId, plugin);
+        PublicTaskKernelView view = new PublicTaskKernelView(taskKernel, pluginId, plugin);
+        plugins.put(pluginId, view);
         FlowPluginContext context = new PublicOnlyPluginContext(
-            new PublicTaskKernelView(taskKernel),
+            view,
             worldPerception,
             diagnosticsSink,
             configService,
@@ -113,9 +114,9 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             plugin.onEnable(context);
             recordLifecycleEvent("PLUGIN_REGISTERED", "Plugin enabled: " + pluginId, pluginId);
         } catch (RuntimeException ex) {
-            plugins.remove(pluginId);
-            safeUnregisterUi(pluginId);
-            actionSupportPolicy.unregisterPluginWhitelist(pluginId);
+            if (plugins.remove(pluginId, view)) {
+                revokePlugin(pluginId, view);
+            }
             recordUncaughtError("PLUGIN_ENABLE_FAILED", pluginId, ex);
             throw ex;
         }
@@ -127,12 +128,26 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             return false;
         }
         String cleanId = pluginId.trim();
-        FlowPlugin removed = plugins.remove(cleanId);
+        PublicTaskKernelView removed = plugins.remove(cleanId);
         if (removed == null) {
             return false;
         }
 
-        // First revoke active tasks & whitelists so onDisable cannot dispatch stale actions.
+        revokePlugin(cleanId, removed);
+        // Invoke plugin disable hook without deleting persisted ConfigService profiles (R03).
+        try {
+            removed.plugin.onDisable();
+        } catch (RuntimeException ex) {
+            recordUncaughtError("PLUGIN_DISABLE_FAILED", cleanId, ex);
+        }
+
+        recordLifecycleEvent("PLUGIN_UNREGISTERED", "Plugin disabled and cleaned up: " + cleanId, cleanId);
+        return true;
+    }
+
+    private void revokePlugin(String cleanId, PublicTaskKernelView view) {
+        // Revoke this registration permanently, even if the same object is enabled again.
+        view.active = false;
         actionSupportPolicy.unregisterPluginWhitelist(cleanId);
         if (revocationHook != null) {
             try {
@@ -144,16 +159,6 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
         // Completely remove UI slots owned by this plugin (B03).
         safeUnregisterUi(cleanId);
-
-        // Invoke plugin disable hook without deleting persisted ConfigService profiles (R03).
-        try {
-            removed.onDisable();
-        } catch (RuntimeException ex) {
-            recordUncaughtError("PLUGIN_DISABLE_FAILED", cleanId, ex);
-        }
-
-        recordLifecycleEvent("PLUGIN_UNREGISTERED", "Plugin disabled and cleaned up: " + cleanId, cleanId);
-        return true;
     }
 
     @Override
@@ -303,45 +308,69 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
      */
     private static final class PublicTaskKernelView implements TaskKernel {
 
-        private final TaskKernel delegate;
+        private final RuntimeTaskKernel delegate;
+        private final String pluginId;
+        private final FlowPlugin plugin;
+        private boolean active = true;
 
-        private PublicTaskKernelView(TaskKernel delegate) {
+        private PublicTaskKernelView(RuntimeTaskKernel delegate, String pluginId, FlowPlugin plugin) {
             this.delegate = delegate;
+            this.pluginId = pluginId;
+            this.plugin = plugin;
         }
 
         @Override
         public TaskSnapshot submitTask(FlowTask task) {
-            return delegate.submitTask(task);
+            return delegate.submitTask(task, pluginId, () -> active);
+        }
+
+        private boolean canControl(TaskId taskId, String operation) {
+            if (active && delegate.taskSnapshot(taskId).filter(task -> pluginId.equals(task.pluginId())).isPresent()) {
+                return true;
+            }
+            delegate.recordPluginDenial(pluginId, active ? "TASK_IDENTITY_MISMATCH" : "PLUGIN_UNREGISTERED",
+                operation + " " + taskId);
+            return false;
         }
 
         @Override
         public Optional<TaskSnapshot> taskSnapshot(TaskId taskId) {
-            return delegate.taskSnapshot(taskId);
+            return active ? delegate.taskSnapshot(taskId) : Optional.empty();
         }
 
         @Override
         public List<TaskSnapshot> activeTasks() {
-            return delegate.activeTasks();
+            return active ? delegate.activeTasks() : Collections.emptyList();
         }
 
         @Override
         public void pauseTask(TaskId taskId, String reason) {
-            delegate.pauseTask(taskId, reason);
+            if (canControl(taskId, "pauseTask")) {
+                delegate.pauseTask(taskId, reason);
+            }
         }
 
         @Override
         public void resumeTask(TaskId taskId) {
-            delegate.resumeTask(taskId);
+            if (canControl(taskId, "resumeTask")) {
+                delegate.resumeTask(taskId);
+            }
         }
 
         @Override
         public void cancelTask(TaskId taskId, String reason) {
-            delegate.cancelTask(taskId, reason);
+            if (canControl(taskId, "cancelTask")) {
+                delegate.cancelTask(taskId, reason);
+            }
         }
 
         @Override
         public void triggerEmergencyStop(String reason) {
-            delegate.triggerEmergencyStop(reason);
+            if (active) {
+                delegate.triggerEmergencyStop(reason);
+            } else {
+                delegate.recordPluginDenial(pluginId, "PLUGIN_UNREGISTERED", "triggerEmergencyStop");
+            }
         }
 
         @Override
@@ -351,17 +380,19 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
         @Override
         public boolean resetEmergencyStop(String confirmationNote) {
-            return delegate.resetEmergencyStop(confirmationNote);
+            delegate.recordPluginDenial(pluginId, "PLAYER_CONFIRMATION_REQUIRED", "只有玩家可以复位急停");
+            return false;
         }
 
         @Override
         public List<UnresolvedRestriction> unresolvedRestrictions() {
-            return delegate.unresolvedRestrictions();
+            return active ? delegate.unresolvedRestrictions() : Collections.emptyList();
         }
 
         @Override
         public boolean reconcileAndClearRestriction(ResourceKey resourceKey, String confirmationNote) {
-            return delegate.reconcileAndClearRestriction(resourceKey, confirmationNote);
+            delegate.recordPluginDenial(pluginId, "PLAYER_CONFIRMATION_REQUIRED", "只有玩家可以手动解除未决限制 " + resourceKey);
+            return false;
         }
 
         @Override
