@@ -65,6 +65,22 @@ final class HookBindingSlot {
         return TelemetryHookDecision.PASS_THROUGH;
     }
 
+    // Both extraction and delivery run synchronously on the binding thread, inside the failure boundary.
+    void dispatchObservation(Supplier<Consumer<ContainerWindowHook>> extract) {
+        BoundHook<ContainerWindowHook> bound = clientHook();
+        if (bound == null) {
+            return;
+        }
+        try {
+            Consumer<ContainerWindowHook> observation = extract.get();
+            if (observation != null && bound == container) {
+                observation.accept(bound.hook);
+            }
+        } catch (RuntimeException | LinkageError ex) {
+            bound.failure("MIXIN_WINDOW_OBSERVATION_FAILED", ex);
+        }
+    }
+
     void dispatchScreenChange(int closingId, ContainerWindowEvent opening, long now) {
         BoundHook<ContainerWindowHook> bound = clientHook();
         if (bound == null) {

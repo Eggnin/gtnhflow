@@ -1,9 +1,18 @@
 package com.gtnhflow.platform.mixins;
 
 import net.minecraft.inventory.Container;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.Packet;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
+import net.minecraft.network.play.client.C0EPacketClickWindow;
+import net.minecraft.network.play.server.S2DPacketOpenWindow;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
+import net.minecraft.network.play.server.S30PacketWindowItems;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.WindowItemCounts;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
 
 /**
  * Stateless client-main-thread forwarding helper invoked by thin early container mixins.
@@ -13,6 +22,71 @@ import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 public final class ContainerWindowBridge {
 
     private ContainerWindowBridge() {}
+
+    public static void onOutgoingPacket(Packet packet, long now) {
+        // Even Netty's priority keep-alive reply goes through this method. Filter before checking the thread.
+        if (packet instanceof C08PacketPlayerBlockPlacement) {
+            C08PacketPlayerBlockPlacement use = (C08PacketPlayerBlockPlacement) packet;
+            MixinHookGateway.activeSlot().dispatchObservation(() -> {
+                int face = use.func_149568_f();
+                int y = use.func_149571_d();
+                // Air use has face 255 and y -1. Block Y is an unsigned byte on the wire.
+                if (face < 0 || face > 5 || y < 0 || y > 255) {
+                    return null;
+                }
+                BlockPos3 position = new BlockPos3(use.func_149576_c(), y, use.func_149570_e());
+                return hook -> hook.onBlockUseObserved(position, face, now);
+            });
+        } else if (packet instanceof C0EPacketClickWindow) {
+            C0EPacketClickWindow click = (C0EPacketClickWindow) packet;
+            MixinHookGateway.activeSlot().dispatchObservation(() -> {
+                int id = click.func_149548_c();
+                int slot = click.func_149544_d();
+                int button = click.func_149543_e();
+                int mode = click.func_149542_h();
+                short action = click.func_149547_f();
+                return hook -> hook.onWindowClickObserved(id, slot, button, mode, action, now);
+            });
+        }
+    }
+
+    public static void onOpenWindow(S2DPacketOpenWindow packet, long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> {
+            int id = packet.func_148901_c();
+            int type = packet.func_148899_d();
+            int slots = packet.func_148898_f();
+            return hook -> hook.onWindowIdObserved(id, type, slots, now);
+        });
+    }
+
+    public static void onWindowItems(S30PacketWindowItems packet, long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> {
+            int id = packet.func_148911_c();
+            ItemStack[] stacks = packet.func_148910_d();
+            int[] counts = new int[stacks.length];
+            for (int i = 0; i < stacks.length; i++) {
+                counts[i] = count(stacks[i]);
+            }
+            WindowItemCounts snapshot = new WindowItemCounts(counts);
+            return hook -> hook.onWindowItemsObserved(id, snapshot, now);
+        });
+    }
+
+    public static void onSetSlot(S2FPacketSetSlot packet, long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> {
+            int id = packet.func_149175_c();
+            int slot = packet.func_149173_d();
+            int count = count(packet.func_149174_e());
+            return hook -> hook.onSlotUpdateObserved(id, slot, count, now);
+        });
+    }
+
+    private static int count(ItemStack stack) {
+        if (stack == null) {
+            return WindowItemCounts.EMPTY;
+        }
+        return stack.stackSize < 0 ? WindowItemCounts.UNKNOWN : stack.stackSize;
+    }
 
     /**
      * Display is notification-only. S2D stamps the server ID after displayGuiScreen returns and supplies

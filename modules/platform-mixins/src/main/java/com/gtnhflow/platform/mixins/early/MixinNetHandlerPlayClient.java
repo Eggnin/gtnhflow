@@ -1,6 +1,10 @@
 package com.gtnhflow.platform.mixins.early;
 
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.network.Packet;
+import net.minecraft.network.play.server.S2DPacketOpenWindow;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
+import net.minecraft.network.play.server.S30PacketWindowItems;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 
 import org.spongepowered.asm.mixin.Mixin;
@@ -12,15 +16,40 @@ import com.gtnhflow.platform.mixins.ContainerWindowBridge;
 import com.gtnhflow.platform.mixins.MixinHookGateway;
 
 /**
- * Ultra-thin early client mixin on {@link NetHandlerPlayClient#handleConfirmTransaction}.
- *
- * <p>
- * Purely observes immutable {@code (windowId, actionNumber, accepted)} values from incoming
- * {@link S32PacketConfirmTransaction} receipts after vanilla handling completes, never modifying
- * packet flow or player behavior (ARCHITECTURE_RULES.md §2.4, specs/platform-motor.md §3).
+ * Passive packet observations. Read counts before vanilla hands stack references to containers,
+ * and observe the open packet after vanilla has had the opportunity to assign the window ID.
  */
 @Mixin(NetHandlerPlayClient.class)
 public abstract class MixinNetHandlerPlayClient {
+
+    @Inject(method = "addToSendQueue(Lnet/minecraft/network/Packet;)V", at = @At("HEAD"), require = 0)
+    private void gtnhflow$onOutgoingPacket(Packet packet, CallbackInfo ci) {
+        ContainerWindowBridge.onOutgoingPacket(packet, System.nanoTime());
+    }
+
+    @Inject(
+        method = "handleOpenWindow(Lnet/minecraft/network/play/server/S2DPacketOpenWindow;)V",
+        at = @At("RETURN"),
+        require = 0)
+    private void gtnhflow$onOpenWindow(S2DPacketOpenWindow packet, CallbackInfo ci) {
+        ContainerWindowBridge.onOpenWindow(packet, System.nanoTime());
+    }
+
+    @Inject(
+        method = "handleWindowItems(Lnet/minecraft/network/play/server/S30PacketWindowItems;)V",
+        at = @At("HEAD"),
+        require = 0)
+    private void gtnhflow$onWindowItems(S30PacketWindowItems packet, CallbackInfo ci) {
+        ContainerWindowBridge.onWindowItems(packet, System.nanoTime());
+    }
+
+    @Inject(
+        method = "handleSetSlot(Lnet/minecraft/network/play/server/S2FPacketSetSlot;)V",
+        at = @At("HEAD"),
+        require = 0)
+    private void gtnhflow$onSetSlot(S2FPacketSetSlot packet, CallbackInfo ci) {
+        ContainerWindowBridge.onSetSlot(packet, System.nanoTime());
+    }
 
     @Inject(
         method = "handleConfirmTransaction(Lnet/minecraft/network/play/server/S32PacketConfirmTransaction;)V",

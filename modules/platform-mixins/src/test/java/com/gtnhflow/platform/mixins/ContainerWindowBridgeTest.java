@@ -1,10 +1,21 @@
 package com.gtnhflow.platform.mixins;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.network.play.client.C00PacketKeepAlive;
+import net.minecraft.network.play.client.C01PacketChatMessage;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
+import net.minecraft.network.play.client.C0EPacketClickWindow;
+import net.minecraft.network.play.server.S2DPacketOpenWindow;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
+import net.minecraft.network.play.server.S30PacketWindowItems;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 
 import org.junit.jupiter.api.Assertions;
@@ -13,6 +24,9 @@ import org.junit.jupiter.api.Test;
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
+import com.gtnhflow.api.internal.hook.WindowItemCounts;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
 
 final class ContainerWindowBridgeTest {
 
@@ -129,6 +143,181 @@ final class ContainerWindowBridgeTest {
         Assertions.assertEquals(0, hook.openEvents.size());
     }
 
+    @Test
+    void onlyBlockFacesAndClickMetadataAreObservedWithoutInspectingItemsOrTitles() {
+        List<String> observations = new ArrayList<>();
+        PlatformMixinHookBinding live = new PlatformMixinHookBinding(event -> Assertions.fail(event.reasonCode()));
+        RecordingContainerHook hook = new RecordingContainerHook(ContainerHookDecision.PASS_THROUGH) {
+            @Override
+            public void onBlockUseObserved(BlockPos3 position, int face, long now) {
+                observations.add(position + "/" + face + "/" + now);
+            }
+
+            @Override
+            public void onWindowIdObserved(int id, int type, int slots, long now) {
+                observations.add(id + "/" + type + "/" + slots + "/" + now);
+            }
+
+            @Override
+            public void onWindowClickObserved(int id, int index, int button, int mode, short action, long now) {
+                observations.add(id + "/" + index + "/" + button + "/" + mode + "/" + action + "/" + now);
+            }
+        };
+        try {
+            live.bindContainerHook(hook);
+            ContainerWindowBridge.onOutgoingPacket(use(-1, 255), 1);
+            ContainerWindowBridge.onOutgoingPacket(use(-1, 0), 2);
+            ContainerWindowBridge.onOutgoingPacket(use(256, 1), 3);
+            ContainerWindowBridge.onOutgoingPacket(use(64, 6), 4);
+            ContainerWindowBridge.onOutgoingPacket(use(64, 5), 5);
+            ContainerWindowBridge.onOpenWindow(new S2DPacketOpenWindow(9, 2, "private", 27, true) {
+                @Override
+                public String func_148902_e() {
+                    throw new AssertionError("title");
+                }
+            }, 6);
+            ContainerWindowBridge.onOutgoingPacket(new C0EPacketClickWindow(9, -999, 1, 4, null, (short) -7) {
+                @Override
+                public ItemStack func_149546_g() {
+                    throw new AssertionError("clicked item");
+                }
+            }, 7);
+            Assertions.assertEquals(Arrays.asList("(-1, 64, -1)/5/5", "9/2/27/6", "9/-999/1/4/-7/7"), observations);
+            Assertions.assertTrue(hook.openEvents.isEmpty());
+            Assertions.assertTrue(hook.transactions.isEmpty());
+        } finally {
+            live.unbindAll();
+        }
+    }
+
+    private static C08PacketPlayerBlockPlacement use(int y, int face) {
+        return new C08PacketPlayerBlockPlacement(-1, y, -1, face, null, 0, 0, 0) {
+            @Override
+            public ItemStack func_149574_g() {
+                throw new AssertionError("held item");
+            }
+        };
+    }
+
+    @Test
+    void copiesOnlyCountsBeforePacketReuseAndPreservesCursorAndZero() {
+        List<WindowItemCounts> snapshots = new ArrayList<>();
+        List<String> updates = new ArrayList<>();
+        PlatformMixinHookBinding live = new PlatformMixinHookBinding(event -> Assertions.fail(event.reasonCode()));
+        try {
+            live.bindContainerHook(new RecordingContainerHook(ContainerHookDecision.PASS_THROUGH) {
+                @Override
+                public void onWindowItemsObserved(int id, WindowItemCounts counts, long now) {
+                    Assertions.assertEquals(8, id);
+                    Assertions.assertEquals(11L, now);
+                    snapshots.add(counts);
+                }
+
+                @Override
+                public void onSlotUpdateObserved(int id, int index, int count, long now) {
+                    updates.add(id + "/" + index + "/" + count + "/" + now);
+                }
+            });
+            S30PacketWindowItems items = new S30PacketWindowItems(8, Arrays.asList(null, null, null, null));
+            ItemStack[] stacks = items.func_148910_d();
+            stacks[1] = new ItemStack((Item) null, 0);
+            stacks[2] = new ItemStack((Item) null, -1);
+            stacks[3] = new ItemStack((Item) null, 17);
+            ContainerWindowBridge.onWindowItems(items, 11);
+            Assertions.assertEquals(-1, stacks[2].stackSize);
+            ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(-1, -1, stacks[3]), 12);
+            ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(8, 2, stacks[2]), 13);
+            ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(8, 1, stacks[1]), 14);
+            ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(8, 0, null), 15);
+            stacks[3].stackSize = 99;
+            stacks[1] = null;
+            WindowItemCounts counts = snapshots.get(0);
+            Assertions.assertEquals(4, counts.size());
+            Assertions.assertEquals(WindowItemCounts.EMPTY, counts.countAt(0));
+            Assertions.assertEquals(0, counts.countAt(1));
+            Assertions.assertEquals(WindowItemCounts.UNKNOWN, counts.countAt(2));
+            Assertions.assertEquals(17, counts.countAt(3));
+            Assertions.assertEquals(Arrays.asList("-1/-1/17/12", "8/2/-2/13", "8/1/0/14", "8/0/-1/15"), updates);
+        } finally {
+            live.unbindAll();
+        }
+    }
+
+    @Test
+    void rebindDuringExtractionDropsTheObservationEvenForTheSameHookInstance() {
+        PlatformMixinHookBinding live = new PlatformMixinHookBinding(event -> Assertions.fail(event.reasonCode()));
+        RecordingContainerHook hook = new RecordingContainerHook(ContainerHookDecision.PASS_THROUGH) {
+            @Override
+            public void onWindowIdObserved(int id, int type, int slots, long now) {
+                Assertions.fail("crossed session boundary");
+            }
+        };
+        try {
+            live.bindContainerHook(hook);
+            ContainerWindowBridge.onOpenWindow(new S2DPacketOpenWindow(2, 0, "", 9, false) {
+                @Override
+                public int func_148898_f() {
+                    live.unbindAll();
+                    live.bindContainerHook(hook);
+                    return super.func_148898_f();
+                }
+            }, 11);
+        } finally {
+            live.unbindAll();
+        }
+    }
+
+    @Test
+    void filtersPriorityTrafficBeforeThreadCheckAndIsolatesExtractionAndHookFailures() {
+        List<DiagnosticsEvent> errors = new ArrayList<>();
+        PlatformMixinHookBinding live = new PlatformMixinHookBinding(errors::add);
+        S2FPacketSetSlot broken = new S2FPacketSetSlot() {
+            @Override
+            public ItemStack func_149174_e() {
+                throw new NoSuchMethodError("private");
+            }
+        };
+        try {
+            ContainerWindowBridge.onSetSlot(broken, 0);
+            live.bindContainerHook(new RecordingContainerHook(ContainerHookDecision.PASS_THROUGH) {
+                @Override
+                public void onSlotUpdateObserved(int id, int index, int count, long now) {
+                    throw new IllegalStateException("private");
+                }
+            });
+            CompletableFuture.runAsync(() -> {
+                ContainerWindowBridge.onOutgoingPacket(new C00PacketKeepAlive() {
+                    @Override
+                    public int func_149460_c() {
+                        throw new AssertionError("keep alive");
+                    }
+                }, 1);
+                ContainerWindowBridge.onOutgoingPacket(new C01PacketChatMessage("private") {
+                    @Override
+                    public String func_149439_c() {
+                        throw new AssertionError("chat");
+                    }
+
+                    @Override
+                    public String serialize() {
+                        throw new AssertionError("serialized chat");
+                    }
+                }, 2);
+                ContainerWindowBridge.onSetSlot(broken, 3);
+            }).join();
+            Assertions.assertEquals(1, errors.size());
+            Assertions.assertEquals("MIXIN_WRONG_THREAD", errors.get(0).reasonCode());
+            ContainerWindowBridge.onSetSlot(broken, 4);
+            ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(1, 2, null), 5);
+            Assertions.assertEquals(3, errors.size());
+            Assertions.assertTrue(errors.get(1).message().contains("NoSuchMethodError"));
+            Assertions.assertTrue(errors.get(2).message().contains("IllegalStateException"));
+            errors.forEach(error -> Assertions.assertFalse(error.message().contains("private")));
+        } finally {
+            live.unbindAll();
+        }
+    }
+
     private static final class StubContainer extends Container {
 
         StubContainer(int windowId) {
@@ -141,7 +330,7 @@ final class ContainerWindowBridgeTest {
         }
     }
 
-    private static final class RecordingContainerHook implements ContainerWindowHook {
+    private static class RecordingContainerHook implements ContainerWindowHook {
 
         private final ContainerHookDecision openDecision;
         final List<ContainerWindowEvent> openEvents = new ArrayList<ContainerWindowEvent>();

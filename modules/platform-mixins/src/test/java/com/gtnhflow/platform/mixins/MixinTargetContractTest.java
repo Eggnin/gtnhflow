@@ -9,6 +9,10 @@ import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.Packet;
+import net.minecraft.network.play.server.S2DPacketOpenWindow;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
+import net.minecraft.network.play.server.S30PacketWindowItems;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 
 import org.junit.jupiter.api.Assertions;
@@ -68,10 +72,36 @@ final class MixinTargetContractTest {
             CallbackInfo.class).getAnnotation(Inject.class);
         assertTarget(mappings, MixinEntityClientPlayerMP.class, EntityClientPlayerMP.class,
             close, "func_92015_f", "HEAD");
-        Inject tx = MixinNetHandlerPlayClient.class.getDeclaredMethod("gtnhflow$onConfirmTransaction",
-            S32PacketConfirmTransaction.class, CallbackInfo.class).getAnnotation(Inject.class);
+        assertPacketTarget(mappings, "onOutgoingPacket", Packet.class, "func_147297_a", "HEAD");
+        assertPacketTarget(mappings, "onOpenWindow", S2DPacketOpenWindow.class, "func_147265_a", "RETURN");
+        assertPacketTarget(mappings, "onWindowItems", S30PacketWindowItems.class, "func_147241_a", "HEAD");
+        assertPacketTarget(mappings, "onSetSlot", S2FPacketSetSlot.class, "func_147266_a", "HEAD");
+        assertPacketTarget(mappings, "onConfirmTransaction", S32PacketConfirmTransaction.class, "func_147239_a", "RETURN");
+    }
+
+    private static void assertPacketTarget(JsonObject mappings, String callback, Class<?> packet, String srg,
+        String location) throws Exception {
+        Inject inject = MixinNetHandlerPlayClient.class.getDeclaredMethod("gtnhflow$" + callback,
+            packet, CallbackInfo.class).getAnnotation(Inject.class);
         assertTarget(mappings, MixinNetHandlerPlayClient.class, NetHandlerPlayClient.class,
-            tx, "func_147239_a", "RETURN");
+            inject, srg, location);
+    }
+
+    @Test
+    void chestDisplayPrecedesTheFirstWindowIdWriteInPatchedClient() throws Exception {
+        MethodNode open = target(NetHandlerPlayClient.class,
+            "handleOpenWindow(Lnet/minecraft/network/play/server/S2DPacketOpenWindow;)V");
+        boolean displayed = false;
+        for (AbstractInsnNode insn : open.instructions) {
+            if (insn instanceof MethodInsnNode && "displayGUIChest".equals(((MethodInsnNode) insn).name)) {
+                displayed = true;
+            }
+            if (insn.getOpcode() == Opcodes.PUTFIELD && "windowId".equals(((FieldInsnNode) insn).name)) {
+                Assertions.assertTrue(displayed);
+                return;
+            }
+        }
+        Assertions.fail("Missing windowId assignment");
     }
 
     @Test
