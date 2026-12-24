@@ -16,6 +16,11 @@ public interface WorldProbeAccess {
 
     Optional<BlockPos3> crosshairBlockPosition();
 
+    /** An absent hit alone does not prove where the player is looking. */
+    default boolean isConfirmedOffCrosshair(BlockPos3 target) {
+        return crosshairBlockPosition().filter(hit -> !hit.equals(target)).isPresent();
+    }
+
     /**
      * Returns {@code true} only if the chunk containing {@code (blockX, blockZ)} is already loaded
      * in {@code dimensionId}. MUST NEVER force chunk loading.
@@ -33,6 +38,14 @@ public interface WorldProbeAccess {
      * chunk is unloaded or the coordinate is air/absent.
      */
     Optional<PhysicalBlockInfo> inspectBlock(DimensionId dimensionId, BlockPos3 pos);
+
+    /**
+     * A transport sharing the player's HUD must first prove its reply hook in each session.
+     * Only a transport with its own reply path, such as a simulator, can opt out.
+     */
+    default boolean hasIndependentWailaReplyChannel() {
+        return false;
+    }
 
     /**
      * Dispatches a single WAILA TileEntity NBT request for {@code pos} when the WAILA adapter is

@@ -9,11 +9,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
@@ -45,6 +47,7 @@ public final class EvidenceTierStore {
     private final PerceptionClock clock;
     private final WorldProbeAccess worldAccess;
     private final PhysicalContainerResolver containerResolver;
+    private final RecentWorldChanges changes = new RecentWorldChanges();
 
     private final Map<CoordKey, TrackedBlockIdentity> trackedIdentities =
         new LinkedHashMap<CoordKey, TrackedBlockIdentity>();
@@ -150,6 +153,11 @@ public final class EvidenceTierStore {
         Objects.requireNonNull(dimensionId, "dimensionId");
         Objects.requireNonNull(position, "position");
         return resolveTarget(dimensionId, position, null).map(TargetRef::resourceKey);
+    }
+
+    /** Resolve first: this lookup may itself reveal a same-type replacement. */
+    Optional<TargetRef> resolveTelemetryTarget(DimensionId dim, BlockPos3 pos, long receivedAt) {
+        return resolveTarget(dim, pos, null).filter(ref -> !changes.changedSince(pos, receivedAt));
     }
 
     // -------------------------------------------------------------------------
@@ -397,8 +405,7 @@ public final class EvidenceTierStore {
      * <ul>
      *   <li>Shared physical resources (same {@link ResourceKey}, e.g. double chest halves or proven
      *       same AE2 network) emit only ONE authoritative snapshot.</li>
-     *   <li>Multiple AE2 terminals with unproven network identity ({@code ae2.terminal_unknown})
-     *       are collapsed to ONE representative snapshot so unknown networks are never blindly summed.</li>
+     *   <li>Unproven AE2 terminals stay distinct. Only the stock summary combines their item-wise maxima.</li>
      * </ul>
      */
     public List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId) {
@@ -406,7 +413,7 @@ public final class EvidenceTierStore {
         if (!active(dimensionId)) {
             return Collections.emptyList();
         }
-        List<StoredInventory> deduped = collectDeduplicatedValidInventories(dimensionId);
+        List<StoredInventory> deduped = collectDeduplicatedValidInventories(dimensionId, snapshot -> true);
         List<ContainerInventorySnapshot> out = new ArrayList<ContainerInventorySnapshot>(deduped.size());
         for (StoredInventory entry : deduped) {
             out.add(entry.snapshot);
@@ -440,21 +447,11 @@ public final class EvidenceTierStore {
                 0);
         }
 
-        List<StoredInventory> allDeduped = collectDeduplicatedValidInventories(dimensionId);
-        List<StoredInventory> eligible = new ArrayList<StoredInventory>();
-        for (StoredInventory entry : allDeduped) {
-            SnapshotStamp stamp = entry.snapshot.stamp();
-            if (!meetsMinimumInventoryTrust(stamp.telemetrySource(), minimumTrustSource)) {
-                continue;
-            }
-            if (minimumTrustSource == TelemetrySource.CONTAINER_SYNC && !entry.snapshot.slotOrderTrusted()) {
-                continue;
-            }
-            if (maxFreshnessMs > 0L && stamp.freshnessMs(nowMonotonicNanos) > maxFreshnessMs) {
-                continue;
-            }
-            eligible.add(entry);
-        }
+        // An expired higher-trust view must not hide a fresh estimate when estimates are allowed.
+        List<StoredInventory> eligible = collectDeduplicatedValidInventories(dimensionId, snapshot ->
+            meetsMinimumInventoryTrust(snapshot.stamp().telemetrySource(), minimumTrustSource)
+                && (minimumTrustSource != TelemetrySource.CONTAINER_SYNC || snapshot.slotOrderTrusted())
+                && (maxFreshnessMs <= 0L || snapshot.stamp().freshnessMs(nowMonotonicNanos) <= maxFreshnessMs));
 
         // Deduplicate further by sharedBackingGroupId when explicitly proven.
         Map<String, StoredInventory> bySharedGroup = new LinkedHashMap<String, StoredInventory>();
@@ -568,14 +565,38 @@ public final class EvidenceTierStore {
     public void invalidatePosition(DimensionId dimensionId, BlockPos3 position) {
         Objects.requireNonNull(dimensionId, "dimensionId");
         Objects.requireNonNull(position, "position");
+        if (!active(dimensionId)) {
+            return;
+        }
+        long now = clock.monotonicNanos();
+        changes.blockChanged(position, now);
         if (!findItHints.isEmpty()) {
             removeHints(dimensionId, position::equals);
         }
-        TrackedBlockIdentity removed = trackedIdentities.remove(new CoordKey(dimensionId, position));
+        if (trackedIdentities.isEmpty()) {
+            return;
+        }
+        invalidateTracked(dimensionId, position, now);
+        // Only the opened half may ever have been resolved. Check the four possible owners
+        // of this cell, without reading a world which may already have unloaded the partner.
+        for (BlockFace face : BlockFace.values()) {
+            if (face.dy() == 0) {
+                BlockPos3 neighbor = position.offset(face);
+                TrackedBlockIdentity owner = trackedIdentities.get(new CoordKey(dimensionId, neighbor));
+                if (owner != null && owner.footprint.contains(position)) {
+                    invalidateTracked(dimensionId, neighbor, now);
+                }
+            }
+        }
+    }
+
+    private void invalidateTracked(DimensionId dim, BlockPos3 pos, long now) {
+        TrackedBlockIdentity removed = trackedIdentities.remove(new CoordKey(dim, pos));
         if (removed != null) {
             for (BlockPos3 cell : removed.footprint) {
-                trackedIdentities.remove(new CoordKey(dimensionId, cell));
-                clearEvidence(dimensionId, cell);
+                changes.blockChanged(cell, now);
+                trackedIdentities.remove(new CoordKey(dim, cell));
+                clearEvidence(dim, cell);
             }
         }
     }
@@ -597,16 +618,26 @@ public final class EvidenceTierStore {
 
     public void invalidateChunk(DimensionId dimensionId, int chunkX, int chunkZ) {
         Objects.requireNonNull(dimensionId, "dimensionId");
+        if (!active(dimensionId)) {
+            return;
+        }
+        long now = clock.monotonicNanos();
+        changes.chunkChanged(chunkX, chunkZ, now);
         removeHints(dimensionId, p -> (p.x() >> 4) == chunkX && (p.z() >> 4) == chunkZ);
-        for (CoordKey key : new ArrayList<CoordKey>(trackedIdentities.keySet())) {
-            if (key.dimensionId.equals(dimensionId) && (key.position.x() >> 4) == chunkX
-                && (key.position.z() >> 4) == chunkZ) {
-                invalidatePosition(dimensionId, key.position);
+        for (Map.Entry<CoordKey, TrackedBlockIdentity> entry : new ArrayList<>(trackedIdentities.entrySet())) {
+            if (entry.getKey().dimensionId.equals(dimensionId)) {
+                for (BlockPos3 cell : entry.getValue().footprint) {
+                    if ((cell.x() >> 4) == chunkX && (cell.z() >> 4) == chunkZ) {
+                        invalidateTracked(dimensionId, entry.getKey().position, now);
+                        break;
+                    }
+                }
             }
         }
     }
 
     public void clearAll() {
+        changes.clear();
         trackedIdentities.clear();
         findItHints.clear();
         holoInventoryBucket.clear();
@@ -684,7 +715,8 @@ public final class EvidenceTierStore {
         return created.instanceVersion;
     }
 
-    private List<StoredInventory> collectDeduplicatedValidInventories(DimensionId dimensionId) {
+    private List<StoredInventory> collectDeduplicatedValidInventories(
+        DimensionId dimensionId, Predicate<ContainerInventorySnapshot> eligible) {
         Set<CoordKey> allCoords = new LinkedHashSet<CoordKey>();
         collectCoordsForDimension(containerSyncBucket, dimensionId, allCoords);
         collectCoordsForDimension(clientWorldInventoryBucket, dimensionId, allCoords);
@@ -710,15 +742,15 @@ public final class EvidenceTierStore {
             StoredInventory candidate = null;
             candidate = pickPreferredInventory(
                 candidate,
-                validInventoryForVersion(containerSyncBucket.get(key), dimensionId, resKey, liveVersion),
+                validInventoryForVersion(containerSyncBucket.get(key), dimensionId, resKey, liveVersion, eligible),
                 TelemetrySource.HOLO_CACHE);
             candidate = pickPreferredInventory(
                 candidate,
-                validInventoryForVersion(clientWorldInventoryBucket.get(key), dimensionId, resKey, liveVersion),
+                validInventoryForVersion(clientWorldInventoryBucket.get(key), dimensionId, resKey, liveVersion, eligible),
                 TelemetrySource.HOLO_CACHE);
             candidate = pickPreferredInventory(
                 candidate,
-                validInventoryForVersion(holoInventoryBucket.get(key), dimensionId, resKey, liveVersion),
+                validInventoryForVersion(holoInventoryBucket.get(key), dimensionId, resKey, liveVersion, eligible),
                 TelemetrySource.HOLO_CACHE);
             if (candidate == null) {
                 continue;
@@ -759,12 +791,13 @@ public final class EvidenceTierStore {
         StoredInventory candidate,
         DimensionId expectedDim,
         ResourceKey expectedResourceKey,
-        long liveVersion) {
+        long liveVersion,
+        Predicate<ContainerInventorySnapshot> eligible) {
         StoredInventory base = validInventoryOrNull(candidate, expectedDim, expectedResourceKey);
         if (base == null) {
             return null;
         }
-        if (base.snapshot.targetRef().instanceVersion() != liveVersion) {
+        if (base.snapshot.targetRef().instanceVersion() != liveVersion || !eligible.test(base.snapshot)) {
             return null;
         }
         return base;

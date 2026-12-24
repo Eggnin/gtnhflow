@@ -141,6 +141,18 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     }
 
     @Override
+    public boolean isConfirmedOffCrosshair(BlockPos3 target) {
+        Minecraft mc = currentClient();
+        MovingObjectPosition hit = mc == null ? null : mc.objectMouseOver;
+        if (hit == null || hit.typeOfHit == null) {
+            return false;
+        }
+        // MISS and ENTITY are known non-block hits. A missing ray trace is ambiguous.
+        return hit.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK
+            || hit.blockX != target.x() || hit.blockY != target.y() || hit.blockZ != target.z();
+    }
+
+    @Override
     public boolean isChunkLoaded(DimensionId dimensionId, int blockX, int blockZ) {
         return loaded(matchingClientWorld(dimensionId), blockX, blockZ);
     }

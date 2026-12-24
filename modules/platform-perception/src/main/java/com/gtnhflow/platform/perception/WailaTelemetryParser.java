@@ -56,12 +56,14 @@ public final class WailaTelemetryParser {
 
         EvidenceValue<Long> energyStored = parseLong(
             fields,
+            "Eu",
             "mStoredEnergy",
             "energyStored",
             "mStoredSteam");
 
         EvidenceValue<Long> energyCapacity = parseLong(
             fields,
+            "MaxEu",
             "mMaxEnergy",
             "energyCapacity",
             "mMaxSteam");
@@ -138,6 +140,7 @@ public final class WailaTelemetryParser {
         copyStringAttributeIfPresent(fields, attributes, "shutDownReasonID", "shutDownReasonID");
         copyStringAttributeIfPresent(fields, attributes, "shutDownReason", "shutDownReason");
         copyStringAttributeIfPresent(fields, attributes, "efficiency", "efficiency");
+        copyStringAttributeIfPresent(fields, attributes, "temperature", "temperature");
         copyStringAttributeIfPresent(fields, attributes, "boilerTemperature", "boilerTemperature");
         copyStringAttributeIfPresent(fields, attributes, "boilerMaxTemperature", "boilerMaxTemperature");
         copyStringAttributeIfPresent(fields, attributes, "isPowered", "isPowered");

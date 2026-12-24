@@ -85,6 +85,7 @@ final class PerceptionTestHarness {
         final Map<String, Boolean> adapterAvailability = new LinkedHashMap<String, Boolean>();
         final List<BlockPos3> sentWailaRequests = new ArrayList<BlockPos3>();
         boolean sendWailaShouldSucceed = true;
+        boolean independentReplyChannel = true;
         boolean failAfterSend;
         private final Thread owner = Thread.currentThread();
         int unloadedBlockAccessAttempts;
@@ -166,6 +167,11 @@ final class PerceptionTestHarness {
                 return Optional.empty();
             }
             return Optional.ofNullable(blocks.get(posKey(dimensionId, pos)));
+        }
+
+        @Override
+        public boolean hasIndependentWailaReplyChannel() {
+            return independentReplyChannel;
         }
 
         @Override

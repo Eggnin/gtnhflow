@@ -294,6 +294,45 @@ final class PerceptionP02WailaActiveProbeTest {
     }
 
     @Test
+    void gtEnergyKeysAreExactLongsWithConflictChecksAndTemperatureKeepsItsOwnMeaning() {
+        PerceptionTestHarness.MutableClock clock = new PerceptionTestHarness.MutableClock();
+        PerceptionTestHarness.FakeWorldProbeAccess world = new PerceptionTestHarness.FakeWorldProbeAccess();
+        WorldPerceptionService service = new WorldPerceptionService(
+            PerceptionConfig.builder().sessionDiscardWindowMs(0).build(), clock, world, null, null);
+        service.onSessionStarted(new SessionId("gt-fields"), PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        BlockPos3 pos = new BlockPos3(3, 64, 4);
+        world.putBlock(PerceptionTestHarness.OVERWORLD, gtSingleblock(pos, 1L));
+        TargetRef target = service.resolveTarget(PerceptionTestHarness.OVERWORLD, pos, null).get();
+        Map<String, String> data = new LinkedHashMap<>();
+        data.put("EU", "9");
+        data.put("maxEu", "99");
+        data.put("temperature", "450");
+        service.onTelemetryPacketReceived(PerceptionTestHarness.wailaPacket(
+            pos, "BaseMetaTileEntity", data, clock.monotonicNanos()));
+        TargetTelemetrySnapshot initial = service.latestTelemetry(target).get();
+        Assertions.assertEquals(EvidenceState.UNKNOWN, initial.energyStored().state());
+        Assertions.assertEquals(EvidenceState.UNKNOWN, initial.energyCapacity().state());
+        Assertions.assertEquals("450", initial.attributes().get("temperature").value().get());
+        Assertions.assertFalse(initial.attributes().containsKey("boilerTemperature"));
+
+        data.put("Eu", "9007199254740993");
+        data.put("MaxEu", Long.toString(Long.MAX_VALUE));
+        service.onTelemetryPacketReceived(PerceptionTestHarness.wailaPacket(
+            pos, "BaseMetaTileEntity", data, clock.monotonicNanos()));
+        TargetTelemetrySnapshot exact = service.latestTelemetry(target).get();
+        Assertions.assertEquals(9_007_199_254_740_993L, exact.energyStored().value().get().longValue());
+        Assertions.assertEquals(Long.MAX_VALUE, exact.energyCapacity().value().get().longValue());
+
+        data.put("mStoredEnergy", "10");
+        data.put("energyCapacity", "20");
+        service.onTelemetryPacketReceived(PerceptionTestHarness.wailaPacket(
+            pos, "BaseMetaTileEntity", data, clock.monotonicNanos()));
+        TargetTelemetrySnapshot conflict = service.latestTelemetry(target).get();
+        Assertions.assertEquals(EvidenceState.CONFLICTING, conflict.energyStored().state());
+        Assertions.assertEquals(EvidenceState.CONFLICTING, conflict.energyCapacity().state());
+    }
+
+    @Test
     void wailaParserEnforcesStrictEpistemicSemanticsForDisabledStutteringAndMissingMultiblockFields() {
         PerceptionTestHarness.MutableClock clock = new PerceptionTestHarness.MutableClock();
         PerceptionTestHarness.FakeWorldProbeAccess world = new PerceptionTestHarness.FakeWorldProbeAccess();

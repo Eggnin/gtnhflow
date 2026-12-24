@@ -10,6 +10,7 @@ import net.minecraft.world.World;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 
 import cpw.mods.fml.relauncher.ReflectionHelper;
+import mcp.mobius.waila.Waila;
 import mcp.mobius.waila.network.Message0x01TERequest;
 import mcp.mobius.waila.network.WailaPacketHandler;
 
@@ -41,7 +42,7 @@ public final class WailaAdapter {
      * controller) enforces rate, distance, and concurrency limits.
      */
     boolean sendTileEntityRequest(World world, BlockPos3 pos) {
-        if (!isAvailable() || world == null || pos == null) {
+        if (world == null || pos == null || !bridge.read(LiveWailaBridge::serverPresent, false)) {
             return false;
         }
         if (!Mc1710WorldProbeAccess.loaded(world, pos.x(), pos.z())) {
@@ -82,6 +83,10 @@ public final class WailaAdapter {
         private String registrationId(TileEntity te) {
             Object name = tileNames.get(te.getClass());
             return name instanceof String ? (String) name : "";
+        }
+
+        private boolean serverPresent() {
+            return Waila.instance != null && Waila.instance.serverPresent;
         }
 
         private boolean sendRequest(TileEntity te) {

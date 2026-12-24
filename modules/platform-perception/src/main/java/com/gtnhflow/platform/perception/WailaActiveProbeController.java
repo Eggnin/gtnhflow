@@ -71,6 +71,7 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
 
     private InFlightProbe inFlightProbe;
     private boolean uncertainSend;
+    private boolean verifiedPassiveReply;
     private long discardWindowUntilMonotonicNanos;
     private long lastGlobalProbeMonotonicNanos = Long.MIN_VALUE;
     private final Map<BlockPos3, Long> lastTargetProbeNanos = new LinkedHashMap<BlockPos3, Long>();
@@ -102,6 +103,10 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
 
     @Override
     public ProbeQuotaDecision evaluateProbeQuota(TargetRef targetRef, long nowMonotonicNanos) {
+        return evaluateProbeQuota(targetRef, nowMonotonicNanos, false);
+    }
+
+    private ProbeQuotaDecision evaluateProbeQuota(TargetRef targetRef, long nowMonotonicNanos, boolean dispatching) {
         Objects.requireNonNull(targetRef, "targetRef");
 
         if (Thread.currentThread() != clientThread) {
@@ -143,19 +148,6 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
                 singletonMap("remainingDiscardMs", String.valueOf(remainingMs)));
         }
 
-        if (inFlightProbe != null) {
-            Map<String, String> measured = new LinkedHashMap<String, String>();
-            measured.put("inFlightActionId", inFlightProbe.probeActionId.value());
-            measured.put("inFlightPos", inFlightProbe.targetRef.position().toString());
-            return new ProbeQuotaDecision(
-                false,
-                true,
-                false,
-                "PROBE_IN_FLIGHT",
-                "已有一个 WAILA 探测在等待回包",
-                measured);
-        }
-
         if (!worldAccess.isChunkLoaded(targetRef.dimensionId(), targetPos.x(), targetPos.z())) {
             return new ProbeQuotaDecision(
                 false,
@@ -173,15 +165,32 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
                 "无法确认探测目标的实例或端点", singletonMap("targetPos", targetPos.toString()));
         }
 
-        // Crosshair hit reuse: never dispatch a redundant active packet for the block already looked at!
+        // G04 can wait for passive evidence alongside a different active request. A dispatch
+        // must never replace that request, even if the player moved the crosshair since G06.
         Optional<BlockPos3> crosshair = worldAccess.crosshairBlockPosition();
-        if (crosshair.isPresent() && crosshair.get().equals(targetPos)) {
+        if ((!dispatching || inFlightProbe == null) && crosshair.filter(targetPos::equals).isPresent()) {
             return new ProbeQuotaDecision(
                 true,
                 true,
                 true,
                 "PASSIVE_CROSSHAIR_REUSE",
                 "目标位于准星下，复用 WAILA 被动刷新",
+                singletonMap("targetPos", targetPos.toString()));
+        }
+
+        if (inFlightProbe != null) {
+            Map<String, String> measured = new LinkedHashMap<String, String>();
+            measured.put("inFlightActionId", inFlightProbe.probeActionId.value());
+            measured.put("inFlightPos", inFlightProbe.targetRef.position().toString());
+            return new ProbeQuotaDecision(false, true, false, "PROBE_IN_FLIGHT",
+                "已有一个 WAILA 探测在等待回包", measured);
+        }
+
+        // A loaded sender does not prove the optional HUD hook was applied. Keep passive
+        // collection available; only a verified inbound packet can unlock this session.
+        if (!verifiedPassiveReply && !worldAccess.hasIndependentWailaReplyChannel()) {
+            return new ProbeQuotaDecision(false, true, false, "WAILA_HOOK_UNVERIFIED",
+                "本次会话尚未验证 WAILA 回包钩子，请先用准星查看可上报数据的方块",
                 singletonMap("targetPos", targetPos.toString()));
         }
 
@@ -320,7 +329,7 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
                 now);
         }
 
-        ProbeQuotaDecision quota = evaluateProbeQuota(permit.targetRef(), now);
+        ProbeQuotaDecision quota = evaluateProbeQuota(permit.targetRef(), now, true);
         if (!quota.allowed()) {
             recordPerceptionEvent(
                 DiagSeverity.WARN,
@@ -442,8 +451,9 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
             published = null;
             return;
         }
-        BlockPos3 crosshair = inFlightProbe == null ? null : worldAccess.crosshairBlockPosition().orElse(null);
-        published = new PacketContext(activeSessionId, inFlightProbe, crosshair);
+        boolean offCrosshair = inFlightProbe != null && inFlightProbe.activelyDispatched
+            && worldAccess.isConfirmedOffCrosshair(inFlightProbe.targetRef.position());
+        published = new PacketContext(activeSessionId, inFlightProbe, offCrosshair);
     }
 
     @Override
@@ -482,6 +492,13 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
         }
 
         BlockPos3 pos = new BlockPos3(payload.x(), payload.y(), payload.z());
+        long verifiedAt = clock.monotonicNanos();
+        long age = verifiedAt - now;
+        if (age < 0 || age >= config.probeTimeoutNanos()) {
+            recordPerceptionEvent(DiagSeverity.WARN, "WAILA_PACKET_STALE", "回包时间异常或排队超时",
+                null, packetDetails(payload, "stale_at_verification"));
+            return TelemetryHookDecision.PASS_THROUGH;
+        }
 
         // 2. Main-thread dual verification: (a) chunk at WailaX/Y/Z is loaded, (b) WailaID matches live TileEntity!
         if (!worldAccess.isChunkLoaded(activeDimensionId, pos.x(), pos.z())) {
@@ -520,15 +537,17 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
         }
 
         // 3. Resolve live TargetRef and write deeply immutable snapshot to WAILA_TELEMETRY tier.
-        Optional<TargetRef> targetRefOpt = evidenceStore.resolveTarget(activeDimensionId, pos, null);
+        Optional<TargetRef> targetRefOpt = evidenceStore.resolveTelemetryTarget(activeDimensionId, pos, now);
         if (!targetRefOpt.isPresent()) {
+            recordPerceptionEvent(DiagSeverity.WARN, "WAILA_PACKET_STALE", "无法确认回包对应的目标实例",
+                null, packetDetails(payload, "target_changed"));
             return TelemetryHookDecision.PASS_THROUGH;
         }
         TargetRef targetRef = targetRefOpt.get();
         InFlightProbe active = this.inFlightProbe;
         boolean forProbe = active != null && active.targetRef.position().equals(pos);
         if (forProbe && (active != atReceipt || !active.targetRef.equals(targetRef)
-            || now < active.dispatchedAtMonotonicNanos || now >= active.timeoutAtMonotonicNanos)) {
+            || now < active.dispatchedAtMonotonicNanos || verifiedAt >= active.timeoutAtMonotonicNanos)) {
             recordPerceptionEvent(DiagSeverity.WARN, "WAILA_PACKET_STALE", "回包不属于当前目标实例或探测时段",
                 active.probeActionId, packetDetails(payload, "stale"));
             return TelemetryHookDecision.PASS_THROUGH;
@@ -547,9 +566,12 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
             evidenceStore.nextSnapshotVersion());
         TargetTelemetrySnapshot snapshot = WailaTelemetryParser.parse(targetRef, stamp, liveBlock, payload);
         evidenceStore.recordWailaTelemetry(snapshot);
+        if (!forProbe || !active.activelyDispatched) {
+            verifiedPassiveReply = true;
+        }
 
         if (forProbe) {
-            boolean suppress = active.activelyDispatched && !worldAccess.crosshairBlockPosition().filter(pos::equals).isPresent();
+            boolean suppress = active.activelyDispatched && worldAccess.isConfirmedOffCrosshair(pos);
             this.inFlightProbe = null;
             publishContext();
             if (uncertainSend) {
@@ -632,6 +654,7 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
         InFlightProbe cancelled = uncertainSend ? null : this.inFlightProbe;
         uncertainSend = false;
         this.inFlightProbe = null;
+        verifiedPassiveReply = false;
         this.activeSessionId = newSessionId;
         this.activeDimensionId = newDimensionId;
         this.discardWindowUntilMonotonicNanos = now + config.sessionDiscardWindowNanos();
@@ -739,12 +762,12 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
     private static final class PacketContext {
         private final SessionId session;
         private final InFlightProbe probe;
-        private final BlockPos3 crosshair;
+        private final boolean offCrosshair;
 
-        PacketContext(SessionId session, InFlightProbe probe, BlockPos3 crosshair) {
+        PacketContext(SessionId session, InFlightProbe probe, boolean offCrosshair) {
             this.session = session;
             this.probe = probe;
-            this.crosshair = crosshair;
+            this.offCrosshair = offCrosshair;
         }
 
         TelemetryHookDecision decision(TelemetryPacketPayload packet) {
@@ -755,7 +778,7 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
             }
             BlockPos3 target = probe.targetRef.position();
             return target.x() == packet.x() && target.y() == packet.y() && target.z() == packet.z()
-                && !target.equals(crosshair)
+                && offCrosshair
                 ? TelemetryHookDecision.SUPPRESS_HUD_UPDATE : TelemetryHookDecision.PASS_THROUGH;
         }
     }

@@ -31,6 +31,7 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.EvidenceState;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
@@ -99,6 +100,137 @@ final class PerceptionLifecycleTest {
     }
 
     @Test
+    void sharedHudRequiresAVerifiedPassivePacketOnTheClientThreadInEverySession() throws Exception {
+        world.independentReplyChannel = false;
+        assertEquals("WAILA_HOOK_UNVERIFIED", service.evaluateProbeQuota(target, clock.monotonicNanos()).reasonCode());
+        assertEquals(ActionOutcomeState.NOT_SENT, service.dispatchProbe(permit("blocked")).state());
+        assertTrue(world.sentWailaRequests.isEmpty());
+        assertTrue(diag.hasReasonCode("WAILA_HOOK_UNVERIFIED"));
+
+        world.crosshairPos = pos;
+        assertTrue(service.evaluateProbeQuota(target, clock.monotonicNanos()).passiveCrosshairMatch());
+        receive(PerceptionTestHarness.wailaPacket(pos, "Wrong", null, clock.monotonicNanos()));
+        service.onClientTick(clock.monotonicNanos());
+        world.crosshairPos = null;
+        assertFalse(service.evaluateProbeQuota(target, clock.monotonicNanos()).allowed());
+
+        world.crosshairPos = pos;
+        assertEquals(TelemetryHookDecision.PASS_THROUGH, receive(packet()));
+        world.crosshairPos = null;
+        assertFalse(service.evaluateProbeQuota(target, clock.monotonicNanos()).allowed());
+        service.onClientTick(clock.monotonicNanos());
+        world.crosshairPos = new BlockPos3(0, 63, 1);
+        assertEquals(ActionOutcomeState.PENDING, service.dispatchProbe(permit("confirmed")).state());
+        assertEquals(TelemetryHookDecision.SUPPRESS_HUD_UPDATE, receive(packet()));
+        assertEquals(1, world.sentWailaRequests.size());
+
+        service.onSessionStarted(new SessionId("session-b"), OVERWORLD, clock.epochMillis());
+        receive(packet()); // inside the new session's discard window
+        clock.advanceMs(1100);
+        service.onClientTick(clock.monotonicNanos());
+        assertEquals("WAILA_HOOK_UNVERIFIED", service.evaluateProbeQuota(resolve(pos), clock.monotonicNanos()).reasonCode());
+    }
+
+    @Test
+    void queuedPassiveRepliesCannotMigrateToReplacementTilesOrUnlockActiveRequests() throws Exception {
+        world.independentReplyChannel = false;
+        receive(packet());
+        service.notifyBlockChanged(OVERWORLD, pos);
+        put(pos, 2L);
+        service.onClientTick(clock.monotonicNanos());
+        TargetRef replacement = resolve(pos);
+        assertFalse(service.latestTelemetry(replacement).isPresent());
+        assertFalse(service.evaluateProbeQuota(replacement, clock.monotonicNanos()).allowed());
+
+        clock.advanceMs(50);
+        receive(packet());
+        service.notifyChunkUnloaded(OVERWORLD, 0, 0);
+        service.onClientTick(clock.monotonicNanos());
+        assertFalse(service.latestTelemetry(resolve(pos)).isPresent());
+        clock.advanceMs(50);
+        receive(packet());
+        put(pos, 3L); // no block event, replacement first observed at verification
+        service.onClientTick(clock.monotonicNanos());
+        assertFalse(service.latestTelemetry(resolve(pos)).isPresent());
+        assertTrue(diag.hasReasonCode("WAILA_PACKET_STALE"));
+    }
+
+    @Test
+    void callbacksDeliveredAfterMutationCannotAttachToPreviouslyUnseenBlocks() throws Exception {
+        world.independentReplyChannel = false;
+        BlockPos3 other = new BlockPos3(-4, 64, 5);
+        put(other, 9L);
+        TelemetryPacketPayload before = PerceptionTestHarness.wailaPacket(
+            other, "Chest", null, clock.monotonicNanos());
+        clock.advanceMs(1);
+        service.notifyBlockChanged(OVERWORLD, other);
+        put(other, 10L);
+        receive(before);
+        service.onClientTick(clock.monotonicNanos());
+        assertFalse(service.latestTelemetry(resolve(other)).isPresent());
+        assertFalse(service.evaluateProbeQuota(target, clock.monotonicNanos()).allowed());
+
+        clock.advanceMs(1);
+        TelemetryPacketPayload previousChunk = PerceptionTestHarness.wailaPacket(
+            other, "Chest", null, clock.monotonicNanos());
+        TelemetryPacketPayload unrelated = packet();
+        clock.advanceMs(1);
+        service.notifyChunkUnloaded(OVERWORLD, -1, 0);
+        service.notifyBlockChanged(OVERWORLD, pos.offset(0, 1, 0));
+        receive(previousChunk);
+        receive(unrelated);
+        service.onClientTick(clock.monotonicNanos());
+        assertFalse(service.latestTelemetry(resolve(other)).isPresent());
+        assertTrue(service.latestTelemetry(target).isPresent());
+        assertTrue(service.evaluateProbeQuota(target, clock.monotonicNanos()).allowed());
+    }
+
+    @Test
+    void changeTrackingRetainsAnEvictedReplacementButResetsAtSessionBoundary() {
+        RecentWorldChanges changes = new RecentWorldChanges();
+        changes.blockChanged(pos, 10L);
+        for (int i = 1; i <= 6000; i++) {
+            changes.blockChanged(pos.offset(i * 16, 0, 0), i + 10L);
+        }
+        assertTrue(changes.changedSince(pos, 9L));
+        assertFalse(changes.changedSince(pos, 7000L));
+        changes.clear();
+        assertFalse(changes.changedSince(pos, 9L));
+    }
+
+    @Test
+    void passiveRefreshWhileBusyCannotDisplaceTheOriginalProbe() throws Exception {
+        service.dispatchProbe(permit("a"));
+        BlockPos3 other = pos.offset(3, 0, 0);
+        put(other, 4L);
+        TargetRef lookedAt = resolve(other);
+        world.crosshairPos = other;
+        assertTrue(service.evaluateProbeQuota(lookedAt, clock.monotonicNanos()).passiveCrosshairMatch());
+        ActionPermit second = PerceptionTestHarness.probePermit("tok-b", "b", session, lookedAt, clock.monotonicNanos());
+        assertEquals(ActionOutcomeState.NOT_SENT, service.dispatchProbe(second).state());
+        receive(PerceptionTestHarness.wailaPacket(other, "Chest", null, clock.monotonicNanos()));
+        receive(packet());
+        service.onClientTick(clock.monotonicNanos());
+        assertTrue(service.latestTelemetry(lookedAt).isPresent());
+        assertEquals(1, world.sentWailaRequests.size());
+        assertEquals(1, completions.size());
+        assertEquals(target, completions.get(0).targetRef());
+    }
+
+    @Test
+    void staleOrFuturePacketsCannotEnableProbingOrProduceFreshEvidence() throws Exception {
+        world.independentReplyChannel = false;
+        receive(packet());
+        clock.advanceMs(PerceptionConfig.DEFAULT_PROBE_TIMEOUT_MS);
+        service.onClientTick(clock.monotonicNanos());
+        assertFalse(service.latestTelemetry(target).isPresent());
+        service.onTelemetryPacketReceived(PerceptionTestHarness.wailaPacket(
+            pos, "Chest", null, clock.monotonicNanos() + 1L));
+        assertFalse(service.latestTelemetry(target).isPresent());
+        assertFalse(service.evaluateProbeQuota(target, clock.monotonicNanos()).allowed());
+    }
+
+    @Test
     void networkThreadOnlyDecidesHudAndClientCompletesOnce() throws Exception {
         Thread client = Thread.currentThread();
         service.setCompletionListener(event -> {
@@ -117,6 +249,31 @@ final class PerceptionLifecycleTest {
         assertEquals(ProbeCompletionState.COMPLETED_FRESH, completions.get(0).state());
         assertTrue(service.latestTelemetry(target).isPresent());
         assertTrue(diag.hasReasonCode("WAILA_PACKET_TILE_MISMATCH"));
+    }
+
+    @Test
+    void missingCrosshairNeverSuppressesThePlayersHudOnEitherThread() throws Exception {
+        service.dispatchProbe(permit("a"));
+        world.crosshairPos = null;
+        service.onClientTick(clock.monotonicNanos());
+        assertEquals(TelemetryHookDecision.PASS_THROUGH, receive(packet()));
+        service.onClientTick(clock.monotonicNanos());
+        clock.advanceMs(1100);
+        assertEquals(ActionOutcomeState.PENDING, service.dispatchProbe(permit("b")).state());
+        assertEquals(TelemetryHookDecision.PASS_THROUGH, service.onTelemetryPacketReceived(packet()));
+        assertEquals(2, completions.size());
+    }
+
+    @Test
+    void packetQueuedBeforeDeadlineButVerifiedAfterItDoesNotWakeTheStep() throws Exception {
+        service.dispatchProbe(permit("a"));
+        clock.advanceMs(PerceptionConfig.DEFAULT_PROBE_TIMEOUT_MS - 1);
+        receive(packet());
+        clock.advanceMs(1);
+        service.onClientTick(clock.monotonicNanos());
+        assertEquals(1, completions.size());
+        assertEquals(ProbeCompletionState.TIMED_OUT, completions.get(0).state());
+        assertFalse(service.latestTelemetry(target).isPresent());
     }
 
     @Test
@@ -197,6 +354,21 @@ final class PerceptionLifecycleTest {
     }
 
     @Test
+    void expiredInventoryDoesNotMaskAllowedFreshEstimatesOrPromoteTheirTrust() {
+        ItemKey item = new ItemKey("minecraft:stone", 0);
+        service.ingestAuthoritativeContainerSync(target, Collections.singletonList(SlotSnapshot.occupied(0, item, 9)),
+            Collections.emptyList());
+        clock.advanceMs(200);
+        service.ingestHoloInventoryCache(OVERWORLD, pos, Collections.singletonList(SlotSnapshot.occupied(0, item, 5)),
+            Collections.emptyList());
+        assertEquals(9L, service.summarizeConservativeStock(OVERWORLD, TelemetrySource.HOLO_CACHE, 500).safeItemCount(item));
+        assertEquals(5L, service.summarizeConservativeStock(OVERWORLD, TelemetrySource.HOLO_CACHE, 100).safeItemCount(item));
+        assertEquals(0L, service.summarizeConservativeStock(OVERWORLD, TelemetrySource.CONTAINER_SYNC, 100).safeItemCount(item));
+        assertEquals(200L, service.latestInventory(target, TelemetrySource.CONTAINER_SYNC).get().stamp()
+            .freshnessMs(clock.monotonicNanos()));
+    }
+
+    @Test
     void closingWindowRemovesTrustedSlotsWithoutPromotingDisplayCache() {
         service.ingestHoloInventoryCache(OVERWORLD, pos, Collections.singletonList(SlotSnapshot.empty(0)),
             Collections.emptyList());
@@ -223,6 +395,23 @@ final class PerceptionLifecycleTest {
         TargetRef reloaded = resolve(pos);
         service.notifyBlockChanged(OVERWORLD, pos);
         assertNotEquals(reloaded, resolve(pos));
+    }
+
+    @Test
+    void unobservedPartnerEventsInvalidateTrustedSlotsEvenIfTheTileTokenIsReused() {
+        BlockPos3 left = new BlockPos3(15, 64, 2);
+        BlockPos3 right = new BlockPos3(16, 64, 2);
+        put(left, 2L);
+        put(right, 3L);
+        TargetRef first = resolve(left);
+        service.ingestAuthoritativeContainerSync(first, Collections.singletonList(SlotSnapshot.empty(0)),
+            Collections.emptyList());
+        service.notifyChunkUnloaded(OVERWORLD, 1, 0);
+        TargetRef second = resolve(left);
+        assertNotEquals(first, second);
+        assertFalse(service.latestInventory(second, TelemetrySource.CONTAINER_SYNC).isPresent());
+        service.notifyBlockChanged(OVERWORLD, right);
+        assertNotEquals(second, resolve(left));
     }
 
     @Test
