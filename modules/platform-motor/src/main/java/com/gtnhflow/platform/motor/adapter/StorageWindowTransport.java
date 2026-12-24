@@ -35,6 +35,7 @@ import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.platform.motor.MotorParameterKeys;
 import com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator;
 import com.gtnhflow.platform.motor.container.ChestOpenSequence;
+import com.gtnhflow.platform.motor.container.WindowLayout;
 import com.gtnhflow.platform.motor.container.WindowTransport;
 
 import cpw.mods.fml.common.Loader;
@@ -52,10 +53,13 @@ final class StorageWindowTransport implements WindowTransport {
     private static final String GUI = "cpw.mods.ironchest.client.GUIChest";
     private final Thread thread = Thread.currentThread();
     private final NativeBlockTransfers access;
+    private final boolean mappedWindows;
     private final Function<ItemStack, Optional<ItemKey>> keys;
     private VanillaChestBinding vanilla;
     private TargetRef target;
     private StoragePort port;
+    private boolean ordinarySlots;
+    private WindowLayout layout;
     private String expectedType;
     private int initialId;
     private TerminalWindow terminal;
@@ -70,9 +74,10 @@ final class StorageWindowTransport implements WindowTransport {
     private boolean sending;
     private boolean restore;
 
-    StorageWindowTransport(NativeBlockTransfers access, Function<ItemStack, Optional<ItemKey>> keys) {
+    StorageWindowTransport(NativeBlockTransfers access, Function<ItemStack, Optional<ItemKey>> keys, boolean mappedWindows) {
         this.access = access;
         this.keys = keys;
+        this.mappedWindows = mappedWindows;
     }
 
     private Minecraft client() {
@@ -101,6 +106,14 @@ final class StorageWindowTransport implements WindowTransport {
         if (kind != ActionKind.OPEN_CONTAINER) {
             return silent && !restore && screen != null && matches(screen.inventorySlots.windowId, target);
         }
+        if (ordinary(params)) {
+            return mappedWindows && player == null && mc.currentScreen == null && mc.inGameHasFocus
+                && !mc.thePlayer.isSneaking() && !mc.thePlayer.capabilities.isCreativeMode
+                && mc.thePlayer.openContainer == mc.thePlayer.inventoryContainer && mc.thePlayer.getHeldItem() == null
+                && !target.endpointId().isPresent() && "machine".equals(target.resourceKey().namespace())
+                && Loader.isModLoaded("gregtech") && ModularWindowLayout.supports(loaded(mc, target.position()));
+        }
+        if (access == null) return false;
         StoragePort route = access.port(target)
             .orElse(null);
         if (route == null || !route.kind()
@@ -153,6 +166,12 @@ final class StorageWindowTransport implements WindowTransport {
         }
     }
 
+    private static boolean ordinary(Map<String, String> params) {
+        return "MAPPED_SLOTS".equals(params.get("windowMode"))
+            && VisibleWindowSource.TYPE.equals(params.get(MotorParameterKeys.EXPECTED_CONTAINER_TYPE))
+            && !params.containsKey("storagePort") && !params.containsKey(MotorParameterKeys.ADAPTER_ID);
+    }
+
     private static boolean version(String modId, String version) {
         ModContainer mod = Loader.instance()
             .getIndexedModList()
@@ -168,9 +187,11 @@ final class StorageWindowTransport implements WindowTransport {
     public void prepareOpen(TargetRef target, Map<String, String> parameters) {
         if (!supports(ActionKind.OPEN_CONTAINER, target, parameters)) throw new NotSent("来源接口已变化");
         this.target = target;
+        expectedType = parameters.get(MotorParameterKeys.EXPECTED_CONTAINER_TYPE);
+        ordinarySlots = ordinary(parameters);
+        if (ordinarySlots) return;
         port = access.port(target)
             .orElseThrow(() -> new NotSent("存储接口已变化"));
-        expectedType = parameters.get(MotorParameterKeys.EXPECTED_CONTAINER_TYPE);
         if (port.kind() == StoragePort.Kind.TERMINAL || port.kind() == StoragePort.Kind.HANDHELD) {
             wanted = AtomicExecutionCoordinator.parseItemKey(parameters);
             units = Long.parseLong(parameters.get(MotorParameterKeys.EXPECTED_DELTA_UNITS));
@@ -188,9 +209,9 @@ final class StorageWindowTransport implements WindowTransport {
     void open(BlockPos3 pos, BlockFace face) {
         Minecraft mc = client();
         EntityClientPlayerMP current = mc.thePlayer;
-        if (port == null || !target.position()
+        if ((!ordinarySlots && port == null) || !target.position()
             .equals(pos)) throw new NotSent("没有已核实的开窗入口");
-        if (port.kind() == StoragePort.Kind.HANDHELD) {
+        if (!ordinarySlots && port.kind() == StoragePort.Kind.HANDHELD) {
             if (current.isSneaking() || !TerminalWindow.supportedHand(current.getHeldItem())
                 || !access.port(target)
                     .filter(port::equals)
@@ -206,7 +227,7 @@ final class StorageWindowTransport implements WindowTransport {
             return;
         }
         TileEntity tile = loaded(mc, pos);
-        boolean tank = port.kind() == StoragePort.Kind.TANK_WINDOW;
+        boolean tank = !ordinarySlots && port.kind() == StoragePort.Kind.TANK_WINDOW;
         ItemStack hand = current.getHeldItem();
         if (source != null || tile == null
             || hand != null && !tank
@@ -247,13 +268,13 @@ final class StorageWindowTransport implements WindowTransport {
             || mc.currentScreen != null) {
             throw new WindowTransport.NotSent("交互被取消或目标已变化");
         }
-        if (port.kind() == StoragePort.Kind.CHEST) {
+        if (!ordinarySlots && port.kind() == StoragePort.Kind.CHEST) {
             vanilla = VanillaChestBinding.prepare(mc, tile, target, face);
             if (vanilla == null) throw new NotSent("箱体已被打开、替换或大箱两半无法核实");
         }
         source = tile;
         player = current;
-        boolean cover = port.kind() == StoragePort.Kind.COVER;
+        boolean cover = !ordinarySlots && port.kind() == StoragePort.Kind.COVER;
         sending = true;
         try {
             if (cover) current.sendQueue.addToSendQueue(new C0BPacketEntityAction(current, 1));
@@ -321,7 +342,7 @@ final class StorageWindowTransport implements WindowTransport {
             return Optional.empty();
         if (screen == null) {
             if (!(mc.currentScreen instanceof GuiContainer)
-                || (port.kind() == StoragePort.Kind.LOCAL_CHEST && !GUI.equals(
+                || (!ordinarySlots && port.kind() == StoragePort.Kind.LOCAL_CHEST && !GUI.equals(
                     mc.currentScreen.getClass()
                         .getName()))
                 || ((GuiContainer) mc.currentScreen).inventorySlots != player.openContainer) return Optional.empty();
@@ -379,8 +400,26 @@ final class StorageWindowTransport implements WindowTransport {
     }
 
     boolean machine() {
-        return port != null && (port.kind() == StoragePort.Kind.OUTPUT || port.kind() == StoragePort.Kind.COVER
+        return ordinarySlots || port != null && (port.kind() == StoragePort.Kind.OUTPUT || port.kind() == StoragePort.Kind.COVER
             || port.kind() == StoragePort.Kind.TANK_WINDOW);
+    }
+
+    @Override
+    public Optional<WindowLayout> mappedLayout() {
+        return Optional.ofNullable(layout);
+    }
+
+    @Override
+    public boolean canPlaceFromPlayer(int source, int targetSlot) {
+        if (!ordinarySlots || !silent || screen == null || !current(screen.inventorySlots.windowId)
+            || !layout.inputs().containsValue(targetSlot)) return false;
+        Integer mapped = layout.backpack().get(source);
+        if (mapped == null) return false;
+        Slot from = player.openContainer.getSlot(mapped);
+        Slot to = player.openContainer.getSlot(targetSlot);
+        ItemStack stack = from.getStack();
+        return stack != null && from.canTakeStack(player) && to.getStack() == null
+            && canPlace(to, null, stack.copy(), 0);
     }
 
     Map<Integer, Integer> backingSlots() {
@@ -425,11 +464,20 @@ final class StorageWindowTransport implements WindowTransport {
             || screen == null
             || player.openContainer != screen.inventorySlots
             || player.openContainer.windowId != id
-            || !access.port(target)
+            || !ordinarySlots && !access.port(target)
                 .filter(port::equals)
                 .isPresent()
             || (source != null && loaded(mc, target.position()) != source)) return false;
         Container window = player.openContainer;
+        if (ordinarySlots) {
+            WindowLayout actual = ModularWindowLayout.inspect(window, target.position()).orElse(null);
+            if (source == null || actual == null || (layout != null && (layout.count() != actual.count()
+                || !layout.inputs().equals(actual.inputs()) || !layout.outputs().equals(actual.outputs())
+                || !layout.backpack().equals(actual.backpack())))) return false;
+            layout = actual;
+            backing = actual.backing();
+            return true;
+        }
         if (terminal != null) return terminal.matches(player, screen, source, port) && completeBackpack(window);
         if (machine()) {
             Map<Integer, Integer> current = MachineStorageWindow.mapping(window, player.inventory, source, port);
@@ -567,6 +615,8 @@ final class StorageWindowTransport implements WindowTransport {
         target = null;
         vanilla = null;
         port = null;
+        ordinarySlots = false;
+        layout = null;
         expectedType = null;
         initialId = 0;
         terminal = null;

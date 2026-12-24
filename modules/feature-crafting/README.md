@@ -5,4 +5,4 @@
 - **允许依赖**：仅 `platform-api`（`api-public`）；`adapter/` 内 `compileOnly` 目标配方接口。
 - **核心禁区**：严禁接触受限执行端口、平台实现类或其他插件；严禁私自扩大支持白名单或绕过门禁调用第三方多连点点击。
 - **主规格与验收**：[specs/feature-crafting.md](../../specs/feature-crafting.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)
-- **当前进度**　[配方来源、预留与离线备料](../../docs/crafting.md)、[按数量预览与确认订单](../../docs/crafting.md#按数量预览与确认订单)及[单方块多批加工与换机交接](../../docs/crafting.md#单方块从投料到收货)。按构建开关注册，游戏内下单和实际机器传输尚未开放。
+- **当前进度**　[`/flowcraft` 单机下单](../../docs/crafting.md#单机下单)、[按数量预览与确认订单](../../docs/crafting.md#按数量预览与确认订单)及[单方块多批加工与换机交接](../../docs/crafting.md#单方块从投料到收货)。命令限单台单批，游戏内验收待完成。

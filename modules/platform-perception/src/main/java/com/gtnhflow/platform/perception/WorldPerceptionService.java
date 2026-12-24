@@ -82,6 +82,27 @@ public final class WorldPerceptionService
     private OptionalInt emptyDestination = OptionalInt.empty();
     private java.util.function.Predicate<TargetRef> temporaryView = ref -> false;
     private java.util.function.Predicate<TargetRef> temporaryWithdrawal = ref -> false;
+    private java.util.function.Predicate<TargetRef> temporaryWindow = ref -> false;
+
+    public void bindWindowAccess(java.util.function.Predicate<TargetRef> allowed) {
+        temporaryWindow = Objects.requireNonNull(allowed);
+    }
+
+    private boolean singleWindow(TargetRef ref) {
+        return ref != null && !ref.endpointId().isPresent() && "machine".equals(ref.resourceKey().namespace())
+            && resolveTarget(ref.dimensionId(), ref.position(), null).filter(ref::equals).isPresent()
+            && worldAccess.inspectBlock(ref.dimensionId(), ref.position())
+                .filter(info -> info.category() == PhysicalBlockInfo.ContainerCategory.GT_SINGLEBLOCK).isPresent();
+    }
+
+    public boolean mayGrantLocalWindow(TargetRef ref) {
+        if (activeSpatialPolicy.isParseDegradedFailClosed() || !singleWindow(ref)) return false;
+        for (AccessCapability capability : new AccessCapability[] {
+            AccessCapability.VIEW, AccessCapability.OPEN, AccessCapability.INSERT, AccessCapability.EXTRACT }) {
+            if (!spatialAccessEvaluator.evaluate(activeSpatialPolicy, ref, capability, cell -> true).allowed()) return false;
+        }
+        return true;
+    }
 
     public void bindWithdrawalAccess(java.util.function.Predicate<TargetRef> allowed) {
         temporaryWithdrawal = Objects.requireNonNull(allowed);
@@ -393,6 +414,10 @@ public final class WorldPerceptionService
             TargetRef live = resolveTarget(targetRef.dimensionId(), cell, targetRef.endpointId().orElse(null)).orElse(null);
             if (live == null || (cell.equals(targetRef.position()) && !live.equals(targetRef))) return false;
             if (capability == AccessCapability.VIEW) return temporaryView.test(live);
+            if (temporaryWindow.test(live) && singleWindow(live)) {
+                return canView(live) && (capability == AccessCapability.OPEN || capability == AccessCapability.INSERT
+                    || capability == AccessCapability.EXTRACT);
+            }
             if (capability == AccessCapability.INTERACT || !temporaryWithdrawal.test(live)) return false;
             StoragePort port = storagePort(live).orElse(null);
             if (port == null || !canView(live)) return false;

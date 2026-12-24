@@ -13,7 +13,9 @@ import java.util.Set;
 import com.gtnhflow.api.publicapi.gate.CostVector;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.feature.crafting.core.fluid.FluidCarrier;
+import com.gtnhflow.feature.crafting.core.multiblock.MachineStation;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan.Demand;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan.Route;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan.Status;
@@ -24,13 +26,36 @@ public final class CraftingPlanner {
 
     private static final int MAX_DEPTH = 48;
     private final Map<Material, List<Recipe>> recipes = new HashMap<>();
+    private final Map<String, List<Recipe>> byDevice = new HashMap<>();
 
     public CraftingPlanner(List<Recipe> variants) {
         Set<String> ids = new HashSet<>();
         for (Recipe recipe : variants) {
             if (!ids.add(recipe.id)) throw new IllegalArgumentException("配方标识重复");
             recipes.computeIfAbsent(recipe.output, ignored -> new ArrayList<>()).add(recipe);
+            byDevice.computeIfAbsent(recipe.requirement.type, ignored -> new ArrayList<>()).add(recipe);
         }
+    }
+
+    /** Infer a single batch only when every input position matches a different chosen stack. */
+    public Recipe uniqueBatch(MachineStation station, List<SlotSnapshot> selected) {
+        Recipe match = null;
+        String type = station.model.capability.get().type;
+        for (Recipe recipe : byDevice.getOrDefault(type, Collections.emptyList())) {
+            if (recipe.inputs.size() != selected.size() || SolidSlots.rejection(recipe, station).isPresent()) continue;
+            List<SlotSnapshot> available = new ArrayList<>(selected);
+            for (Recipe.Input input : recipe.inputs) {
+                SlotSnapshot stack = available.stream().filter(s -> s.count() == input.quantity
+                    && s.itemKey().equals(input.material.item())).findFirst().orElse(null);
+                if (stack == null) break;
+                available.remove(stack);
+            }
+            if (!available.isEmpty()) continue;
+            if (match != null) throw new IllegalArgumentException("同一组物品对应多条配方，无法唯一确认产物");
+            match = recipe;
+        }
+        if (match == null) throw new IllegalArgumentException("未匹配单批配方，请核对设备和各格的物品及数量");
+        return match;
     }
 
     /** Sources must be independent, already deduplicated, authorized snapshots from the same session. */

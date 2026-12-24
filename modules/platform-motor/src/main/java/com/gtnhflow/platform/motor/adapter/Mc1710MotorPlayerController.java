@@ -62,9 +62,14 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     }
 
     public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity, boolean localWindows) {
+        this(itemIdentity, localWindows, false);
+    }
+
+    public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity, boolean localWindows,
+        boolean mappedWindows) {
         this.itemIdentity = Objects.requireNonNull(itemIdentity, "itemIdentity");
         blocks = localWindows ? new NativeBlockTransfers(itemIdentity) : null;
-        windows = localWindows ? new StorageWindowTransport(blocks,itemIdentity) : null;
+        windows = localWindows || mappedWindows ? new StorageWindowTransport(blocks, itemIdentity, mappedWindows) : null;
     }
 
     @Override public Optional<BlockTransferTransport> blockTransfers() { return Optional.ofNullable(blocks); }

@@ -24,6 +24,12 @@ final class ModularWindowLayout {
 
     private ModularWindowLayout() {}
 
+    static boolean supports(TileEntity tile) {
+        if (!(tile instanceof IGregTechTileEntity) || tile.isInvalid()) return false;
+        Object device = ((IGregTechTileEntity) tile).getMetaTileEntity();
+        return device != null && device.getClass() == MTEBasicMachineWithRecipe.class;
+    }
+
     static boolean playerSlot(Slot slot) {
         // isPlayerSlot(Slot) only inspects vanilla Slot.inventory. MUI2 wrappers use a dummy inventory.
         return ModularSlot.isPlayerSlot(slot)

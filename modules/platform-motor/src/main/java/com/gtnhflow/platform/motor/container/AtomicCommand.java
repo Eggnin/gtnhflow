@@ -75,13 +75,13 @@ final class AtomicCommand {
             if (!container.isPresent()) return false;
             String direction = parameters.getOrDefault(MotorParameterKeys.OPERATION_DIRECTION,
                 MotorParameterKeys.DIR_WITHDRAW);
-            if (MotorParameterKeys.DIR_INSERT_CARRIER.equals(direction) || MotorParameterKeys.DIR_RETURN_INPUT.equals(direction)
+            if (MotorParameterKeys.DIR_PLACE_IN_SLOT.equals(direction) || MotorParameterKeys.DIR_INSERT_CARRIER.equals(direction) || MotorParameterKeys.DIR_RETURN_INPUT.equals(direction)
                 || MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction)
                 || MotorParameterKeys.DIR_PICKUP_HALF.equalsIgnoreCase(direction)
                 || MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction)) {
                 return targetAffected && coversPlayerKey(CURSOR);
             }
-            boolean carrier = MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction);
+            boolean carrier = MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction) || MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction);
             if (MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction) || carrier) {
                 // The open window is an exclusion lock only. The actual destination is in the backpack.
                 int slot = parseInt(parameters.get(carrier ? MotorParameterKeys.SOURCE_SLOT : MotorParameterKeys.TARGET_SLOT), -1);

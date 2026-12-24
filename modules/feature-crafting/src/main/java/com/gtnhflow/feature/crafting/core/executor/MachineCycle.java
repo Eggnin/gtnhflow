@@ -52,6 +52,8 @@ public final class MachineCycle {
     private SnapshotStamp lastController;
     private long lastChange;
     private long startedAt;
+    private long lastInsertSent;
+    private String progressText = "";
     private ActionRequest pending;
     private ItemKey moving;
     private long units;
@@ -90,6 +92,7 @@ public final class MachineCycle {
     }
 
     public Phase phase() { return phase; }
+    String progressText() { return progressText; }
     void resume(TaskGeneration next) {
         if (pending != null || next.compareTo(generation) <= 0 || phase == Phase.UNKNOWN || phase == Phase.STOPPED) {
             throw stop("不能恢复尚未核对的操作");
@@ -120,33 +123,37 @@ public final class MachineCycle {
         TargetRef target = request.targetRef();
         ContainerSessionId window = request.containerSessionId().orElseThrow(() -> stop("缺少窗口身份"));
         Map<String, String> params = request.parameters();
+        boolean click = request.actionKind() == ActionKind.CONTAINER_CLICK;
         if (now < lastChange || now >= deadline || settled.contains(request.actionId())
             || !task.equals(request.taskId()) || !generation.equals(request.generation())
             || !task.equals(window.taskId()) || !target.equals(window.targetRef())
-            || request.actionKind() != ActionKind.ATOMIC_TRANSFER || !"feature-crafting".equals(request.pluginId())
+            || (!click && request.actionKind() != ActionKind.ATOMIC_TRANSFER) || !"feature-crafting".equals(request.pluginId())
             || request.requiredCapability() != (load ? AccessCapability.INSERT : AccessCapability.EXTRACT)
             || (load && target.equals(output) && machineSlot == outputSlot)
             || !(load ? matches(target, Role.ITEM_IN) : target.equals(output) && machineSlot == outputSlot)
             || count <= 0 || count > (load ? remaining.getOrDefault(item, 0L) : yield - received)
-            || (!load && !product.equals(item)) || !matchesParameters(params, item, count, load, machineSlot)) {
+            || (!load && !product.equals(item)) || !matchesParameters(params, item, count, load, machineSlot, click)) {
             throw stop("转移意图与机器、仓室、物品或剩余数量不符");
         }
-        check(world, now, true);
+        lastController = check(world, now, true).stamp();
         SlotSnapshot current = slot(world, target, machineSlot, now, load ? lastChange : outputNotBefore(), baseline);
         if (load ? current.presence() != SlotPresence.EMPTY
             : !current.itemKey().equals(Optional.of(product)) || current.count() != yield - received) {
             throw stop("槽位已有原料或产物归属不明确");
         }
         pending = request;
+        if (load) lastInsertSent = now;
         moving = item;
         units = count;
         lastChange = now;
     }
 
     private static boolean matchesParameters(Map<String, String> params, ItemKey item, long count,
-        boolean load, int slot) {
+        boolean load, int slot, boolean click) {
+        String direction = click ? (load ? "PLACE_IN_SLOT" : "PICKUP_TO_CURSOR")
+            : (load ? "DIRECT_INSERT" : "DIRECT_EXTRACT");
         return slot >= 0 && Integer.toString(slot).equals(params.get(load ? "targetSlot" : "sourceSlot"))
-            && (load ? "DIRECT_INSERT" : "DIRECT_EXTRACT").equals(params.get("operationDirection"))
+            && direction.equals(params.get("operationDirection"))
             && Long.toString(count).equals(params.get("expectedDeltaUnits"))
             && item.registryName().equals(params.get("expectedItemRegistry"))
             && Integer.toString(item.meta()).equals(params.get("expectedItemMeta"))
@@ -199,8 +206,16 @@ public final class MachineCycle {
         if (pending != null) return;
         TargetTelemetrySnapshot live = check(world, now, phase == Phase.LOADING || phase == Phase.COLLECTING);
         SnapshotStamp stamp = live.stamp();
-        if (stamp.version() <= lastController.version() || stamp.capturedAtMonotonicNanos() <= lastChange) return;
+        // An active WAILA packet can arrive between sending the last placement and its S32.
+        // Never act on it before settlement or use a sample from before this placement.
+        long since = phase == Phase.WAITING_FOR_START ? lastInsertSent : lastChange;
+        if (stamp.version() <= lastController.version() || stamp.capturedAtMonotonicNanos() <= since) return;
         lastController = stamp;
+        if (live.active().value().get() && live.progressTicks().isKnown() && live.maxProgressTicks().isKnown()) {
+            progressText = " " + live.progressTicks().value().get() + " / " + live.maxProgressTicks().value().get() + " tick";
+        } else {
+            progressText = "";
+        }
         if (phase == Phase.WAITING_FOR_START && live.active().value().get()) {
             phase = Phase.RUNNING;
             startedAt = stamp.capturedAtMonotonicNanos();

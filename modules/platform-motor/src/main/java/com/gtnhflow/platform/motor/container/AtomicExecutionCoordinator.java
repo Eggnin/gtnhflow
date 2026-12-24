@@ -154,7 +154,7 @@ public final class AtomicExecutionCoordinator {
             String direction = request.parameters().getOrDefault(MotorParameterKeys.OPERATION_DIRECTION,
                 MotorParameterKeys.DIR_WITHDRAW);
             boolean insert = request.actionKind() == ActionKind.CONTAINER_CLICK
-                ? MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction) || StorageSlotOperation.handled(direction)
+                ? MappedSlotOperation.insert(direction) || MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction) || StorageSlotOperation.handled(direction)
                     && !(MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction)
                         && playerController.windowTransport().filter(WindowTransport::networkWindow).isPresent())
                 : MotorParameterKeys.DIR_DEPOSIT.equalsIgnoreCase(direction)
@@ -461,7 +461,10 @@ public final class AtomicExecutionCoordinator {
                 "确认后快照不完整，等待完整同步", op.command, session.windowId());
             return null;
         }
-        SlotDeltaVerifier.VerificationResult result = StorageSlotOperation.handled(op.transferExpectation.direction())
+        SlotDeltaVerifier.VerificationResult result = MappedSlotOperation.insert(op.transferExpectation.direction())
+            ? MappedSlotOperation.verify(op.transferExpectation, op.beforeContainerSlots, container, op.beforePlayerSlots,
+                player, op.beforeCursor, cursor, op.awaitingResyncAfterS32Reject)
+            : StorageSlotOperation.handled(op.transferExpectation.direction())
             ? StorageSlotOperation.verify(op.transferExpectation, op.beforeContainerSlots, container, op.beforePlayerSlots,
                 player, op.beforeCursor, cursor, op.awaitingResyncAfterS32Reject, op.internalBefore,
                 playerController.windowTransport().get().internalCount(op.transferExpectation.expectedItem().get()))
@@ -963,13 +966,28 @@ public final class AtomicExecutionCoordinator {
             || MotorParameterKeys.DIR_SHIFT_TRANSFER.equalsIgnoreCase(direction);
         int mode = parseInt(params.getOrDefault(MotorParameterKeys.CLICK_MODE, "0"), -1);
         int button = parseInt(params.getOrDefault(MotorParameterKeys.CLICK_BUTTON, "0"), -1);
-        int slot = parseInt(params.get(place ? MotorParameterKeys.TARGET_SLOT : MotorParameterKeys.SOURCE_SLOT), -1);
+        boolean placing = place || MotorParameterKeys.DIR_PLACE_IN_SLOT.equals(direction);
+        int slot = parseInt(params.get(placing ? MotorParameterKeys.TARGET_SLOT : MotorParameterKeys.SOURCE_SLOT), -1);
         if (mode == 4 || slot == -999) {
             return rejectPrecheck(MotorReasonCodes.FORBIDDEN_DROP_ACTION, "禁止丢弃或点击窗口外部", null);
         }
-        if ((!place && params.containsKey(MotorParameterKeys.TARGET_SLOT))
-            || (place && params.containsKey(MotorParameterKeys.SOURCE_SLOT))) {
+        if ((!placing && params.containsKey(MotorParameterKeys.TARGET_SLOT))
+            || (placing && params.containsKey(MotorParameterKeys.SOURCE_SLOT))) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "当前点击模式不能保证指定额外槽号", null);
+        }
+        WindowLayout layout = playerController.windowTransport().flatMap(WindowTransport::mappedLayout).orElse(null);
+        if (MappedSlotOperation.insert(direction)) {
+            if (layout == null || mode != 0 || button != 0 || !MappedSlotOperation.eligible(playerController,
+                session, layout, direction, slot, parseItemKey(params),
+                parseLong(params.get(MotorParameterKeys.EXPECTED_DELTA_UNITS), -1),
+                parseInt(params.get(placing ? "playerSlot" : "inputSlot"), -1))) {
+                return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "无法核实背包来源或设备输入格", null);
+            }
+            return precheckWorldBlockAction(request);
+        }
+        if (layout != null && !(pickup && layout.outputs().containsValue(slot)
+            || place && Integer.valueOf(playerController.playerWindowSlot(session.windowId(),slot)).equals(layout.backpack().get(slot)))) {
+            return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "只能从指定输出格取出并放入背包", null);
         }
         if (StorageSlotOperation.handled(direction)) {
             ItemKey key = parseItemKey(params);
@@ -1311,7 +1329,8 @@ public final class AtomicExecutionCoordinator {
             MotorParameterKeys.DIR_WITHDRAW);
         int clickSlot = MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction) && targetSlot >= 0
             ? playerController.playerWindowSlot(session.windowId(), targetSlot)
-            : MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction)
+            : MotorParameterKeys.DIR_PLACE_IN_SLOT.equals(direction) ? targetSlot
+            : MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction) || MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction)
                 ? playerController.playerWindowSlot(session.windowId(),slotIndex) : slotIndex;
         if (clickSlot < 0 || (targetSlot >= 0 && MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction)
             && findSlot(session.containerSlots(), clickSlot) != null)) {
@@ -1671,10 +1690,14 @@ public final class AtomicExecutionCoordinator {
             if (state == ActionOutcomeState.CONFIRMED && op.transferExpectation != null
                 && op.transferExpectation.sourceSlot().isPresent() && afterCursor.count() > 0) {
                 int origin = op.transferExpectation.sourceSlot().get();
-                if (MotorParameterKeys.DIR_RETURN_INPUT.equals(op.transferExpectation.direction())) {
-                    origin = playerController.backingSlots(session.windowId(),session.targetRef()).getOrDefault(1,-1);
+                if (MotorParameterKeys.DIR_PICKUP_PLAYER.equals(op.transferExpectation.direction())) {
+                    session.confirmPlayerPickup(afterCursor, origin, parseInt(op.command.parameters.get("inputSlot"), -1));
+                } else {
+                    if (MotorParameterKeys.DIR_RETURN_INPUT.equals(op.transferExpectation.direction())) {
+                        origin = playerController.backingSlots(session.windowId(),session.targetRef()).getOrDefault(1,-1);
+                    }
+                    session.confirmPickup(afterCursor, origin);
                 }
-                session.confirmPickup(afterCursor, origin);
             }
         }
 

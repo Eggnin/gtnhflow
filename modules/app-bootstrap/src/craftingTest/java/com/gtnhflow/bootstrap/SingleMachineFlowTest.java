@@ -29,6 +29,7 @@ import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.TelemetryPacketPayload;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
+import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
@@ -54,15 +55,15 @@ import com.gtnhflow.platform.diagnostics.DiagnosticsConfig;
 import com.gtnhflow.platform.diagnostics.DiagnosticsHealthListener;
 import com.gtnhflow.platform.diagnostics.NioDiagnosticsFileSystem;
 import com.gtnhflow.platform.motor.PlatformMotorService;
-import com.gtnhflow.platform.motor.adapter.ModularUiProtocolAdapter;
-import com.gtnhflow.platform.perception.PerceptionConfig;
+import com.gtnhflow.platform.motor.container.WindowLayout;
+import com.gtnhflow.platform.motor.container.WindowTransport;
 import com.gtnhflow.platform.perception.PhysicalBlockInfo;
 import com.gtnhflow.platform.perception.SpatialAccessPolicy;
 import com.gtnhflow.platform.perception.SpatialAccessRule;
 import com.gtnhflow.platform.perception.WorldPerceptionService;
 import com.gtnhflow.platform.runtime.PlatformRuntime;
-import com.gtnhflow.platform.runtime.RuntimeConfig;
-import com.gtnhflow.platform.ui.UiHost;
+import com.gtnhflow.platform.ui.adapter.LocalWindowCommand;
+import com.gtnhflow.platform.ui.adapter.WindowCommandDriver;
 
 /** Actual runtime, WAILA parser, motor protocol evaluation and task. Server and physical transport are simulated. */
 final class SingleMachineFlowTest {
@@ -91,6 +92,8 @@ final class SingleMachineFlowTest {
     private WorldPerceptionService world;
     private CraftingPlugin plugin;
     private BlackBoxDiagnosticsSink diagnostics;
+    private LocalWindowCommand command;
+    private ClientPlatform platform;
     private TaskId task;
     private boolean extended = true;
 
@@ -101,32 +104,12 @@ final class SingleMachineFlowTest {
             new NioDiagnosticsFileSystem(),
             clock,
             DiagnosticsHealthListener.noop());
-        world = new WorldPerceptionService(PerceptionConfig.defaults(), clock, client, null, diagnostics);
-        motor = new PlatformMotorService(
-            clock,
-            client,
-            diagnostics,
-            (lease, time) -> runtime.permitIssuer()
-                .renewLease(lease, time),
-            singletonList(new ModularUiProtocolAdapter(true)));
-        UiHost ui = new UiHost(diagnostics, clock::clientTick, clock::monotonicNanos);
-        runtime = new PlatformRuntime(
-            clock,
-            RuntimeConfig.defaults(),
-            world,
-            motor,
-            world,
-            diagnostics,
-            ui.registry(),
-            ui.kit(),
-            null);
-        runtime.sessionManager()
-            .addListener(motor);
-        runtime.sessionManager()
-            .addListener(world);
+        platform = new ClientPlatform(clock, client, client, diagnostics);
+        world = platform.perception;
+        motor = platform.motor;
+        runtime = platform.runtime;
         WorldKey profile = new WorldKey(WorldKey.Mode.SINGLEPLAYER, "test", "owner");
-        runtime.sessionManager()
-            .onWorldJoined(profile, DIM);
+        platform.join(profile, DIM, "join");
         world.setSpatialAccessPolicy(
             new SpatialAccessPolicy(
                 Arrays.asList(
@@ -178,10 +161,7 @@ final class SingleMachineFlowTest {
                         0,
                         new SolidSlots(5, 1, 6, 3, 4)))
                     : Optional.empty());
-        runtime.pluginLifecycleHost()
-            .registerPlugin(plugin);
-        runtime.actionSupportPolicy()
-            .registerPluginWhitelist(plugin.pluginId(), plugin::rejectionReason);
+        command = CraftingWiring.command(platform, client, client::readPlayerInventorySlots, clock, plugin);
         plugin.bindMachine(
             world.resolveTarget(DIM, POS, null)
                 .get(),
@@ -191,8 +171,7 @@ final class SingleMachineFlowTest {
 
     @AfterEach
     void close() {
-        runtime.sessionManager()
-            .endSession("done");
+        platform.leave("done");
         diagnostics.close();
     }
 
@@ -230,7 +209,162 @@ final class SingleMachineFlowTest {
 
     private void tick() {
         now += 50_000_000L;
-        runtime.onClientTick();
+        platform.tick();
+    }
+
+    private String command(String... args) {
+        return WindowCommandDriver.run(command, args);
+    }
+
+    @Test
+    void localCommandThroughAllGatesRequiresSameStackAndConfirmsConsumedInputWithEarlyWaila() {
+        world.setSpatialAccessPolicy(SpatialAccessPolicy.empty());
+        assertTrue(command("plan", "15").contains("未执行"));
+        assertTrue(command("bind").contains("已绑定"));
+        assertTrue(command("plan", "15", "15").contains("重复"));
+        assertTrue(command("plan", "15").contains("test:plate"));
+        client.inventory.set(14, SlotSnapshot.empty(14));
+        assertTrue(command("start").contains("失效"));
+        assertEquals(0, client.opens);
+        client.inventory.set(14, APPROVED);
+        assertTrue(command("plan", "15").contains("test:plate"));
+        assertTrue(command("start").contains("已排队"));
+        assertTrue(command("start").contains("失效"));
+        task = plugin.latestOrder()
+            .get().task.taskId();
+        tick();
+        arrive(POS);
+        pickup(14);
+        client.cursor = SlotSnapshot.empty(0);
+        telemetry(true, true);
+        tick();
+        assertEquals(2, client.sent.size());
+        reply(1);
+        tick();
+        assertTrue(command("status").contains("设备运行中 3 / 20 tick"));
+        telemetry(false, true);
+        client.slots.set(0, SlotSnapshot.occupied(8, PRODUCT, 1));
+        motor.onInventorySlotApplied(9, 8, now);
+        tick();
+        int destination = receive(PRODUCT, 1);
+        tick();
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        assertTrue(command("status").contains("实收 1 / 1"));
+        assertEquals(Arrays.asList(15, 17, 8, client.playerWindowSlot(9, destination)), client.sent);
+        assertEquals(SlotSnapshot.occupied(7, RAW, 2), client.inventory.get(7));
+        command("revoke");
+        assertTrue(command("plan", "8").contains("未执行"));
+    }
+
+    @Test
+    void negativePlacementReplyWithNoRetainedStackStaysUnresolvedEvenWhenActive() {
+        open();
+        pickup(14);
+        client.cursor = SlotSnapshot.empty(0);
+        telemetry(true, true);
+        motor.onTransactionConfirmed(9, (short) 101, false, now);
+        tick();
+        assertEquals(2, client.sent.size());
+        motor.onWindowContentsApplied(9, 38, now);
+        motor.onCursorApplied(true, now);
+        tick();
+        assertEquals(TaskState.RECONCILING, state().state());
+        assertEquals(2, client.sent.size());
+    }
+
+    @Test
+    void missingPlacementReplyCannotBeReplacedByAnActiveReportOrAnOldTransaction() {
+        open();
+        pickup(14);
+        client.cursor = SlotSnapshot.empty(0);
+        telemetry(true, true);
+        reply(0);
+        tick();
+        now += 3_000_000_000L;
+        tick();
+        assertEquals(TaskState.RECONCILING, state().state());
+        assertEquals(2, client.sent.size());
+        assertEquals(
+            0,
+            plugin.latestOrder()
+                .get().received);
+    }
+
+    @Test
+    void playerPauseWhileHoldingInputDoesNotReplayThePickupOrTouchTheCursor() {
+        open();
+        client.inventory.set(14, SlotSnapshot.empty(14));
+        client.cursor = SlotSnapshot.occupied(0, RAW, 2);
+        reply(0);
+        runtime.runtimeTaskKernel()
+            .pauseAllByPlayer();
+        tick();
+        assertEquals(TaskState.PAUSED, state().state());
+        runtime.taskKernel()
+            .resumeTask(task);
+        tick();
+        assertEquals(TaskState.FAILED, state().state());
+        assertEquals(SlotSnapshot.occupied(0, RAW, 2), client.cursor);
+        assertEquals(1, client.sent.size());
+        assertEquals(0, client.closes);
+    }
+
+    @Test
+    void delayedInputClearDoesNotBlockConfirmedOutput() {
+        load();
+        telemetry(true, true);
+        tick();
+        telemetry(false, true);
+        client.slots.set(0, SlotSnapshot.occupied(8, PRODUCT, 1));
+        motor.onInventorySlotApplied(9, 8, now);
+        tick();
+        assertEquals(3, client.sent.size());
+        assertEquals(8, client.sent.get(2));
+        receive(PRODUCT, 1);
+        tick();
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        assertEquals(
+            1,
+            plugin.latestOrder()
+                .get().received);
+    }
+
+    @Test
+    void commandCannotOverrideAnExplicitReadOnlyRule() {
+        world.setSpatialAccessPolicy(
+            new SpatialAccessPolicy(
+                singletonList(
+                    SpatialAccessRule.allowBlock("read", DIM, POS, null, EnumSet.of(AccessCapability.VIEW)))));
+        assertTrue(command("bind").contains("区域权限"));
+        assertTrue(command("plan", "15").contains("未执行"));
+        assertTrue(command("start").contains("失效"));
+        assertEquals(0, client.opens);
+        assertTrue(client.sent.isEmpty());
+    }
+
+    @Test
+    void refusedDestinationStopsBeforeLiftingAnyStack() {
+        client.accepts = false;
+        open();
+        tick();
+        assertEquals(TaskState.FAILED, state().state());
+        assertEquals(APPROVED, client.inventory.get(14));
+        assertEquals(SlotSnapshot.empty(0), client.cursor);
+        assertTrue(client.sent.isEmpty());
+    }
+
+    @Test
+    void wrongStackInDestinationDoesNotCountAsConsumption() {
+        open();
+        pickup(14);
+        client.cursor = SlotSnapshot.empty(0);
+        client.slots.set(1, SlotSnapshot.occupied(17, PRODUCT, 2));
+        reply(1);
+        tick();
+        assertEquals(TaskState.RECONCILING, state().state());
+        assertEquals(2, client.sent.size());
     }
 
     private void submit() {
@@ -254,12 +388,7 @@ final class SingleMachineFlowTest {
             client.opens,
             () -> state().terminalReasonCode()
                 .orElse(state().summary()));
-        client.window = 9;
-        assertEquals(
-            ContainerHookDecision.SUPPRESS_GUI_OPEN,
-            motor.onWindowOpen(new ContainerWindowEvent(9, TYPE, POS, now)));
-        sync();
-        tick();
+        arrive(POS);
     }
 
     private void sync() {
@@ -267,42 +396,34 @@ final class SingleMachineFlowTest {
     }
 
     private void reply(int index) {
-        Map<String, String> action = client.sent.get(index);
-        Map<String, String> attributes = new HashMap<>();
-        attributes.put("muiServerSyncAck", "true");
-        attributes.put("windowSequence", action.get("windowSequence"));
-        attributes.put("actionReference", action.get("actionReference"));
-        motor.onCustomProtocolUpdate("modularui", 9, client.slots, client.inventory, client.cursor, attributes, now);
+        motor.onTransactionConfirmed(9, (short) (100 + index), true, now);
+    }
+
+    private void pickup(int source) {
+        int index = client.sent.size() - 1;
+        assertEquals(client.playerWindowSlot(9, source), client.sent.get(index));
+        SlotSnapshot stack = client.inventory.get(source);
+        client.cursor = SlotSnapshot.occupied(
+            0,
+            stack.itemKey()
+                .get(),
+            stack.count());
+        client.inventory.set(source, SlotSnapshot.empty(source));
+        reply(index);
+        tick();
+        assertEquals(index + 2, client.sent.size(), () -> state().summary());
+        assertEquals(17, client.sent.get(index + 1));
     }
 
     private void load() {
         open();
-        assertEquals(
-            1,
-            client.sent.size(),
-            () -> state().terminalReasonCode()
-                .orElse(state().summary()));
-        assertEquals(
-            "17",
-            client.sent.get(0)
-                .get("targetSlot"));
-        assertEquals(
-            "14",
-            client.sent.get(0)
-                .get("playerSlot"));
+        assertEquals(1, client.sent.size(), () -> state().summary());
+        pickup(14);
         client.slots.set(1, SlotSnapshot.occupied(17, RAW, 2));
-        reply(0);
+        client.cursor = SlotSnapshot.empty(0);
+        reply(1);
         tick();
-        assertEquals(TaskState.RUNNING, state().state());
-        assertEquals(1, client.sent.size());
-        client.inventory.set(14, SlotSnapshot.empty(14));
-        reply(0);
-        tick();
-        assertEquals(
-            TaskState.WAITING,
-            state().state(),
-            () -> state().terminalReasonCode()
-                .orElse(state().summary()));
+        assertEquals(TaskState.WAITING, state().state(), () -> state().summary());
         assertEquals(
             0,
             runtime.resourceLockManager()
@@ -313,24 +434,17 @@ final class SingleMachineFlowTest {
         load();
         telemetry(true, true);
         client.slots.set(1, SlotSnapshot.empty(17));
-        sync();
+        motor.onInventorySlotApplied(9, 17, now);
         tick();
         assertEquals(TaskState.WAITING, state().state());
         telemetry(false, true);
         tick();
         assertEquals(TaskState.WAITING, state().state());
         client.slots.set(0, SlotSnapshot.occupied(8, PRODUCT, 1));
-        sync();
+        motor.onInventorySlotApplied(9, 8, now);
         tick();
-        assertEquals(
-            2,
-            client.sent.size(),
-            () -> state().terminalReasonCode()
-                .orElse(state().summary()));
-        assertEquals(
-            "8",
-            client.sent.get(1)
-                .get("sourceSlot"));
+        assertEquals(3, client.sent.size(), () -> state().summary());
+        assertEquals(8, client.sent.get(2));
     }
 
     @Test
@@ -391,7 +505,7 @@ final class SingleMachineFlowTest {
         telemetry(true, true);
         tick();
         assertEquals(TaskState.FAILED, state().state());
-        assertEquals(1, client.sent.size());
+        assertEquals(2, client.sent.size());
     }
 
     @Test
@@ -415,10 +529,10 @@ final class SingleMachineFlowTest {
         client.slots.set(0, SlotSnapshot.occupied(8, PRODUCT, 1));
         sync();
         tick();
-        assertEquals(1, client.sent.size());
+        assertEquals(2, client.sent.size());
         telemetry(false, true);
         tick();
-        assertEquals(2, client.sent.size());
+        assertEquals(3, client.sent.size());
     }
 
     @Test
@@ -436,22 +550,16 @@ final class SingleMachineFlowTest {
             .resumeTask(task);
         tick();
         assertEquals(2, client.opens);
-        client.window = 9;
-        motor.onWindowOpen(new ContainerWindowEvent(9, TYPE, POS, now));
         client.slots.set(1, SlotSnapshot.empty(17));
-        sync();
-        tick();
+        arrive(POS);
         assertEquals(TaskState.WAITING, state().state());
-        assertEquals(1, client.sent.size());
+        assertEquals(2, client.sent.size());
         telemetry(false, true);
         client.slots.set(0, SlotSnapshot.occupied(8, PRODUCT, 1));
         sync();
         tick();
-        assertEquals(2, client.sent.size());
-        assertEquals(
-            "DIRECT_EXTRACT",
-            client.sent.get(1)
-                .get("operationDirection"));
+        assertEquals(3, client.sent.size());
+        assertEquals(8, client.sent.get(2));
     }
 
     @Test
@@ -468,25 +576,16 @@ final class SingleMachineFlowTest {
     @Test
     void realGatesObserveRunAndVerifyExactlyOneReceiptAtEachEnd() {
         run();
-        int dest = Integer.parseInt(
-            client.sent.get(1)
-                .get("playerSlot"));
-        client.slots.set(0, SlotSnapshot.empty(8));
-        client.inventory.set(dest, SlotSnapshot.occupied(dest, PRODUCT, 1));
         reply(0);
         tick();
         assertEquals(0, client.closes);
-        reply(1);
-        reply(1);
+        assertEquals(3, client.sent.size());
+        receive(PRODUCT, 1);
         tick();
         tick();
-        assertEquals(
-            TaskState.SUCCEEDED,
-            state().state(),
-            () -> state().terminalReasonCode()
-                .orElse(state().summary()));
+        assertEquals(TaskState.SUCCEEDED, state().state(), () -> state().summary());
         assertEquals(1, client.closes);
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
         assertEquals(SlotSnapshot.occupied(7, RAW, 2), client.inventory.get(7));
         assertTrue(
             runtime.taskKernel()
@@ -548,7 +647,7 @@ final class SingleMachineFlowTest {
             .onTelemetryPacketReceived(new TelemetryPacketPayload(POS.x(), POS.y(), POS.z(), "test:tile", fields, now));
         tick();
         assertEquals(TaskState.FAILED, state().state());
-        assertEquals(1, client.sent.size());
+        assertEquals(2, client.sent.size());
     }
 
     @Test
@@ -559,7 +658,7 @@ final class SingleMachineFlowTest {
         telemetry(false, false);
         tick();
         assertEquals(TaskState.FAILED, state().state());
-        assertEquals(1, client.sent.size());
+        assertEquals(2, client.sent.size());
     }
 
     @Test
@@ -576,7 +675,7 @@ final class SingleMachineFlowTest {
             "PASSIVE_WAIT_TIMEOUT",
             state().terminalReasonCode()
                 .get());
-        assertEquals(1, client.sent.size());
+        assertEquals(2, client.sent.size());
     }
 
     @Test
@@ -622,9 +721,10 @@ final class SingleMachineFlowTest {
     private void arrive(BlockPos3 pos) {
         client.window = 9;
         assertEquals(
-            ContainerHookDecision.SUPPRESS_GUI_OPEN,
-            motor.onWindowOpen(new ContainerWindowEvent(9, TYPE, pos, now)));
-        sync();
+            ContainerHookDecision.PASS_THROUGH,
+            motor.onWindowOpen(new ContainerWindowEvent(9, TYPE, null, now)));
+        motor.onWindowContentsApplied(9, 38, now);
+        motor.onCursorApplied(true, now);
         tick();
     }
 
@@ -636,34 +736,38 @@ final class SingleMachineFlowTest {
 
     private int confirmBatch(BlockPos3 pos, int source, ItemKey product, int quantity) {
         int index = client.sent.size() - 1;
-        Map<String, String> insert = client.sent.get(index);
-        assertEquals("DIRECT_INSERT", insert.get("operationDirection"));
-        assertEquals(Integer.toString(source), insert.get("playerSlot"));
-        SlotSnapshot input = client.inventory.get(source);
-        client.slots.set(
-            1,
-            SlotSnapshot.occupied(
-                17,
-                input.itemKey()
-                    .get(),
-                input.count()));
-        client.inventory.set(source, SlotSnapshot.empty(source));
-        reply(index);
+        pickup(source);
+        // No positive input delta is ever visible. The server consumed the stack immediately.
+        client.cursor = SlotSnapshot.empty(0);
+        reply(index + 1);
         tick();
         assertEquals(TaskState.WAITING, state().state(), () -> state().summary());
         telemetry(pos, true, true);
-        client.slots.set(1, SlotSnapshot.empty(17));
-        sync();
         tick();
         telemetry(pos, false, true);
         client.slots.set(0, SlotSnapshot.occupied(8, product, quantity));
-        sync();
+        motor.onInventorySlotApplied(9, 8, now);
+        tick();
+        assertEquals(index + 3, client.sent.size(), () -> state().summary());
+        return receive(product, quantity);
+    }
+
+    private int receive(ItemKey product, int quantity) {
+        long before = plugin.latestOrder()
+            .get().received;
+        int index = client.sent.size() - 1;
+        assertEquals(8, client.sent.get(index));
+        client.slots.set(0, SlotSnapshot.empty(8));
+        client.cursor = SlotSnapshot.occupied(0, product, quantity);
+        reply(index);
         tick();
         assertEquals(index + 2, client.sent.size(), () -> state().summary());
-        Map<String, String> collect = client.sent.get(index + 1);
-        assertEquals("DIRECT_EXTRACT", collect.get("operationDirection"));
-        int destination = Integer.parseInt(collect.get("playerSlot"));
-        client.slots.set(0, SlotSnapshot.empty(8));
+        assertEquals(
+            before,
+            plugin.latestOrder()
+                .get().received);
+        int destination = client.unpack(client.sent.get(index + 1));
+        client.cursor = SlotSnapshot.empty(0);
         client.inventory.set(destination, SlotSnapshot.occupied(destination, product, quantity));
         reply(index + 1);
         reply(index + 1);
@@ -717,13 +821,8 @@ final class SingleMachineFlowTest {
         tick();
         assertEquals(TaskState.SUCCEEDED, state().state(), () -> state().summary());
         assertEquals(2, client.closes);
-        assertEquals(8, client.sent.size());
-        assertEquals(
-            8,
-            client.sent.stream()
-                .map(row -> row.get("actionReference"))
-                .distinct()
-                .count());
+        assertEquals(16, client.sent.size());
+        assertEquals(4, java.util.Collections.frequency(client.sent, 17));
         assertEquals(SlotSnapshot.occupied(6, PRODUCT, 1), client.inventory.get(6));
         MachineOrderProgress finalState = plugin.latestOrder()
             .get();
@@ -746,7 +845,7 @@ final class SingleMachineFlowTest {
         client.window = 0;
         tick();
         assertEquals(TaskState.PAUSED, state().state());
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
         runtime.taskKernel()
             .resumeTask(task);
         tick();
@@ -756,7 +855,7 @@ final class SingleMachineFlowTest {
                 .get().completedBatches);
         assertEquals(0, client.closes);
         assertEquals(2, client.opens);
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
         arrive(NEXT);
         batch(NEXT, destination, FINAL, 2);
         tick();
@@ -765,7 +864,7 @@ final class SingleMachineFlowTest {
             2,
             plugin.latestOrder()
                 .get().received);
-        assertEquals(4, client.sent.size());
+        assertEquals(8, client.sent.size());
     }
 
     @Test
@@ -777,7 +876,7 @@ final class SingleMachineFlowTest {
         tick();
         assertEquals(TaskState.WAITING, state().state(), () -> state().summary());
         assertEquals(1, client.opens);
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
         assertEquals(
             0,
             runtime.resourceLockManager()
@@ -803,7 +902,7 @@ final class SingleMachineFlowTest {
         tick();
         assertEquals(TaskState.FAILED, state().state());
         assertEquals(1, client.opens);
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
     }
 
     @Test
@@ -821,7 +920,7 @@ final class SingleMachineFlowTest {
             state().terminalReasonCode()
                 .get());
         assertEquals(1, client.opens);
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
     }
 
     @Test
@@ -843,7 +942,7 @@ final class SingleMachineFlowTest {
         tick();
         arrive(NEXT);
         assertEquals(TaskState.FAILED, state().state());
-        assertEquals(2, client.sent.size());
+        assertEquals(4, client.sent.size());
         assertEquals(
             0,
             plugin.latestOrder()
@@ -878,10 +977,10 @@ final class SingleMachineFlowTest {
             now);
         startOrder(order);
         batch(POS, 14, PRODUCT, 1);
-        assertEquals(3, client.sent.size());
+        assertEquals(5, client.sent.size());
         reply(0);
         tick();
-        assertEquals(3, client.sent.size());
+        assertEquals(5, client.sent.size());
         now += 3_000_000_000L;
         tick();
         assertEquals(TaskState.RECONCILING, state().state());
@@ -893,7 +992,7 @@ final class SingleMachineFlowTest {
             1,
             plugin.latestOrder()
                 .get().completedBatches);
-        assertEquals(3, client.sent.size());
+        assertEquals(5, client.sent.size());
         assertFalse(
             runtime.taskKernel()
                 .unresolvedRestrictions()
@@ -912,11 +1011,19 @@ final class SingleMachineFlowTest {
                 .isEmpty());
     }
 
-    private static final class MachineClient extends SimulatedClient {
+    private static final class MachineClient extends SimulatedClient implements WindowTransport {
 
-        final List<Map<String, String>> sent = new ArrayList<>();
+        final List<Integer> sent = new ArrayList<>();
         boolean verified = true;
         boolean mapped = true;
+        boolean accepts = true;
+
+        @Override
+        public boolean canPlaceFromPlayer(int source, int target) {
+            return accepts && target == 17
+                && inventory.get(source)
+                    .count() > 0;
+        }
 
         MachineClient() {
             verifiedWindow = true;
@@ -944,24 +1051,86 @@ final class SingleMachineFlowTest {
             return window == 0 ? "" : SingleMachineFlowTest.TYPE;
         }
 
+        private TargetRef target;
+
         @Override
-        public boolean supportsProtocolAdapter(String adapter) {
-            return verified && "modularui".equals(adapter);
+        public Optional<BlockPos3> crosshairBlockPosition() {
+            return Optional.of(POS);
+        }
+
+        public Optional<WindowTransport> windowTransport() {
+            return Optional.of(this);
+        }
+
+        public boolean supports(ActionKind kind, TargetRef ref, Map<String, String> params) {
+            return verified && (kind == ActionKind.OPEN_CONTAINER ? "MAPPED_SLOTS".equals(params.get("windowMode"))
+                : matches(window, ref));
+        }
+
+        public void prepareOpen(TargetRef ref, Map<String, String> params) {
+            target = ref;
+        }
+
+        public boolean observeDisplay(ContainerWindowEvent event) {
+            return window == event.windowId();
+        }
+
+        public Optional<ContainerWindowEvent> identify(int id, int count, long now) {
+            return Optional.of(new ContainerWindowEvent(id, SingleMachineFlowTest.TYPE, target.position(), now));
+        }
+
+        public boolean matches(int id, TargetRef ref) {
+            return id == 9 && window == 9 && ref.equals(target);
+        }
+
+        public boolean enterSilentMode(int id, TargetRef ref) {
+            return matches(id, ref);
+        }
+
+        public void release() {}
+
+        public boolean sending() {
+            return false;
+        }
+
+        public boolean machineWindow() {
+            return true;
+        }
+
+        public int playerWindowSlot(int id, int index) {
+            return index < 8 ? index : (index < 16 ? index + 1 : index + 2);
+        }
+
+        int unpack(int number) {
+            for (int i = 0; i < 36; i++) if (playerWindowSlot(9, i) == number) return i;
+            throw new AssertionError("Not a player slot");
+        }
+
+        public Optional<WindowLayout> mappedLayout() {
+            if (!mapped || target == null) return Optional.empty();
+            Map<Integer, Integer> bag = new HashMap<>();
+            for (int i = 0; i < 36; i++) bag.put(i, playerWindowSlot(9, i));
+            return Optional.of(
+                new WindowLayout(
+                    target.position(),
+                    38,
+                    java.util.Collections.singletonMap(5, 17),
+                    java.util.Collections.singletonMap(6, 8),
+                    bag));
+        }
+
+        public Map<Integer, Integer> backingSlots(int id, TargetRef ref) {
+            return mappedLayout().map(WindowLayout::backing)
+                .orElse(emptyMap());
         }
 
         @Override
-        public Map<Integer, Integer> backingSlots(int id, TargetRef target) {
-            if (!mapped) return emptyMap();
-            Map<Integer, Integer> map = new HashMap<>();
-            map.put(5, 17);
-            map.put(6, 8);
-            return map;
-        }
-
-        @Override
-        public String sendCustomProtocolTransfer(String adapter, int id, TargetRef target, Map<String, String> params) {
-            sent.add(new HashMap<>(params));
-            return params.get("actionReference");
+        public short sendWindowClick(int id, int index, int button, int mode) {
+            assertEquals(9, id);
+            assertEquals(0, button);
+            assertEquals(0, mode);
+            sent.add(index);
+            return (short) (99 + sent.size());
         }
     }
 }

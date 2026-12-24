@@ -21,6 +21,8 @@ public final class ContainerSessionState {
     private final TaskGeneration generation;
     private SlotSnapshot confirmedPickup;
     private int pickupOrigin = -1;
+    private int playerSource = -1;
+    private int inputDestination = -1;
     private long lastEvidenceNanos;
     private long baselineVersion;
     private long baselineTick;
@@ -61,6 +63,19 @@ public final class ContainerSessionState {
     void confirmPickup(SlotSnapshot cursor, int origin) {
         confirmedPickup = cursor;
         pickupOrigin = origin;
+        playerSource = -1;
+        inputDestination = -1;
+    }
+
+    void confirmPlayerPickup(SlotSnapshot cursor, int source, int destination) {
+        confirmPickup(cursor, -1);
+        playerSource = source;
+        inputDestination = destination;
+    }
+
+    boolean canDeposit(int source, int destination, SlotSnapshot cursor) {
+        return source >= 0 && destination >= 0 && playerSource == source && inputDestination == destination
+            && ownsCursor(cursor);
     }
 
     boolean canReturnTo(int origin, SlotSnapshot cursor) {

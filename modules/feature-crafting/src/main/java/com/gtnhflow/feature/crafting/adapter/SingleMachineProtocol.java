@@ -10,7 +10,7 @@ public final class SingleMachineProtocol {
 
     public static Map<String, String> open() {
         Map<String, String> params = new LinkedHashMap<>();
-        params.put("adapterId", "modularui");
+        params.put("windowMode", "MAPPED_SLOTS");
         params.put("expectedContainerType", "com.cleanroommc.modularui.screen.ModularContainer");
         return Collections.unmodifiableMap(params);
     }

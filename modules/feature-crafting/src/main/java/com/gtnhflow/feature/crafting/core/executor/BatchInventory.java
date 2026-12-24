@@ -40,7 +40,7 @@ final class BatchInventory {
         }
     }
 
-    void inserted(SlotSnapshot source) {
+    void pickedUp(SlotSnapshot source) {
         if (!held.remove(source.slotIndex(), source)) throw new IllegalStateException("投料来源没有对应的预留");
     }
 

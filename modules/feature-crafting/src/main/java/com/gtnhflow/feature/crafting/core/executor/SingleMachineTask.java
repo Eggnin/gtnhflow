@@ -67,6 +67,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     private MachineCycle cycle;
     private ActionRequest pending;
     private int inserted;
+    private SlotSnapshot hand = SlotSnapshot.empty(0);
     private boolean waiting;
     private boolean finished;
 
@@ -102,6 +103,16 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
 
     public boolean inSession(SessionId session) {
         return target.sessionId().equals(session);
+    }
+
+    public String activity() {
+        if (cycle == null) return waiting ? "等待设备状态更新" : "等待开窗";
+        switch (cycle.phase()) {
+            case LOADING: return "投料中";
+            case WAITING_FOR_START: return "已放入，等待设备启动";
+            case RUNNING: return "设备运行中" + cycle.progressText();
+            default: return "核对收货";
+        }
     }
 
     public TaskId taskId() { return id; }
@@ -152,8 +163,9 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             ActionOutcome result = view.lastOutcome().orElseThrow(() -> stop("缺少上一步回执"));
             if (!pending.actionId().equals(result.actionId())) throw stop("回执与上一步不符");
             ActionKind previous = pending.actionKind();
+            String direction = pending.parameters().get("operationDirection");
             pending = null;
-            if (previous == ActionKind.ATOMIC_TRANSFER) cycle.settle(result);
+            if (previous == ActionKind.CONTAINER_CLICK && cycle.awaitingReceipt()) cycle.settle(result);
             if (result.state() != ActionOutcomeState.CONFIRMED) {
                 if (result.state() == ActionOutcomeState.PENDING) throw stop("转移尚未结算");
                 finished = true;
@@ -174,9 +186,9 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             if (!actual.taskId().equals(id) || !actual.targetRef().equals(target)
                 || (window != null && !window.equals(actual))) throw stop("窗口目标或轮次发生变化");
             window = actual;
-            if (previous == ActionKind.ATOMIC_TRANSFER) {
-                recordTransfer(result);
-                if (cycle.phase() == MachineCycle.Phase.COMPLETE) {
+            if (previous == ActionKind.CONTAINER_CLICK) {
+                recordClick(result, direction);
+                if ("PLACE_FROM_CURSOR".equals(direction)) {
                     if (!resumed) {
                         verifyPickup(view);
                         if (batchIndex == order.batchCount()
@@ -195,6 +207,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         }
 
         if (resumed) {
+            if (hand.count() != 0) throw stop("暂停时临时持物已交给玩家，请手动核对");
             if (cycle != null) cycle.resume(view.generation());
             generation = view.generation();
             window = null;
@@ -212,8 +225,21 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         if (cycle.phase() == MachineCycle.Phase.LOADING) {
             validateInputs(frame);
             SlotSnapshot source = sources.get(inserted);
-            return transfer(view, frame, true, layout.inputs.get(inserted), source.slotIndex(),
-                source.itemKey().get(), source.count());
+            boolean pickup = hand.count() == 0;
+            if (!pickup && !SlotSnapshot.empty(source.slotIndex()).equals(frame.backpack().get(source.slotIndex()))) {
+                throw stop("投料前原背包格已变化");
+            }
+            return click(view, frame, pickup ? "PICKUP_PLAYER" : "PLACE_IN_SLOT",
+                pickup ? source.slotIndex() : physical(layout.inputs.get(inserted)), source.itemKey().get(), source.count());
+        }
+        if (cycle.phase() == MachineCycle.Phase.COMPLETE) {
+            if (hand.count() == 0 || slot(frame, layout.output).presence() != SlotPresence.EMPTY
+                || frame.backpack().get(destination).presence() != SlotPresence.EMPTY) throw stop("收货暂存状态已变化");
+            return click(view, frame, "PLACE_FROM_CURSOR", destination, stage.recipe.output.item().get(), stage.recipe.yield);
+        }
+        if (station.awaitingTelemetry(view.perception(), now)) {
+            waiting = true;
+            return Optional.empty();
         }
         cycle.observe(view.perception(), now);
         if (cycle.phase() != MachineCycle.Phase.COLLECTING
@@ -221,32 +247,46 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             waiting = true;
             return Optional.empty();
         }
-        for (int index : layout.inputs) {
-            if (slot(frame, index).presence() != SlotPresence.EMPTY) throw stop("输入槽仍有残留物品");
-        }
+        // A delayed input-slot clear is not a completion signal. Each following batch rechecks all inputs.
         if (slot(frame, layout.output).presence() == SlotPresence.EMPTY) {
             waiting = true;
             return Optional.empty();
         }
-        destination = frame.backpack().stream().filter(s -> s.presence() == SlotPresence.EMPTY)
-            .mapToInt(SlotSnapshot::slotIndex).findFirst().orElseThrow(() -> stop("背包没有空位，保留机器产物"));
-        return transfer(view, frame, false, layout.output, destination, stage.recipe.output.item().get(), stage.recipe.yield);
+        // Prefer a vacated source. In particular, avoid filling the player's empty selected hand before a later open.
+        destination = sources.stream().mapToInt(SlotSnapshot::slotIndex)
+            .filter(index -> frame.backpack().get(index).presence() == SlotPresence.EMPTY).findFirst()
+            .orElseThrow(() -> stop("原料格已被占用，产物保留在设备中"));
+        return click(view, frame, "PICKUP_TO_CURSOR", physical(layout.output), stage.recipe.output.item().get(), stage.recipe.yield);
     }
 
-    private void recordTransfer(ActionOutcome result) {
+    private void recordClick(ActionOutcome result, String direction) {
         if (cycle.phase() == MachineCycle.Phase.UNKNOWN || cycle.phase() == MachineCycle.Phase.STOPPED) {
             throw stop("转移效果无法核实");
         }
-        boolean collected = cycle.phase() == MachineCycle.Phase.COMPLETE;
+        if ("PLACE_IN_SLOT".equals(direction)) {
+            hand = SlotSnapshot.empty(0);
+            inserted++;
+            return;
+        }
+        if ("PICKUP_TO_CURSOR".equals(direction)) {
+            if (cycle.phase() != MachineCycle.Phase.COMPLETE) throw stop("设备产物尚未核实");
+            hand = SlotSnapshot.occupied(0, stage.recipe.output.item().get(), stage.recipe.yield);
+            return;
+        }
+        boolean collected = "PLACE_FROM_CURSOR".equals(direction);
         int changedSlot = collected ? destination : sources.get(inserted).slotIndex();
         if (!result.affectedResources().contains(new ResourceKey("player", new DimensionId(0), "slot:" + changedSlot))) {
             throw stop("转移回执缺少指定背包格");
         }
         if (!collected) {
-            inventory.inserted(sources.get(inserted));
-            inserted++;
+            SlotSnapshot source = sources.get(inserted);
+            if (!"PICKUP_PLAYER".equals(direction) || result.verifiedUnits() != source.count()) throw stop("取料数量不符");
+            inventory.pickedUp(source);
+            hand = SlotSnapshot.occupied(0, source.itemKey().get(), source.count());
             return;
         }
+        if (result.verifiedUnits() != stage.recipe.yield || result.verifiedUnits() != hand.count()) throw stop("实收数量不符");
+        hand = SlotSnapshot.empty(0);
         inventory.received(order.batches.get(batchIndex), destination);
         if (stage.recipe.output.equals(order.plan.root.material)) {
             confirmed = Math.addExact(confirmed, cycle.received());
@@ -276,7 +316,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         VerifiedWindow frame = view.verifiedWindow().orElseThrow(() -> stop("当前窗口没有可信的槽位映射或完整同步"));
         long captured = frame.inventory().stamp().capturedAtMonotonicNanos();
         if (!window.equals(frame.window()) || !generation.equals(frame.generation())
-            || frame.cursor().presence() != SlotPresence.EMPTY || captured < openedAt
+            || !hand.equals(frame.cursor()) || captured < openedAt
             || captured > view.nowMonotonicNanos()) throw stop("窗口证据或光标状态异常");
         return frame;
     }
@@ -306,19 +346,19 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         return number;
     }
 
-    private Optional<ActionRequest> transfer(TaskExecutionView view, VerifiedWindow frame, boolean load,
-        int backing, int playerSlot, ItemKey item, long count) {
-        String step = load ? "insert-" + inserted : "extract";
+    private Optional<ActionRequest> click(TaskExecutionView view, VerifiedWindow frame, String direction,
+        int slot, ItemKey item, long count) {
+        boolean input = "PICKUP_PLAYER".equals(direction) || "PLACE_IN_SLOT".equals(direction);
+        boolean pickup = direction.startsWith("PICKUP_");
         transferVersion = frame.inventory().stamp().version();
         Map<String, String> params = new LinkedHashMap<>();
-        params.put("protocolType", "CUSTOM_PACKET_ADAPTER");
-        params.put("adapterId", opening.get("adapterId"));
-        params.put("operationDirection", load ? "DIRECT_INSERT" : "DIRECT_EXTRACT");
-        params.put("backingSlot", Integer.toString(backing));
-        params.put(load ? "targetSlot" : "sourceSlot", Integer.toString(physical(backing)));
-        params.put("playerSlot", Integer.toString(playerSlot));
-        params.put("actionReference", id.value() + "-" + batchIndex + "-" + step);
-        params.put("windowSequence", Long.toString(window.openSequence()));
+        params.put("protocolType", "VANILLA_CONTAINER_S32");
+        params.put("clickMode", "0");
+        params.put("clickButton", "0");
+        params.put("operationDirection", direction);
+        params.put(pickup ? "sourceSlot" : "targetSlot", Integer.toString(slot));
+        if (input && pickup) params.put("inputSlot", Integer.toString(physical(layout.inputs.get(inserted))));
+        if (input && !pickup) params.put("playerSlot", Integer.toString(sources.get(inserted).slotIndex()));
         params.put("expectedItemRegistry", item.registryName());
         params.put("expectedItemMeta", Integer.toString(item.meta()));
         item.equivalenceNbt().ifPresent(tag -> {
@@ -326,9 +366,11 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             params.put("expectedItemNbtPayload", tag.canonicalPayload());
         });
         params.put("expectedDeltaUnits", Long.toString(count));
-        Optional<ActionRequest> next = emit(step, ActionKind.ATOMIC_TRANSFER,
-            load ? AccessCapability.INSERT : AccessCapability.EXTRACT, params);
-        cycle.expect(pending, item, count, physical(backing), view.perception(), view.nowMonotonicNanos(), frame.inventory());
+        Optional<ActionRequest> next = emit(direction + "-" + inserted, ActionKind.CONTAINER_CLICK,
+            input ? AccessCapability.INSERT : AccessCapability.EXTRACT, params);
+        if ("PLACE_IN_SLOT".equals(direction) || "PICKUP_TO_CURSOR".equals(direction)) {
+            cycle.expect(pending, item, count, slot, view.perception(), view.nowMonotonicNanos(), frame.inventory());
+        }
         return next;
     }
 
@@ -339,16 +381,8 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
                 "stuttering", "blockedSteamVent")), station.maxAgeMs(), null, false);
         pending = new ActionRequest(new ActionId(id.value() + "-" + step), id, generation, new StepId(step), pluginId(),
             kind, kind.requiredExecutionMode(), target, capability, window, evidence,
-            kind == ActionKind.ATOMIC_TRANSFER ? transferResources() : Collections.singleton(target.resourceKey()), params, deadline);
+            Collections.singleton(target.resourceKey()), params, deadline);
         return Optional.of(pending);
-    }
-
-    private Set<ResourceKey> transferResources() {
-        // The order declares all stations. One transfer can only affect this station and player slots.
-        Set<ResourceKey> affected = new LinkedHashSet<>(resources);
-        affected.removeAll(order.machines);
-        affected.add(target.resourceKey());
-        return affected;
     }
 
     private IllegalStateException stop(String reason) {

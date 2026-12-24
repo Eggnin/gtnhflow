@@ -23,6 +23,7 @@ public final class SessionStorageViews {
     private final DiagnosticsSink diagnostics;
     private final Map<BlockPos3, Set<TargetRef>> grants = new HashMap<>();
     private final Set<TargetRef> transfers = new HashSet<>();
+    private final Set<TargetRef> windows = new HashSet<>();
     private SessionId invalidated;
 
     SessionStorageViews(SessionManager sessions, RuntimeClock clock, RuntimeIdGenerator ids, DiagnosticsSink diagnostics) {
@@ -35,6 +36,7 @@ public final class SessionStorageViews {
             invalidated = previous;
             grants.clear();
             transfers.clear();
+            windows.clear();
         });
     }
 
@@ -60,6 +62,19 @@ public final class SessionStorageViews {
         return contains(ref) && transfers.contains(ref);
     }
 
+    /** Host-only, tied to a single physical instance. Never grants direct block interaction. */
+    public boolean allowWindow(TargetRef target) {
+        if (!eligible(target) || target.endpointId().isPresent()) return false;
+        change(target, true);
+        windows.add(target);
+        record(target, "SESSION_WINDOW_GRANTED", DiagSeverity.INFO);
+        return true;
+    }
+
+    public boolean windowAllowed(TargetRef target) {
+        return contains(target) && windows.contains(target);
+    }
+
     public void change(TargetRef ref, boolean allow) {
         if (!eligible(ref)) {
             record(ref, "SESSION_VIEW_INVALID_TARGET", DiagSeverity.WARN);
@@ -68,6 +83,7 @@ public final class SessionStorageViews {
         if (allow) {
             grants.computeIfAbsent(ref.position(), pos -> new HashSet<>()).add(ref);
         } else {
+            if (windows.remove(ref)) record(ref, "SESSION_WINDOW_REVOKED", DiagSeverity.INFO);
             if (transfers.remove(ref)) record(ref, "SESSION_WITHDRAWAL_REVOKED", DiagSeverity.INFO);
             Set<TargetRef> atPosition = grants.get(ref.position());
             if (atPosition != null && atPosition.remove(ref) && atPosition.isEmpty()) {

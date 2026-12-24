@@ -48,6 +48,7 @@ import com.gtnhflow.feature.crafting.core.multiblock.MachineStation;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan;
 import com.gtnhflow.feature.crafting.core.planner.CraftingPlanner;
 import com.gtnhflow.feature.crafting.core.planner.Material;
+import com.gtnhflow.feature.crafting.core.planner.Recipe;
 import com.gtnhflow.feature.crafting.core.planner.RoutePolicy;
 
 /** Client-thread entry point. Preview is read-only and never starts a task. */
@@ -244,6 +245,50 @@ public final class CraftingPlugin implements FlowPlugin {
         requireActive();
         if (production == null || !production.inSession(context.worldPerception().currentSessionId())) return Optional.empty();
         return context.taskKernel().taskSnapshot(production.taskId()).map(production::progress);
+    }
+
+    public String orderStatus() {
+        return latestOrder().map(progress -> {
+            String status;
+            switch (progress.task.state()) {
+                case SUCCEEDED: status = "加工完成"; break;
+                case FAILED: status = "停止 " + progress.task.terminalReasonCode().orElse(""); break;
+                case PAUSED: status = "已暂停，请核对临时持物和窗口"; break;
+                case RECONCILING: status = "效果未知，请核对设备与背包，未自动重发"; break;
+                case CANCELLED: status = "已取消"; break;
+                default: status = production.activity();
+            }
+            return status + "，" + progress.product + " 实收 " + progress.received + " / " + progress.expected;
+        }).orElse("当前会话没有加工任务");
+    }
+
+    /** Local single-batch entry. The host supplies immutable snapshots of only the chosen slots. */
+    public String previewAt(TargetRef target, List<SlotSnapshot> chosen, long now) {
+        return bindingOperation(() -> {
+            invalidateSelection();
+            Set<BlockPos3> positions = Collections.singleton(target.position());
+            MachineStation station = bindings.select(positions, now).values().iterator().next();
+            if (!target.equals(station.controller)) throw new IllegalStateException("机器实例已变化，请重新绑定");
+            Recipe recipe = planner().uniqueBatch(station, chosen);
+            RoutePolicy policy = new RoutePolicy(Collections.emptyList(), Collections.emptySet(),
+                Collections.singletonMap(recipe.output, recipe.id), Collections.emptySet(), Collections.emptyMap(),
+                Collections.emptyMap());
+            MachineOrderPlan order = previewMachineOrder(positions, recipe.output, recipe.yield, policy, chosen, 4096, now);
+            if (order.batchCount() != 1 || order.plan.stages.get(0).recipe != recipe) {
+                pendingOrder = null;
+                throw new IllegalStateException("未得到唯一的单批工序");
+            }
+            return recipe.output + " × " + order.expected;
+        });
+    }
+
+    public TaskSnapshot startAt(TargetRef target, long now) {
+        MachineOrderPlan order = pendingOrder;
+        if (order == null || order.batchCount() != 1 || !target.equals(order.plan.stages.get(0).station.get().controller)) {
+            pendingOrder = null;
+            throw refuse("STALE_PLAN", "请先在同一台机器上预览单批工序");
+        }
+        return submitMachineOrder(order, now, Math.addExact(now, 300_000_000_000L));
     }
 
     /** Pure predicate for the host to bind to G02 when the protocol has passed field acceptance. */

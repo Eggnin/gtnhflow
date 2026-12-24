@@ -58,14 +58,15 @@ public final class ClientEvents {
         Mc1710WorldProbeAccess world = new Mc1710WorldProbeAccess(clock);
         Mc1710MotorPlayerController player = new Mc1710MotorPlayerController(
             world.itemKeyAdapter()::fromItemStack,
-            StorageWiring.ENABLED);
+            StorageWiring.ENABLED,
+            CraftingWiring.ENABLED);
         ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics);
         OmniOcular.install(
             platform.diagnosticPerception,
             clock,
             reason -> platform.perception.reportAdapterDegradation("omniocular", "DISPLAY_UNAVAILABLE", reason));
         StorageWiring.install(platform, world, clock);
-        CraftingWiring.install(platform);
+        CraftingWiring.install(platform, world, player::readPlayerInventorySlots, clock);
         ClientEvents events = new ClientEvents(client, platform);
         FMLCommonHandler.instance()
             .bus()

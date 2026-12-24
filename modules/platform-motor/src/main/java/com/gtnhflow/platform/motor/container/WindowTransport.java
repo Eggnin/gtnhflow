@@ -33,6 +33,9 @@ public interface WindowTransport {
 
     default boolean networkWindow() { return false; }
     default boolean machineWindow() { return false; }
+    /** A live window with distinct, verified ordinary input, output and backpack slots. */
+    default Optional<WindowLayout> mappedLayout() { return Optional.empty(); }
+    default boolean canPlaceFromPlayer(int source, int target) { return false; }
     default long internalCount(ItemKey key) { return -1; }
 
     default boolean canTakeOne(ItemKey item) { return false; }
