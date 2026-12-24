@@ -20,6 +20,11 @@ final class PanelCamera {
         this.scale = scale;
     }
 
+    PanelCamera reframe(PanelRect next) {
+        return new PanelCamera(next, x + next.x - window.x + (next.w - window.w) / 2.0,
+            y + next.y - window.y + (next.h - window.h) / 2.0, scale);
+    }
+
     PanelCamera pan(double dx, double dy) {
         return new PanelCamera(window, x + dx, y + dy, scale);
     }

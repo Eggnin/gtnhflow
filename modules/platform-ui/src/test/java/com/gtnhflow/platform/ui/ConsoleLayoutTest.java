@@ -91,6 +91,36 @@ final class ConsoleLayoutTest {
     }
 
     @Test
+    void changesInViewportAndMinimumBoundsDoNotCommitPhantomMovement() {
+        ConsoleModel frame = new ConsoleModel(example());
+        PanelDrag drag = renderer.drag();
+        ConsoleLayout layout = drag.layout(frame, 640, 360);
+        PanelRect edge = layout.leftEdge;
+        drag.start("drag:left", frame, edge.x, edge.y, 640, 360);
+        drag.move(edge.x + 18, edge.y, 640);
+        drag.layout(frame, 800, 450);
+        assertNull(drag.finish(), "resizing while captured");
+        PanelRect outside = layout.westEdge;
+        drag.start("drag:west", frame, outside.x, outside.y, 640, 360);
+        drag.move(outside.x + 1, outside.y, 640);
+        ConsoleLayout preview = drag.layout(frame, 640, 360);
+        assertTrue(preview.frame.x >= layout.frame.x, "rightward movement moved the panel left");
+    }
+
+    @Test
+    void reservedMarginsEitherCloseOrFitAnEntireSourceCell() {
+        for (int width : new int[] {320, 340, 420, 800, 1800}) {
+            for (int percent = 1; percent <= 35; percent++) {
+                PanelPreferences p = PanelPreferences.DEFAULT.resize("west", percent).resize("east", percent);
+                ConsoleLayout layout = new ConsoleLayout(width, 240, p, true);
+                assertTrue(layout.frame.x == 0 || layout.frame.x >= 18);
+                assertTrue(width - layout.frame.right() == 0 || width - layout.frame.right() >= 18);
+                assertTrue(layout.frame.w >= 280);
+            }
+        }
+    }
+
+    @Test
     void longEvidencePagesIndependentlyAndCannotClearAcrossDimensions() {
         State state = example();
         state.page = Page.RESTRICTIONS;

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
 import com.gtnhflow.api.publicapi.service.I18nService;
@@ -33,15 +34,18 @@ public final class ConsoleSlots implements UiSlotRegistry {
         public final List<String> lines;
         public final Map<String, String> actions;
         final UiPanelModel panel;
-        private final Object mountId;
+        private final Object mountId, frameId;
+
+        boolean sameMount(Entry other) { return mountId == other.mountId; }
 
         boolean sameFrame(Entry other) {
-            return mountId == other.mountId && title.equals(other.title) && panel.sameFrame(other.panel);
+            return frameId == other.frameId && title.equals(other.title);
         }
 
-        private Entry(UiSlotRegistration registration, String title, UiPanelModel panel, Object mountId) {
+        private Entry(UiSlotRegistration registration, String title, UiPanelModel panel, Object mountId, Object frameId) {
             this.panel = panel;
             this.mountId = mountId;
+            this.frameId = frameId;
             key = registration.key();
             kind = registration.slotKind();
             version = panel.version();
@@ -150,7 +154,7 @@ public final class ConsoleSlots implements UiSlotRegistry {
                     if (!mount.current()) continue;
                     String title = kit.i18n().translate(mount.registration.titleKey());
                     if (mount.current()) {
-                        visible.put(mount, new Entry(mount.registration, title, mount.panel, mount.id));
+                        visible.put(mount, new Entry(mount.registration, title, mount.panel, mount.id, mount.frameId));
                         mount.published = true;
                     }
                 } catch (RuntimeException | LinkageError failure) {
@@ -175,17 +179,19 @@ public final class ConsoleSlots implements UiSlotRegistry {
         return mount.send(new UiCommand(key, commandId, Collections.emptyMap(), nanos), false);
     }
 
-    boolean drop(Entry drawn, String id, UiItemDrop payload, long nanos) {
+    boolean drop(Entry drawn, String id, UiItemDrop payload, long nanos, BooleanSupplier active) {
         Mount mount = mounts.get(drawn.key);
-        if (mount == null || drawn.mountId != mount.id || !drawn.panel.sameFrame(mount.panel)) {
+        if (mount == null || drawn.frameId != mount.frameId || !drawn.panel.sameFrame(mount.panel)) {
             report("rejected", "投放入口已变化");
             return false;
         }
-        return mount.send(UiCommand.itemDrop(drawn.key, id, payload, nanos), false);
+        return mount.send(UiCommand.itemDrop(drawn.key, id, payload, nanos), false, active);
     }
 
     private final class Mount {
         final Object id = new Object();
+        // Rotate on every observed change, even if a later snapshot reuses an old version and contents.
+        Object frameId = new Object();
         final UiSlotRegistration registration;
         UiViewHandle view;
         UiPanelModel panel;
@@ -227,7 +233,10 @@ public final class ConsoleSlots implements UiSlotRegistry {
             UiPanelModel next = Objects.requireNonNull(view.panel());
             if (!current()) return false;
             if (panel != null && next.version().isStaleComparedTo(panel.version())) return false;
-            panel = next;
+            if (!next.sameFrame(panel)) {
+                frameId = new Object();
+                panel = next;
+            }
             return true;
         }
 
@@ -238,6 +247,10 @@ public final class ConsoleSlots implements UiSlotRegistry {
         }
 
         boolean send(UiCommand command, boolean fromView) {
+            return send(command, fromView, () -> true);
+        }
+
+        boolean send(UiCommand command, boolean fromView, BooleanSupplier active) {
             if (busy || reporting || !current() || command == null || !registration.key().equals(command.sourceEntry())
                 || !published || panel == null || !declared(command, fromView)) {
                 report("rejected", "视图命令无效或已过期");
@@ -246,7 +259,7 @@ public final class ConsoleSlots implements UiSlotRegistry {
             busy = true;
             try {
                 UiPanelModel drawn = panel;
-                if (!refresh() || !drawn.sameFrame(panel)) {
+                if (!refresh() || !drawn.sameFrame(panel) || !active.getAsBoolean()) {
                     published = false;
                     report("rejected", "视图命令无效或已过期");
                     return false;

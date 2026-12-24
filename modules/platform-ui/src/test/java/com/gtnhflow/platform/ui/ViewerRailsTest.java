@@ -39,6 +39,9 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     private int width = 640, height = 360, x, y, shift, paints;
     private UiCommandDispatcher channel;
     private boolean bookmarksHidden;
+    private boolean stopWhileRefreshing;
+    private int closedFrames;
+    private String payload = "private-tag";
 
     @BeforeEach
     void setup() {
@@ -53,7 +56,10 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
             channel = dispatcher;
             return new UiViewHandle() {
                 public UiEntryKey entryKey() { return key; }
-                public UiPanelModel panel() { return panel; }
+                public UiPanelModel panel() {
+                    if (stopWhileRefreshing) host.triggerEmergencyStop("during callback");
+                    return panel;
+                }
                 public void onCommand(UiCommand command) { received.add(command); }
                 public void onDispose() {}
             };
@@ -192,6 +198,22 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     }
 
     @Test
+    void finalRefreshRechecksStopAndCanonicalTagChangesBlockDelivery() {
+        render();
+        assertEquals(1, closedFrames);
+        press(Source.BOOKMARKS);
+        payload = "different";
+        assertFalse(rails.release(x, y));
+        render();
+        press(Source.CATALOG);
+        stopWhileRefreshing = true;
+        assertFalse(rails.release(x, y));
+        assertTrue(host.isEmergencyStopped());
+        assertTrue(received.isEmpty());
+        assertEquals(2, closedFrames);
+    }
+
+    @Test
     void viewerPageIsLocalAndOnlyVisibleDeclaredTargetsEnableTheSources() {
         render();
         int[] right = first.get(Source.CATALOG);
@@ -215,6 +237,64 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     }
 
     @Test
+    void paddingAndEmptyViewerWheelEventsNeverSelectAnotherPlugin() {
+        render();
+        assertTrue(rails.scroll(0, 1, false), "bookmarks padding");
+        assertTrue(rails.scroll(width - 1, 1, false), "catalog padding");
+        render();
+        assertTrue(first.get(Source.CATALOG)[2] > 0);
+        assertTrue(first.get(Source.BOOKMARKS)[2] > 0);
+        bookmarksHidden = true;
+        render();
+        assertTrue(rails.scroll(10, 10, true));
+        assertFalse(rails.scroll(width / 2, height / 2, true));
+    }
+
+    @Test
+    void aChangedThenRestoredViewCannotReviveAnOldGesture() {
+        render();
+        press(Source.BOOKMARKS);
+        console.dispatch("page:TASKS");
+        console.dispatch("entry:0");
+        render();
+        assertFalse(rails.release(x, y));
+        assertTrue(received.isEmpty());
+        render();
+        press(Source.CATALOG);
+        panel = panel(1, UiCell.target("other", SlotSnapshot.empty(0), "reset"));
+        console.tick();
+        panel = panel(1, target);
+        render();
+        assertFalse(rails.release(x, y));
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    void resizeWithoutASeparateInitCallbackInvalidatesBothSourceAndOldHit() {
+        render();
+        press(Source.CATALOG);
+        width += 120;
+        render();
+        assertFalse(rails.dragging());
+        assertFalse(rails.release(x, y));
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    void sourceWindowStaysOnTheSameItemWhenTheNumberOfColumnsChanges() {
+        render();
+        int[] p = first.get(Source.CATALOG);
+        for (int i = 0; i < 3; i++) assertTrue(rails.scroll(p[0], p[1], false));
+        render();
+        int anchor = first.get(Source.CATALOG)[2];
+        assertTrue(anchor > 0);
+        width = 854;
+        render();
+        int start = first.get(Source.CATALOG)[2];
+        assertTrue(start <= anchor && start + paints / 2 > anchor, "lost cursor after reflow " + start);
+    }
+
+    @Test
     void neitherTextCommandsNorPluginDispatchCanForgeDrops() {
         render();
         UiItemDrop fake = new UiItemDrop(Source.CATALOG, read(Source.CATALOG, 0).get(), panel.version());
@@ -222,6 +302,73 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         channel.dispatch(UiCommand.itemDrop(key, "regular", fake, 0));
         channel.dispatch(new UiCommand(key, "reset", Collections.emptyMap(), 0));
         console.dispatch("item_drop:reset");
+        assertTrue(received.isEmpty());
+    }
+
+    @Test
+    void projectedDropRegionsFollowZoomPanAndReflowButNeverSurviveReplacement() {
+        UiLayout layout = UiLayout.tree(UiLayout.Direction.DOWN, Arrays.asList(UiCell.label("root"), target), -1, 0);
+        panel = new UiPanelModel(new AsyncRequestVersion(2), Collections.emptyList(), Collections.emptyMap(), layout);
+        render();
+        int startX = x, startY = y;
+        TreeViewport tree = renderer.tree();
+        assertEquals(1, tree.hit(x, y));
+        tree.pan(56, 10);
+        render();
+        assertEquals(startX + 56, x);
+        assertEquals(startY + 10, y);
+        press(Source.BOOKMARKS);
+        assertFalse(rails.release(startX - 16, startY));
+        panel = new UiPanelModel(new AsyncRequestVersion(3), Collections.emptyList(), Collections.emptyMap(), layout);
+        render();
+        assertSame(tree, renderer.tree(), "a new version with unchanged geometry should keep the camera");
+        assertEquals(startX + 56, x);
+        width += 140;
+        render();
+        assertSame(tree, renderer.tree());
+        assertEquals(1, tree.hit(x, y));
+        press(Source.CATALOG);
+        assertTrue(rails.release(x, y));
+        tree.zoom(x, y, false);
+        render();
+        assertFalse(renderer.acceptsDrops(), "unreadable nodes must not accept a drop");
+        assertEquals(0, paints);
+        tree.reset();
+        render();
+        assertTrue(renderer.acceptsDrops());
+        assertTrue(tree.branch(x, y - 32, false));
+        render();
+        assertFalse(renderer.acceptsDrops());
+        console.unregister(key);
+        register();
+        render();
+        assertNotSame(tree, renderer.tree());
+        assertTrue(renderer.acceptsDrops());
+        assertEquals(1, received.size());
+    }
+
+    @Test
+    void focusAndFoldOnlyChangeTheMountedSubtree() {
+        UiLayout layout = UiLayout.tree(UiLayout.Direction.DOWN, Arrays.asList(
+            UiCell.label("root"), UiCell.label("group"), target, UiCell.label("peer")), -1, 0, 1, 0);
+        panel = new UiPanelModel(new AsyncRequestVersion(2), Collections.emptyList(), Collections.emptyMap(), layout);
+        render();
+        TreeViewport tree = renderer.tree();
+        int atX = x, atY = y - 32;
+        assertEquals(1, tree.hit(atX, atY));
+        assertTrue(tree.branch(atX, atY, true));
+        render();
+        assertEquals(1, tree.hit(atX, atY));
+        assertEquals(-1, tree.hit(atX + 92, atY));
+        assertTrue(tree.branch(atX, atY, false));
+        render();
+        assertFalse(renderer.acceptsDrops());
+        assertTrue(tree.branch(atX, atY, false));
+        render();
+        assertTrue(renderer.acceptsDrops());
+        tree.reset();
+        render();
+        assertEquals(3, tree.hit(atX + 92, atY));
         assertTrue(received.isEmpty());
     }
 
@@ -248,13 +395,15 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         assertEquals(2, received.size());
     }
 
+    public void endFrame() { closedFrames++; }
+
     public int size(Source side) { return bookmarksHidden && side == Source.BOOKMARKS ? 0 : 500; }
 
     public Optional<ItemKey> read(Source side, int index) {
-        return Optional.of(new ItemKey("sample:" + side, index + shift, new NbtDigest("k", "private-tag")));
+        return Optional.of(new ItemKey("sample:" + side, index + shift, new NbtDigest("k", payload)));
     }
 
-    public Optional<ItemKey> draw(Source side, int index, int px, int py) {
+    public Optional<ItemKey> draw(Source side, int index, int px, int py, ItemKey previous) {
         paints++;
         assertTrue(px >= 0 && py >= 0 && px + 16 <= width && py + 16 <= height);
         first.putIfAbsent(side, new int[] {px + 8, py + 8, index});

@@ -132,7 +132,6 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         if (world == null) return;
         if (!sameWorld()) sessionChanged();
         open = true;
-        state.screenVersion++;
         changePage(restrictions ? Page.RESTRICTIONS : Page.OVERVIEW);
         state.message = "";
         refresh(false);
@@ -343,6 +342,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 return true;
             case "detail":
                 if (state.size() == 0 || !sameRow(drawn, state.page, state.index)) return false;
+                if (state.detailPage != index) state.screenVersion++;
                 state.detailPage = index;
                 return true;
             case "entry":
@@ -383,6 +383,12 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         }
     }
 
+    void treeAction(String gesture) {
+        if (open && state.page == Page.PLUGINS) {
+            audit("tree_view", "调整树视图", Collections.singletonMap("gesture", gesture), false);
+        }
+    }
+
     void cancelDrop(String reason) {
         if (open) audit("item_drop_cancelled", "已取消物品选择", Collections.singletonMap("reason", reason), false);
     }
@@ -400,7 +406,9 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 && sameEntry(drawn, state.index)) {
                 ConsoleSlots.Entry entry = drawn.entries.get(state.index);
                 UiItemDrop payload = new UiItemDrop(source, drop.item, entry.version);
-                delivered = slots.drop(entry, drop.target, payload, nanos.getAsLong());
+                // A plugin may invalidate its view while the host is re-reading the panel.
+                delivered = slots.drop(entry, drop.target, payload, nanos.getAsLong(),
+                    () -> open && sameWorld() && drawn.sameDropView(frame) && !kernel.isEmergencyStopped());
             }
             Map<String, String> details = new LinkedHashMap<>();
             details.put("origin", source.name());
@@ -441,6 +449,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
     }
 
     private void select(int index) {
+        if (state.index != index || state.detailPage != 0) state.screenVersion++;
         state.index = index;
         state.detailPage = 0;
         if (state.page == Page.DEVICES && state.player != null && index < state.devices.size()) {
@@ -454,6 +463,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
     private void changePage(Page page) {
         safety.disarm();
         if (page != state.page) clearSources();
+        state.screenVersion++;
         state.page = page;
         select(0);
     }

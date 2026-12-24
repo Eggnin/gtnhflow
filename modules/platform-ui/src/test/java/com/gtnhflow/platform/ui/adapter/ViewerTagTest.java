@@ -22,6 +22,7 @@ class ViewerTagTest {
         NbtDigest digest = ViewerTag.digest(tag);
         assertEquals("{1:a:t3=2,1:z:t9=3[t3=5;t3=2;]}", digest.canonicalPayload());
         assertEquals(64, digest.canonicalHash().length());
+        assertSame(digest, ViewerTag.digest(tag, digest));
         assertEquals(2, list.tagCount());
         NBTTagCompound copy = new NBTTagCompound();
         copy.setInteger("a", 2);
@@ -30,7 +31,7 @@ class ViewerTagTest {
         copy.setLong("a", 2);
         assertNotEquals(digest, ViewerTag.digest(copy));
         list.removeTag(1);
-        assertNotEquals(digest, ViewerTag.digest(tag));
+        assertNotEquals(digest, ViewerTag.digest(tag, digest));
         assertTrue(ViewerTag.digest(new NBTTagCompound()).isEmpty());
     }
 }

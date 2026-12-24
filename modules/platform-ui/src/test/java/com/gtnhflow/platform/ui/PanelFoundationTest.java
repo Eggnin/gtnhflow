@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Test;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
+import com.gtnhflow.api.publicapi.ui.UiCell;
+import com.gtnhflow.api.publicapi.ui.UiLayout;
 import com.gtnhflow.platform.ui.PanelFlex.Track;
 import com.gtnhflow.platform.ui.adapter.layout.VirtualHeightIndex;
 
@@ -211,6 +213,56 @@ class PanelFoundationTest {
         assertEquals(1, canvas.fills.size());
         assertEquals(10, canvas.fills.get(0).h);
         assertTrue(clip.encloses(canvas.fills.get(0)));
+    }
+
+    @Test
+    void aPageWithOnlyOneNodeDoesNotDrawEdgesToAnInvisibleBranch() {
+        UiLayout layout = UiLayout.tree(
+            UiLayout.Direction.DOWN, Arrays.asList(
+                UiCell.label("a"), UiCell.label("b")), -1, 0);
+        PluginLayout content = new PluginLayout();
+        PanelRect window = new PanelRect(0, 0, 100, 48);
+        assertEquals(2, content.pages(layout, window));
+        content.draw(widgets, window, 0);
+        assertTrue(canvas.fills.stream().allMatch(r -> r.end() <= 24), "connector without a drawn child");
+    }
+
+    @Test
+    void indexedCullingAgreesWithExhaustiveProjectionAcrossInterleavedForests() {
+        Random random = new Random(591);
+        int[] parent = new int[777];
+        for (int i = 0; i < parent.length; i++) parent[i] = i == 0 || random.nextInt(30) == 0 ? -1 : random.nextInt(i);
+        for (PanelTree.Direction direction : PanelTree.Direction.values()) {
+            for (int scenario = 0; scenario < 3; scenario++) {
+                BitSet folded = new BitSet();
+                if (scenario > 0) for (int i = 6; i < parent.length; i += 17) folded.set(i);
+                PanelTree tree = new PanelTree(parent, scenario == 2 ? 1 : -1, folded, direction, 32, 18, 7, 11);
+                for (int trial = 0; trial < 80; trial++) {
+                    PanelRect window = new PanelRect(5, 9, 250, 114);
+                    PanelCamera camera = new PanelCamera(window).pan(-random.nextInt(tree.width), -random.nextInt(tree.height))
+                        .zoomAt(80, 60, 0.15 + random.nextDouble() * 1.9);
+                    BitSet nodes = new BitSet(), edges = new BitSet();
+                    tree.draw(widgets, camera, new PanelTree.Painter() {
+                        public void edge(PanelWidgets ui, int i, PanelRect p, PanelRect r) { edges.set(i); }
+                        public void node(PanelWidgets ui, int i, PanelRect r) { nodes.set(i); }
+                    });
+                    BitSet allNodes = new BitSet(), allEdges = new BitSet();
+                    for (int i = 0; i < parent.length; i++) {
+                        PanelRect r = tree.box(i);
+                        if (r == null) continue;
+                        if (!camera.project(r).intersect(window).empty()) allNodes.set(i);
+                        if (tree.parent(i) < 0) continue;
+                        PanelRect p = tree.box(tree.parent(i));
+                        if (Math.max(p.right(), r.right()) > camera.localX(window.x)
+                            && Math.min(p.x, r.x) < camera.localX(window.right())
+                            && Math.max(p.end(), r.end()) > camera.localY(window.y)
+                            && Math.min(p.y, r.y) < camera.localY(window.end())) allEdges.set(i);
+                    }
+                    assertEquals(allNodes, nodes);
+                    assertEquals(allEdges, edges);
+                }
+            }
+        }
     }
 
     @Test

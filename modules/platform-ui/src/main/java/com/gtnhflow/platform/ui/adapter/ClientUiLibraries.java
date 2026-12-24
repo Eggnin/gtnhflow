@@ -1,5 +1,6 @@
 package com.gtnhflow.platform.ui.adapter;
 
+import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
@@ -17,7 +18,9 @@ public final class ClientUiLibraries implements ViewerSource {
     private final BiConsumer<String, Throwable> failure;
     private final Function<String, String> version;
     private boolean iconsDisabled, dragDisabled;
-    private boolean iconsChecked, dragChecked;
+    private boolean iconsChecked;
+    private ViewerSource viewer;
+    private final EnumSet<Source> failed = EnumSet.noneOf(Source.class);
 
     public ClientUiLibraries(BiConsumer<String, Throwable> failure) {
         this(failure, id -> {
@@ -27,6 +30,11 @@ public final class ClientUiLibraries implements ViewerSource {
     }
 
     ClientUiLibraries(BiConsumer<String, Throwable> failure, Function<String, String> version) {
+        this(failure, version, null);
+    }
+
+    ClientUiLibraries(BiConsumer<String, Throwable> failure, Function<String, String> version, ViewerSource viewer) {
+        this.viewer = viewer;
         this.failure = Objects.requireNonNull(failure);
         this.version = Objects.requireNonNull(version);
     }
@@ -54,48 +62,59 @@ public final class ClientUiLibraries implements ViewerSource {
     @Override
     public int size(Source source) {
         requireOwner();
-        if (dragDisabled) return 0;
+        if (!available(source)) return 0;
         try {
-            verifyViewer();
-            return ViewerItems.size(source);
+            return viewer.size(source);
         } catch (RuntimeException | LinkageError error) {
-            disableViewer(error);
+            disableSide(source, error);
             return 0;
         }
     }
 
     @Override
-    public Optional<ItemKey> read(Source source, int index) {
-        return lookup(source, index, false, 0, 0);
+    public void endFrame() {
+        requireOwner();
+        if (viewer != null) viewer.endFrame();
     }
 
     @Override
-    public Optional<ItemKey> draw(Source source, int index, int x, int y) {
-        return lookup(source, index, true, x, y);
+    public Optional<ItemKey> read(Source source, int index) {
+        return lookup(source, index, false, 0, 0, null);
     }
 
-    private Optional<ItemKey> lookup(Source source, int index, boolean paint, int x, int y) {
+    @Override
+    public Optional<ItemKey> draw(Source source, int index, int x, int y, ItemKey previous) {
+        return lookup(source, index, true, x, y, previous);
+    }
+
+    private Optional<ItemKey> lookup(Source source, int index, boolean paint, int x, int y, ItemKey previous) {
         requireOwner();
-        if (dragDisabled) return Optional.empty();
+        if (!available(source)) return Optional.empty();
         try {
-            verifyViewer();
-            return Optional.ofNullable(ViewerItems.read(source, index, paint, x, y));
+            return paint ? viewer.draw(source, index, x, y, previous) : viewer.read(source, index);
         } catch (RuntimeException | LinkageError error) {
-            disableViewer(error);
+            disableSide(source, error);
             return Optional.empty();
         }
     }
 
-    private void verifyViewer() {
-        if (!dragChecked) {
+    private boolean available(Source side) {
+        if (dragDisabled || failed.contains(side)) return false;
+        if (viewer != null) return true;
+        try {
             check("NotEnoughItems", "2.8.176-GTNH");
-            dragChecked = true;
+            viewer = new ViewerItems();
+            return true;
+        } catch (RuntimeException | LinkageError error) {
+            dragDisabled = true;
+            failure.accept("UI_VIEWER_DRAG_UNAVAILABLE", error);
+            return false;
         }
     }
 
-    private void disableViewer(Throwable error) {
-        dragDisabled = true;
-        failure.accept("UI_VIEWER_DRAG_UNAVAILABLE", error);
+    private void disableSide(Source side, Throwable error) {
+        failed.add(side);
+        failure.accept("UI_VIEWER_" + side.name() + "_UNAVAILABLE", error);
     }
 
     private void check(String id, String expected) {

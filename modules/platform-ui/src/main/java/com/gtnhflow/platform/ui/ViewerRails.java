@@ -8,12 +8,13 @@ import com.gtnhflow.platform.ui.adapter.ViewerSource;
 
 /** Read-only projection of the two live viewer lists. Per-window paging and pointer capture. */
 final class ViewerRails {
-    private static final int STEP = 18;
+    static final int STEP = 18;
     private final Rail left = new Rail(Source.BOOKMARKS), right = new Rail(Source.CATALOG);
     private final ViewerSource source;
     private final ConsoleRenderer renderer;
     private final FlowConsole console;
     private ConsoleModel drawn;
+    private int lastWidth, lastHeight;
     private Capture capture;
 
     private static final class Capture {
@@ -36,9 +37,13 @@ final class ViewerRails {
         this.console = console;
     }
 
-    void reset() {
+    void resize() {
         capture = null;
         drawn = null;
+    }
+
+    void reset() {
+        resize();
         left.clear();
         right.clear();
     }
@@ -46,8 +51,14 @@ final class ViewerRails {
     boolean dragging() { return capture != null; }
 
     void draw(ConsoleModel model, int width, int height, int x, int y) {
+        if (width != lastWidth || height != lastHeight || renderer.drag().active()) {
+            resize();
+            lastWidth = width;
+            lastHeight = height;
+        }
+        if (renderer.drag().active()) return;
         if (!renderer.acceptsDrops() || model.layout.filled) {
-            if (drawn != null || capture != null) reset();
+            reset();
             return;
         }
         if (capture != null && !capture.origin.sameDropView(model)) {
@@ -55,6 +66,14 @@ final class ViewerRails {
             capture = null;
         }
         PanelRect frame = renderer.drag().layout(model, width, height).frame;
+        try {
+            paint(model, frame, width, height, x, y);
+        } finally {
+            source.endFrame();
+        }
+    }
+
+    private void paint(ConsoleModel model, PanelRect frame, int width, int height, int x, int y) {
         left.draw(new PanelRect(0, 0, frame.x, height));
         right.draw(new PanelRect(frame.right(), 0, width - frame.right(), height));
         drawn = model;
@@ -62,7 +81,7 @@ final class ViewerRails {
             int px = ConsoleLayout.clamp(x - 8, 0, width - 16);
             int py = ConsoleLayout.clamp(y - 8, 0, height - 16);
             Rail rail = capture.side == Source.BOOKMARKS ? left : right;
-            if (capture.index >= rail.total || !source.draw(capture.side, capture.index, px, py)
+            if (!rail.matches(capture) || !source.draw(capture.side, capture.index, px, py, capture.key)
                 .filter(capture.key::equals).isPresent()) {
                 console.cancelDrop("source_changed");
                 capture = null;
@@ -102,10 +121,12 @@ final class ViewerRails {
     }
 
     boolean scroll(int x, int y, boolean previous) {
-        if (drawn == null || !drawn.sameDropView(console.model())) return false;
         if (capture != null) return true;
-        Rail rail = left.bounds.contains(x, y) ? left : right;
-        if (!rail.bounds.contains(x, y) || rail.total == 0) return false;
+        if (drawn == null) return false;
+        // The entire reserved margin belongs to the source, including grid padding and blank rows.
+        if (!left.area.contains(x, y) && !right.area.contains(x, y)) return false;
+        Rail rail = left.area.contains(x, y) ? left : right;
+        if (rail.total == 0 || !drawn.sameDropView(console.model())) return true;
         rail.page = Math.floorMod(rail.page + (previous ? -1 : 1), 1 + (rail.total - 1) / rail.keys.length);
         // Multiple wheel events may arrive before the next draw. Ignore clicks on the previous page.
         java.util.Arrays.fill(rail.keys, null);
@@ -115,6 +136,7 @@ final class ViewerRails {
     private final class Rail {
         final Source side;
         PanelRect bounds = new PanelRect(0, 0, 0, 0);
+        PanelRect area = bounds;
         ItemKey[] keys = new ItemKey[0];
         int page, first, columns, total;
 
@@ -131,7 +153,13 @@ final class ViewerRails {
             return index < keys.length ? index : -1;
         }
 
+        boolean matches(Capture selected) {
+            int i = selected.index - first;
+            return i >= 0 && i < keys.length && selected.key.equals(keys[i]);
+        }
+
         void draw(PanelRect area) {
+            this.area = area;
             columns = area.w / STEP;
             int rows = area.h / STEP;
             bounds = area.center(columns * STEP, rows * STEP);
@@ -141,14 +169,18 @@ final class ViewerRails {
                 clear();
                 return;
             }
-            if (keys.length != capacity) keys = new ItemKey[capacity];
+            if (keys.length != capacity) {
+                // Reflow around the first previously visible source item instead of retaining its page number.
+                page = first / capacity;
+                keys = new ItemKey[capacity];
+            }
             page = Math.min(page, (total - 1) / capacity);
             first = page * capacity;
             int limit = Math.min(capacity, total - first);
             for (int i = 0; i < limit; i++) {
                 int x = bounds.x + i % columns * STEP + 1;
                 int y = bounds.y + i / columns * STEP + 1;
-                keys[i] = source.draw(side, first + i, x, y).orElse(null);
+                keys[i] = source.draw(side, first + i, x, y, keys[i]).orElse(null);
             }
             java.util.Arrays.fill(keys, limit, capacity, null);
         }

@@ -24,8 +24,11 @@ public final class ConsoleRenderer {
 
     PanelDrag drag() { return drag; }
 
+    TreeViewport tree() { return content.visibleTree(); }
+
     public void draw(PanelCanvas canvas, ConsoleModel model, int width, int height, int mouseX, int mouseY) {
         List<PanelWidgets.Target> targets = input.begin();
+        content.begin(model);
         boolean modal = !model.confirm.isEmpty();
         PanelWidgets ui = new PanelWidgets(canvas, model.theme, targets, modal ? -1 : mouseX, modal ? -1 : mouseY);
         canvas.fill(0, 0, width, height, 0x99000000);
@@ -46,7 +49,6 @@ public final class ConsoleRenderer {
             case DIAGNOSTICS: pages.diagnostics(layout.page); break;
             default: new ConsoleSelection(page, model, content).draw(layout.page);
         }
-        if (model.page != Page.PLUGINS || model.entries.isEmpty()) content.pages(null, layout.page);
         if (!page.hint.isEmpty()) ui.hint = page.hint;
         if (!model.layout.locked) {
             if (model.page == Page.OVERVIEW) {
@@ -56,7 +58,7 @@ public final class ConsoleRenderer {
                 }
                 handle(ui, layout, "right", "调整详情宽度");
             }
-            if (!model.layout.filled && width > 330) {
+            if (!model.layout.filled && (width > 330 || model.acceptsItems())) {
                 handle(ui, layout, "west", "调整左侧留位");
                 handle(ui, layout, "east", "调整右侧留位");
             }

@@ -23,6 +23,10 @@ final class ConsoleLayout {
         int free = Math.min(room / 2, Math.max(width / 12, (width - 890) / 2));
         int west = margin(width, free, room, prefs.west, prefs.filled);
         int east = margin(width, free, room, prefs.east, prefs.filled);
+        if (viewer && room >= ViewerRails.STEP * 2) {
+            if (west > 0) west = Math.max(west, ViewerRails.STEP);
+            if (east > 0) east = Math.max(east, ViewerRails.STEP);
+        }
         frame = new PanelRect(west, inset, width - west - east, height - inset * 2);
         key = clamp(frame.h / 13, 20, 33);
         int wing = key + 5;
@@ -74,7 +78,7 @@ final class ConsoleLayout {
     int ratio(String side, int x, int y, int width) {
         if ("west".equals(side) || "east".equals(side)) {
             int margin = "west".equals(side) ? x : width - x;
-            return 1 + clamp(100 * margin / width, 0, Math.min(33, (width - minFrame) * 50 / width));
+            return 1 + clamp((int) Math.round(100.0 * margin / width), 0, (width - minFrame) * 50 / width);
         }
         if ("lower".equals(side)) return clamp((page.end() - y - TRACK / 2) * 100 / page.h, 10, 85);
         boolean first = "left".equals(side);

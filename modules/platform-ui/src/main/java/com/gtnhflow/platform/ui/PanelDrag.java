@@ -3,7 +3,8 @@ package com.gtnhflow.platform.ui;
 /** Drag preview never mutates the model. Commit one audited command on release of the same screen. */
 final class PanelDrag {
     private String side;
-    private int startX, startY, ratio;
+    private int startX, startY, ratio, startWidth, startHeight;
+    private PanelPreferences preview;
     private ConsoleModel source;
     private ConsoleLayout original;
     private ConsoleLayout cached;
@@ -18,15 +19,17 @@ final class PanelDrag {
         side = null;
         source = null;
         original = null;
+        preview = null;
     }
 
     ConsoleLayout layout(ConsoleModel frame, int width, int height) {
-        if (source != null && (source.layout != frame.layout || frame.layout.locked || !frame.confirm.isEmpty()
+        if (source != null && (startWidth != width || startHeight != height
+            || source.acceptsItems() != frame.acceptsItems() || source.layout != frame.layout
+            || frame.layout.locked || !frame.confirm.isEmpty()
             || source.page != frame.page || source.screenVersion != frame.screenVersion
             || !java.util.Objects.equals(source.session, frame.session)
             || !java.util.Objects.equals(source.dimension, frame.dimension) || !source.theme.equals(frame.theme))) clear();
-        PanelPreferences prefs = frame.layout;
-        if (active() && ratio > 0) prefs = prefs.resize(side, ratio);
+        PanelPreferences prefs = preview == null ? frame.layout : preview;
         boolean viewer = frame.acceptsItems();
         if (cached == null || cachedViewer != viewer || cachedWidth != width || cachedHeight != height || cachedPreferences != prefs) {
             cached = new ConsoleLayout(width, height, prefs, viewer);
@@ -40,7 +43,10 @@ final class PanelDrag {
 
     void start(String action, ConsoleModel frame, int x, int y, int width, int height) {
         if (frame.layout.locked || !frame.confirm.isEmpty()) return;
-        original = new ConsoleLayout(width, height, frame.layout, frame.acceptsItems());
+        clear();
+        startWidth = width;
+        startHeight = height;
+        original = layout(frame, width, height);
         side = action.substring(5);
         source = frame;
         startX = x;
@@ -50,15 +56,34 @@ final class PanelDrag {
 
     void move(int x, int y, int width) {
         if (!active()) return;
+        if (width != startWidth) {
+            clear();
+            return;
+        }
         PanelRect edge = original.edge(side);
         int dx = x - startX, dy = y - startY;
         if ("lower".equals(side) ? dy == 0 : dx == 0) {
             ratio = 0;
+            preview = null;
             return;
         }
         int pointer = "west".equals(side) ? original.frame.x
             : "east".equals(side) ? original.frame.right() : edge.x + edge.w / 2;
-        ratio = original.ratio(side, pointer + dx, edge.y + edge.h / 2 + dy, width);
+        int next = original.ratio(side, pointer + dx, edge.y + edge.h / 2 + dy, width);
+        if (next == ratio) return;
+        PanelPreferences candidate = source.layout.resize(side, next);
+        ConsoleLayout moved = new ConsoleLayout(width, startHeight, candidate, source.acceptsItems());
+        PanelRect target = moved.edge(side);
+        boolean vertical = "lower".equals(side);
+        int shift = vertical ? target.y - edge.y : target.x - edge.x;
+        // A rounded percent must not move in the opposite direction or silently change a pinned minimum.
+        boolean changed = Integer.signum(shift) == Integer.signum(vertical ? dy : dx);
+        ratio = changed ? next : 0;
+        preview = changed ? candidate : null;
+        if (changed) {
+            cached = moved;
+            cachedPreferences = candidate;
+        }
     }
 
     String finish() {

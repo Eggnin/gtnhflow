@@ -87,7 +87,13 @@ public final class ConsoleModel {
     }
 
     boolean sameDropView(ConsoleModel other) {
-        return other != null && acceptsItems() && other.acceptsItems() && session.equals(other.session)
+        return acceptsItems() && samePluginView(other) && other.acceptsItems();
+    }
+
+    boolean samePluginView(ConsoleModel other) {
+        return other != null && page == Page.PLUGINS && other.page == page && index < entries.size()
+            && session != null && session.equals(other.session) && !stopped && !other.stopped
+            && confirm.isEmpty() && other.confirm.isEmpty()
             && java.util.Objects.equals(dimension, other.dimension) && screenVersion == other.screenVersion
             && slotsVersion == other.slotsVersion && confirmVersion == other.confirmVersion
             && layout == other.layout && theme.equals(other.theme) && index == other.index

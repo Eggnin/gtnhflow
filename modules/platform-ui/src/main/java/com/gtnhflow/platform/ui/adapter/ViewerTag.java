@@ -28,6 +28,10 @@ final class ViewerTag {
     private ViewerTag() {}
 
     static NbtDigest digest(NBTTagCompound tag) {
+        return digest(tag, null);
+    }
+
+    static NbtDigest digest(NBTTagCompound tag, NbtDigest previous) {
         if (tag == null || tag.hasNoTags()) {
             return NbtDigest.EMPTY;
         }
@@ -37,6 +41,8 @@ final class ViewerTag {
         if (canonical.isEmpty()) {
             return NbtDigest.EMPTY;
         }
+        // Reuse only after comparing the complete typed payload. A mutable tag can change in place.
+        if (previous != null && canonical.equals(previous.canonicalPayload())) return previous;
         return new NbtDigest(sha256Hex(canonical), canonical);
     }
 
