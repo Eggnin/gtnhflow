@@ -26,8 +26,12 @@ final class ClientSession<W, P> {
         return world != null && source == world;
     }
 
+    boolean matches(W currentWorld, P currentPlayer, int currentDimension) {
+        return owns(currentWorld) && player == currentPlayer && dimension == currentDimension;
+    }
+
     void observe(W currentWorld, P currentPlayer, int currentDimension, Supplier<WorldKey> profile) {
-        if (world == currentWorld && player == currentPlayer && dimension == currentDimension) {
+        if (matches(currentWorld, currentPlayer, currentDimension)) {
             return;
         }
         String reason = world != currentWorld ? "WORLD_JOINED"
