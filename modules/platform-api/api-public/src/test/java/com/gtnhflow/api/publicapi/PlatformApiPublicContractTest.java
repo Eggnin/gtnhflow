@@ -51,9 +51,116 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
+import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
+import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 
 final class PlatformApiPublicContractTest {
+
+    private static ContainerInventorySnapshot inventory(
+        TargetRef target, TelemetrySource source, long nanos, boolean trusted, SlotSnapshot... slots) {
+        SnapshotStamp stamp = new SnapshotStamp(target.sessionId(), target.dimensionId(), source, nanos, 1L, 1L);
+        return new ContainerInventorySnapshot(target, stamp, trusted, Arrays.asList(slots), Collections.emptyList());
+    }
+
+    @Test
+    void withdrawalMatchesOnlyFreshSelectedEvidenceAndCountsWithoutOverflow() {
+        DimensionId dim = new DimensionId(0);
+        TargetRef target = new TargetRef(new SessionId("s"), dim, new BlockPos3(1, 64, 2), null, 1L,
+            new ResourceKey("block", dim, "1,64,2"));
+        ItemKey item = new ItemKey("test:item", 1);
+        SlotSnapshot first = SlotSnapshot.occupied(9, item, Long.MAX_VALUE - 1L);
+        SlotSnapshot other = SlotSnapshot.occupied(2, new ItemKey("test:item", 2), 2L);
+        SlotSnapshot second = SlotSnapshot.occupied(3, item, 2L);
+        long now = 2_000_000L;
+        TelemetrySource display = TelemetrySource.HOLO_CACHE;
+        ContainerInventorySnapshot selected = inventory(target, display, now, false, first, other, second);
+        StorageWithdrawalRequest request = new StorageWithdrawalRequest(target, selected.stamp(), item, Long.MAX_VALUE);
+        Assertions.assertTrue(request.matchesSelection(selected, now + 1_000_000L, 1L));
+        Assertions.assertFalse(request.matchesSelection(selected, now + 2_000_000L, 1L));
+        Assertions.assertFalse(request.matchesSelection(selected, now - 1L, 1L));
+        Assertions.assertFalse(request.matchesSelection(selected, now, 0L));
+        Assertions.assertFalse(request.matchesSelection(inventory(target, display, now, false, first, other), now, 1L));
+        Assertions.assertFalse(request.matchesSelection(inventory(target, display, now - 1L, false, first, second), now, 1L));
+        TargetRef replaced = new TargetRef(target.sessionId(), dim, target.position(), null, 2L, target.resourceKey());
+        Assertions.assertFalse(request.matchesSelection(inventory(replaced, display, now, false, first, second), now, 1L));
+        ContainerInventorySnapshot hint = inventory(target, TelemetrySource.FINDIT_HINT, now, false, second);
+        Assertions.assertFalse(new StorageWithdrawalRequest(target, hint.stamp(), item, 1L).matchesSelection(hint, now, 1L));
+    }
+
+    @Test
+    void withdrawalRequiresUniqueExactStackInTrustedSubsequentSync() {
+        DimensionId dim = new DimensionId(0);
+        TargetRef target = new TargetRef(new SessionId("s"), dim, new BlockPos3(1, 64, 2), null, 1L,
+            new ResourceKey("block", dim, "1,64,2"));
+        ItemKey item = new ItemKey("test:item", 1);
+        long now = 2_000_000L;
+        ContainerInventorySnapshot display = inventory(
+            target, TelemetrySource.HOLO_CACHE, now - 1L, false, SlotSnapshot.occupied(42, item, 8L));
+        StorageWithdrawalRequest request = new StorageWithdrawalRequest(target, display.stamp(), item, 3L);
+        TelemetrySource sync = TelemetrySource.CONTAINER_SYNC;
+        SlotSnapshot exact = SlotSnapshot.occupied(1, item, 3L);
+        SlotSnapshot larger = SlotSnapshot.occupied(0, item, 5L);
+        ContainerInventorySnapshot valid = inventory(target, sync, now, true, larger, exact);
+        Assertions.assertEquals(1, request.uniqueWholeStackSlot(valid, now, 1L).getAsInt());
+        Assertions.assertFalse(request.uniqueWholeStackSlot(valid, now + 2_000_000L, 1L).isPresent());
+        Assertions.assertFalse(request.uniqueWholeStackSlot(valid, now - 1L, 1L).isPresent());
+        Assertions.assertFalse(request.uniqueWholeStackSlot(valid, now, -1L).isPresent());
+        TargetRef replaced = new TargetRef(target.sessionId(), dim, target.position(), null, 2L, target.resourceKey());
+        for (ContainerInventorySnapshot invalid : Arrays.asList(
+            inventory(replaced, sync, now, true, larger, exact),
+            inventory(target, TelemetrySource.HOLO_CACHE, now, true, larger, exact),
+            inventory(target, sync, now, false, larger, exact),
+            inventory(target, sync, now - 2L, true, larger, exact),
+            inventory(target, sync, now, true, larger),
+            inventory(target, sync, now, true, exact, SlotSnapshot.occupied(0, item, 3L)),
+            inventory(target, sync, now, true, exact, SlotSnapshot.unknown(0)),
+            inventory(target, sync, now, true, exact, SlotSnapshot.empty(1)),
+            inventory(target, sync, now, true, exact, SlotSnapshot.empty(Integer.MAX_VALUE)))) {
+            Assertions.assertFalse(request.uniqueWholeStackSlot(invalid, now, 1L).isPresent(), invalid.toString());
+        }
+    }
+
+    @Test
+    void stockSummaryPreservesCountsAndOverlapEvidenceAcrossCacheUpdates() {
+        ItemKey item = new ItemKey("test:item", 0);
+        Map<ItemKey, Long> counts = new HashMap<>();
+        counts.put(item, 12L);
+        Set<ItemKey> overlaps = new HashSet<>();
+        overlaps.add(item);
+        ConservativeStockSummary summary = new ConservativeStockSummary(
+            counts, Collections.emptyMap(), overlaps, Collections.emptySet(), Collections.emptySet(), 1);
+
+        counts.clear();
+        overlaps.clear();
+        Assertions.assertEquals(12L, summary.safeItemCount(item));
+        Assertions.assertTrue(summary.unprovenOverlapItems().contains(item));
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> summary.safeItemCounts().clear());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> summary.unprovenOverlapItems().clear());
+    }
+
+    @Test
+    void withdrawalSelectionRequiresPositiveQuantityAndMatchingEvidence() {
+        SessionId session = new SessionId("session");
+        DimensionId dim = new DimensionId(0);
+        TargetRef target = new TargetRef(
+            session, dim, new BlockPos3(1, 64, 2), null, 3L, new ResourceKey("block", dim, "1,64,2"));
+        SnapshotStamp stamp = new SnapshotStamp(session, dim, TelemetrySource.HOLO_CACHE, 1L, 2L, 4L);
+        ItemKey item = new ItemKey("test:item", 2, new NbtDigest("hash", "{tag:1}"));
+        StorageWithdrawalRequest request = new StorageWithdrawalRequest(target, stamp, item, Long.MAX_VALUE);
+        Assertions.assertEquals(target, request.targetRef());
+        Assertions.assertEquals(stamp, request.stamp());
+        Assertions.assertEquals(item, request.itemKey());
+        Assertions.assertEquals(Long.MAX_VALUE, request.quantity());
+
+        SnapshotStamp previous = new SnapshotStamp(new SessionId("old"), dim, TelemetrySource.HOLO_CACHE, 1L, 2L, 4L);
+        SnapshotStamp elsewhere = new SnapshotStamp(session, new DimensionId(1), TelemetrySource.HOLO_CACHE, 1L, 2L, 4L);
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new StorageWithdrawalRequest(target, previous, item, 1));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new StorageWithdrawalRequest(target, elsewhere, item, 1));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new StorageWithdrawalRequest(target, stamp, item, 0));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new StorageWithdrawalRequest(target, stamp, item, -1));
+    }
 
     @Test
     void itemKeyAndFluidKeyCompareExactNbtDigests() {

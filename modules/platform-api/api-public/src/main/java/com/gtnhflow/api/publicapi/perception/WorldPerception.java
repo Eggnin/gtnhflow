@@ -1,5 +1,6 @@
 package com.gtnhflow.api.publicapi.perception;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -34,6 +35,20 @@ public interface WorldPerception {
     Optional<ContainerInventorySnapshot> latestInventory(TargetRef targetRef, TelemetrySource minimumTrustSource);
 
     List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId);
+
+    /**
+     * Summarizes cached evidence meeting the source and freshness requirements. Implementations
+     * must filter by {@link AccessCapability#VIEW} before aggregation. Counts grant no permission
+     * to open or withdraw. Providers without this capability contribute no stock.
+     */
+    default ConservativeStockSummary summarizeConservativeStock(
+        DimensionId dimensionId,
+        TelemetrySource minimumTrustSource,
+        long maxFreshnessMs) {
+        return new ConservativeStockSummary(
+            Collections.emptyMap(), Collections.emptyMap(), Collections.emptySet(),
+            Collections.emptySet(), Collections.emptySet(), 0);
+    }
 
     Optional<SparseTopologySnapshot> latestTopology(DimensionId dimensionId, BlockPos3 center, int radius);
 
