@@ -1,4 +1,4 @@
-package com.gtnhflow.feature.storage.core;
+package com.gtnhflow.platform.runtime.withdrawal;
 
 import java.util.Comparator;
 import java.util.HashSet;
@@ -14,8 +14,12 @@ final class StackSelection {
     private StackSelection() {}
 
     static SlotSnapshot choose(List<SlotSnapshot> slots, ItemKey item, long requested) {
+        return choose(slots, item, requested, requested);
+    }
+
+    static SlotSnapshot choose(List<SlotSnapshot> slots, ItemKey item, long requested, long total) {
         Set<Integer> seen = new HashSet<>();
-        long needed = requested;
+        long needed = total;
         SlotSnapshot choice = null;
         Comparator<SlotSnapshot> cost = Comparator
             .comparingInt((SlotSnapshot slot) -> slot.count() == requested ? 0 : slot.count() > requested ? 1 : 2)

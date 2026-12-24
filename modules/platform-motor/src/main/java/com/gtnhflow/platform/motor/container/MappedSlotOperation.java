@@ -17,20 +17,32 @@ final class MappedSlotOperation {
     private MappedSlotOperation() {}
 
     static boolean insert(String direction) {
-        return MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction) || MotorParameterKeys.DIR_PLACE_IN_SLOT.equals(direction);
+        return MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction) || MotorParameterKeys.DIR_PLACE_IN_SLOT.equals(direction)
+            || MotorParameterKeys.DIR_PICKUP_FOR_SPLIT.equals(direction) || MotorParameterKeys.DIR_SPLIT_TO_PLAYER.equals(direction);
     }
 
     static boolean eligible(MotorPlayerController player, ContainerSessionState session, WindowLayout layout,
-        String direction, int slot, ItemKey item, long units, int counterpart) {
+        String direction, int slot, ItemKey item, long units, int counterpart, int button, long before) {
         if (item == null || units <= 0 || units > 64 || slot < 0
             || !layout.position().equals(session.targetRef().position())) return false;
-        if (MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction)) {
+        if (MotorParameterKeys.DIR_SPLIT_TO_PLAYER.equals(direction)) {
+            SlotSnapshot hand = session.cursorSlot();
+            Integer mapped = layout.backpack().get(slot);
+            return mapped != null && mapped == player.playerWindowSlot(session.windowId(), slot)
+                && before >= 0 && before <= 64 - units
+                && session.canDistribute(counterpart, hand) && hand.itemKey().filter(item::equals).isPresent()
+                && (button == 0 ? units == hand.count() : button == 1 && units == 1 && hand.count() > 1)
+                && session.playerSlots().contains(before == 0 ? SlotSnapshot.empty(slot) : SlotSnapshot.occupied(slot, item, before));
+        }
+        if (button != 0) return false;
+        if (MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction) || MotorParameterKeys.DIR_PICKUP_FOR_SPLIT.equals(direction)) {
             Integer actual = layout.backpack().get(slot);
             return actual != null && actual == player.playerWindowSlot(session.windowId(), slot)
                 && session.cursorSlot().equals(SlotSnapshot.empty(0))
                 && session.playerSlots().contains(SlotSnapshot.occupied(slot, item, units))
-                && layout.inputs().containsValue(counterpart) && session.containerSlots().contains(SlotSnapshot.empty(counterpart))
-                && player.windowTransport().filter(t -> t.canPlaceFromPlayer(slot, counterpart)).isPresent();
+                && (MotorParameterKeys.DIR_PICKUP_FOR_SPLIT.equals(direction)
+                    || layout.inputs().containsValue(counterpart) && session.containerSlots().contains(SlotSnapshot.empty(counterpart))
+                    && player.windowTransport().filter(t -> t.canPlaceFromPlayer(slot, counterpart)).isPresent());
         }
         return layout.inputs().containsValue(slot) && session.containerSlots().contains(SlotSnapshot.empty(slot))
             && counterpart >= 0 && counterpart < 36 && session.playerSlots().contains(SlotSnapshot.empty(counterpart))
@@ -48,7 +60,13 @@ final class MappedSlotOperation {
                 "拒绝后重同步，背包、持物和设备未变化", false, null);
         }
         boolean ok;
-        if (MotorParameterKeys.DIR_PICKUP_PLAYER.equals(intent.direction())) {
+        if (MotorParameterKeys.DIR_SPLIT_TO_PLAYER.equals(intent.direction())) {
+            long left = hand.count() - units;
+            ok = left >= 0 && sameDevice && hand.itemKey().filter(item::equals).isPresent()
+                && (left == 0 ? SlotSnapshot.empty(0) : SlotSnapshot.occupied(0, item, left)).equals(result)
+                && SlotDeltaVerifier.directionalDelta(bag, updated, item, true, intent.targetSlot().get()) == units;
+        } else if (MotorParameterKeys.DIR_PICKUP_PLAYER.equals(intent.direction())
+            || MotorParameterKeys.DIR_PICKUP_FOR_SPLIT.equals(intent.direction())) {
             int source = intent.sourceSlot().get();
             ok = sameDevice && SlotSnapshot.empty(0).equals(hand) && SlotSnapshot.occupied(0, item, units).equals(result)
                 && bag.contains(SlotSnapshot.occupied(source, item, units)) && updated.contains(SlotSnapshot.empty(source))

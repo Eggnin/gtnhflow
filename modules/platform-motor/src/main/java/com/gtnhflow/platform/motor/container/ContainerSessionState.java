@@ -78,6 +78,10 @@ public final class ContainerSessionState {
             && ownsCursor(cursor);
     }
 
+    boolean canDistribute(int origin, SlotSnapshot cursor) {
+        return origin >= 0 && playerSource == origin && inputDestination == -1 && ownsCursor(cursor);
+    }
+
     boolean canReturnTo(int origin, SlotSnapshot cursor) {
         return pickupOrigin == origin && ownsCursor(cursor);
     }

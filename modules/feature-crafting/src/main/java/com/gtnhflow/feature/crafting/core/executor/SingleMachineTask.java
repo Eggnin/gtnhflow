@@ -1,5 +1,6 @@
 package com.gtnhflow.feature.crafting.core.executor;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -38,6 +39,7 @@ import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.task.FlowTask;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineStation;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan;
 import com.gtnhflow.feature.crafting.core.singleblock.SolidSlots;
@@ -70,14 +72,28 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     private SlotSnapshot hand = SlotSnapshot.empty(0);
     private boolean waiting;
     private boolean finished;
+    private final PreparationTask preparation;
+    private final StackArrangement arrangement;
+    private boolean returning;
 
     public SingleMachineTask(MachineOrderPlan order, Map<String, String> opening, long deadline) {
+        this(order, opening, deadline, null, null);
+    }
+
+    public SingleMachineTask(MachineOrderPlan order, Map<String, String> opening, long deadline,
+        SupplyPlan supply, WithdrawalService withdrawals) {
+
+        if (supply != null && (supply.order != order || withdrawals == null)) throw new IllegalArgumentException("备料与工序不符");
         this.order = order;
+        preparation = supply == null || supply.lines.isEmpty() ? null
+            : new PreparationTask(id, pluginId(), supply.lines, withdrawals, Collections.emptySet());
+        arrangement = supply == null || supply.splits.isEmpty() ? null : new StackArrangement(supply);
         this.inventory = new BatchInventory(order);
         this.deadline = deadline;
         this.opening = Collections.unmodifiableMap(new LinkedHashMap<>(opening));
         selectBatch();
         Set<ResourceKey> keys = new LinkedHashSet<>(order.machines);
+        if (preparation != null) keys.addAll(preparation.declaredResources());
         DimensionId playerDomain = new DimensionId(0);
         keys.add(new ResourceKey("player", playerDomain, "cursor"));
         for (int i = 0; i < 36; i++) keys.add(new ResourceKey("player", playerDomain, "slot:" + i));
@@ -106,6 +122,9 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     }
 
     public String activity() {
+        if (preparing()) return preparation.activity();
+        if (returning) return "正在返回并对准设备";
+        if (arranging()) return "按每批用量分格";
         if (cycle == null) return waiting ? "等待设备状态更新" : "等待开窗";
         switch (cycle.phase()) {
             case LOADING: return "投料中";
@@ -120,14 +139,25 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     public String title() { return "单机加工 " + order.batchCount() + " 批，目标 " + order.plan.root.quantity + " 件"; }
     public String ruleId() { return "single_machine"; }
     public Set<ResourceKey> declaredResources() { return resources; }
-    public List<GateCheck> gateChecks() { return Collections.singletonList(this); }
+    private boolean preparing() { return preparation != null && !preparation.complete(); }
+    private boolean arranging() { return arrangement != null && !arrangement.complete(); }
+
+    public List<GateCheck> gateChecks() {
+        if (!preparing()) return Collections.singletonList(this);
+        List<GateCheck> checks = new ArrayList<>(preparation.gateChecks());
+        checks.add(this);
+        return Collections.unmodifiableList(checks);
+    }
 
     public boolean owns(ActionRequest request) {
-        return !finished && request.equals(pending);
+        return !finished && (preparing() ? preparation.owns(request) : request.equals(pending));
     }
 
     @Override
     public OptionalLong passiveWaitDeadlineNanos() {
+        if (preparing() && preparation.passiveWaitDeadlineNanos().isPresent()) {
+            return OptionalLong.of(Math.min(deadline, preparation.passiveWaitDeadlineNanos().getAsLong()));
+        }
         return waiting ? OptionalLong.of(deadline) : OptionalLong.empty();
     }
 
@@ -139,7 +169,12 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             if (request.actionKind() != ActionKind.CLOSE_CONTAINER) {
                 boolean observeRunning = request.actionKind() == ActionKind.OPEN_CONTAINER && cycle != null
                     && (cycle.phase() == MachineCycle.Phase.RUNNING || cycle.phase() == MachineCycle.Phase.WAITING_FOR_START);
-                station.verify(context.perception(), context.nowMonotonicNanos(), !observeRunning);
+                // When away from the device, stale WAILA is expected. Recheck the identity now,
+                // then require a fresh complete report before the first device interaction.
+                if (!(preparing() || returning)
+                    || !station.awaitingTelemetry(context.perception(), context.nowMonotonicNanos())) {
+                    station.verify(context.perception(), context.nowMonotonicNanos(), !observeRunning);
+                }
             }
             return GateDecision.allow(GateId.G05, Collections.emptyList());
         } catch (IllegalStateException failure) {
@@ -158,6 +193,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             if (view.lastOutcome().isPresent()) throw stop("工序初始回执异常");
             generation = view.generation();
         }
+        if (preparing()) return prepare(view);
         boolean resumed = !generation.equals(view.generation());
         if (pending != null) {
             ActionOutcome result = view.lastOutcome().orElseThrow(() -> stop("缺少上一步回执"));
@@ -165,11 +201,20 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             ActionKind previous = pending.actionKind();
             String direction = pending.parameters().get("operationDirection");
             pending = null;
-            if (previous == ActionKind.CONTAINER_CLICK && cycle.awaitingReceipt()) cycle.settle(result);
+            if (previous == ActionKind.CONTAINER_CLICK && cycle != null && cycle.awaitingReceipt()) cycle.settle(result);
             if (result.state() != ActionOutcomeState.CONFIRMED) {
                 if (result.state() == ActionOutcomeState.PENDING) throw stop("转移尚未结算");
                 finished = true;
                 return Optional.empty();
+            }
+            if (returning) {
+                generation = view.generation();
+                if (previous == ActionKind.MOVE_TO_TARGET) {
+                    return emit("aim", ActionKind.LOOK_AT_TARGET, AccessCapability.VIEW, Collections.emptyMap());
+                }
+                if (previous != ActionKind.LOOK_AT_TARGET) throw stop("返回设备步骤不符");
+                returning = false;
+                return openWhenReady(view);
             }
             if (previous == ActionKind.CLOSE_CONTAINER) {
                 window = null;
@@ -187,7 +232,8 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
                 || (window != null && !window.equals(actual))) throw stop("窗口目标或轮次发生变化");
             window = actual;
             if (previous == ActionKind.CONTAINER_CLICK) {
-                recordClick(result, direction);
+                if (arranging()) hand = arrangement.settle(result);
+                else recordClick(result, direction);
                 if ("PLACE_FROM_CURSOR".equals(direction)) {
                     if (!resumed) {
                         verifyPickup(view);
@@ -214,9 +260,14 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         }
         if (window == null) return openWhenReady(view);
         VerifiedWindow frame = frame(view);
-        inventory.verify(frame);
         if (mapping == null) mapping = frame.slotNumbers();
         if (!mapping.equals(frame.slotNumbers())) throw stop("槽位映射已变化");
+        if (arranging()) {
+            validateInputs(frame);
+            Map<String, String> params = arrangement.next(frame);
+            return emit("sort-" + arrangement.index(), ActionKind.CONTAINER_CLICK, AccessCapability.INSERT, params);
+        }
+        inventory.verify(frame);
         if (cycle == null) {
             cycle = new MachineCycle(stage, id, generation, target, physical(layout.output), view.perception(), now,
                 deadline, frame.inventory());
@@ -257,6 +308,14 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             .filter(index -> frame.backpack().get(index).presence() == SlotPresence.EMPTY).findFirst()
             .orElseThrow(() -> stop("原料格已被占用，产物保留在设备中"));
         return click(view, frame, "PICKUP_TO_CURSOR", physical(layout.output), stage.recipe.output.item().get(), stage.recipe.yield);
+    }
+
+    private Optional<ActionRequest> prepare(TaskExecutionView view) {
+        Optional<ActionRequest> next = preparation.nextAction(view);
+        if (!preparation.complete()) return next;
+        generation = view.generation();
+        returning = true;
+        return emit("return", ActionKind.MOVE_TO_TARGET, AccessCapability.VIEW, Collections.emptyMap());
     }
 
     private void recordClick(ActionOutcome result, String direction) {
@@ -376,7 +435,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
 
     private Optional<ActionRequest> emit(String step, ActionKind kind, AccessCapability capability, Map<String, String> params) {
         step = batchIndex + "-" + step;
-        EvidenceRequirement evidence = kind == ActionKind.CLOSE_CONTAINER ? EvidenceRequirement.NONE
+        EvidenceRequirement evidence = kind == ActionKind.CLOSE_CONTAINER || returning ? EvidenceRequirement.NONE
             : new EvidenceRequirement(new LinkedHashSet<>(Arrays.asList("allowedToWork", "active", "metaTileId",
                 "stuttering", "blockedSteamVent")), station.maxAgeMs(), null, false);
         pending = new ActionRequest(new ActionId(id.value() + "-" + step), id, generation, new StepId(step), pluginId(),

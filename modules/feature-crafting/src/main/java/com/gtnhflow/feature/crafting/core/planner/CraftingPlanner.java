@@ -58,6 +58,11 @@ public final class CraftingPlanner {
         return match;
     }
 
+    /** Candidates for one exact output. The caller still checks the selected station and stock. */
+    public List<Recipe> variants(Material output) {
+        return Collections.unmodifiableList(recipes.getOrDefault(output, Collections.emptyList()));
+    }
+
     /** Sources must be independent, already deduplicated, authorized snapshots from the same session. */
     public CraftPlan plan(Material target, long quantity, Map<ResourceKey, Map<Material, Long>> sources,
         RoutePolicy policy, int budget) {

@@ -1,6 +1,8 @@
-package com.gtnhflow.feature.storage.core;
+package com.gtnhflow.platform.runtime.withdrawal;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,14 +39,17 @@ import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
+import com.gtnhflow.api.publicapi.task.BackpackDelivery;
+import com.gtnhflow.api.publicapi.task.Withdrawal;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
 
 /** One selected source, one outstanding request. Only a verified backpack increase reduces the amount due. */
-public final class WithdrawalTask implements StorageTask {
+final class WithdrawalTask implements Withdrawal {
 
-    public static final String PLUGIN = "storage";
-    public static final long DISPLAY_AGE_MS = 120_000;
     private static final long SYNC_AGE_MS = 5_000;
-    private final TaskId id = new TaskId("take-" + UUID.randomUUID());
+    private final TaskId id;
+    private final String owner;
+    private final String prefix = "take-" + UUID.randomUUID() + "-";
     private final StorageWithdrawalRequest selection;
     private final StoragePort port;
     private final TargetRef target;
@@ -63,6 +68,9 @@ public final class WithdrawalTask implements StorageTask {
     private long expected;
     private long waitUntil;
     private int input;
+    private final List<BackpackDelivery> deliveries;
+    private int nextDelivery;
+    private long inSlot;
 
     private enum Click {
         SHIFT_TRANSFER,
@@ -74,7 +82,10 @@ public final class WithdrawalTask implements StorageTask {
         TAKE_SINGLE
     }
 
-    public WithdrawalTask(StorageWithdrawalRequest selection, StoragePort port, Map<String, String> opening) {
+    WithdrawalTask(String owner, TaskId id, StorageWithdrawalRequest selection, StoragePort port,
+        Map<String, String> opening, List<BackpackDelivery> destinations) {
+        this.owner = owner;
+        this.id = id;
         this.selection = selection;
         this.port = port;
         Map<String, String> parameters = new LinkedHashMap<>(opening);
@@ -83,6 +94,17 @@ public final class WithdrawalTask implements StorageTask {
         this.target = selection.targetRef();
         this.remaining = selection.quantity();
         this.stamp = selection.stamp();
+        deliveries = Collections.unmodifiableList(new ArrayList<>(destinations));
+        Set<Integer> seen = new HashSet<>();
+        long requested = 0;
+        for (BackpackDelivery delivery : deliveries) {
+            SlotSnapshot before = delivery.before();
+            if (!seen.add(before.slotIndex()) || !selection.itemKey().equals(before.itemKey().orElse(selection.itemKey()))) {
+                throw new IllegalArgumentException("背包目标格重复或原有物品不符");
+            }
+            requested = Math.addExact(requested, delivery.quantity());
+        }
+        if (!deliveries.isEmpty() && requested != remaining) throw new IllegalArgumentException("分格数量与取物总量不符");
     }
 
     @Override
@@ -92,7 +114,7 @@ public final class WithdrawalTask implements StorageTask {
 
     @Override
     public String pluginId() {
-        return PLUGIN;
+        return owner;
     }
 
     @Override
@@ -186,12 +208,21 @@ public final class WithdrawalTask implements StorageTask {
                     int limit = view.perception()
                         .cursorStackLimit(window, selection.itemKey());
                     if (limit <= 0 || held > limit || held > remaining) throw new IllegalStateException("终端临时持物与需求不符");
-                    if (held == limit || held == remaining) return click(view, Click.PLACE_FROM_CURSOR, held);
+                    if (held == limit || held == due()) return click(view, Click.PLACE_FROM_CURSOR, held);
                     return takeOne(view);
                 }
                 if (click == Click.PICKUP_HALF || click == Click.PICKUP_TO_CURSOR) held = expected;
                 if (click == Click.RETURN_ONE_TO_SOURCE || click == Click.RETURN_ONE_TO_INPUT) held--;
                 if (click == Click.SHIFT_TRANSFER || click == Click.PLACE_FROM_CURSOR) {
+                    if (!deliveries.isEmpty()) {
+                        if (expected > due()) throw new IllegalStateException("超出指定格的取物量");
+                        inSlot += expected;
+                        if (inSlot == deliveries.get(nextDelivery).quantity()) {
+                            nextDelivery++;
+                            inSlot = 0;
+                        }
+                        verifyDelivery(view);
+                    }
                     remaining -= expected;
                     held = 0;
                     if (remaining == 0) {
@@ -237,10 +268,38 @@ public final class WithdrawalTask implements StorageTask {
         return current;
     }
 
+    private long due() {
+        return deliveries.isEmpty() ? remaining : deliveries.get(nextDelivery).quantity() - inSlot;
+    }
+
+    private long beforeCount() {
+        return deliveries.get(nextDelivery).before().count() + inSlot;
+    }
+
+    private void verifyDelivery(TaskExecutionView view) {
+        VerifiedWindow frame = view.verifiedWindow()
+            .filter(w -> window.equals(w.window()) && view.generation().equals(w.generation()))
+            .orElseThrow(() -> new IllegalStateException("缺少本次窗口的背包同步"));
+        for (int i = 0; i < deliveries.size(); i++) {
+            BackpackDelivery delivery = deliveries.get(i);
+            SlotSnapshot before = delivery.before();
+            long added = i < nextDelivery ? delivery.quantity() : i == nextDelivery ? inSlot : 0;
+            SlotSnapshot expected = added == 0 ? before
+                : SlotSnapshot.occupied(before.slotIndex(), selection.itemKey(), before.count() + added);
+            if (!expected.equals(frame.backpack().get(before.slotIndex()))) {
+                throw new IllegalStateException("背包第 " + (before.slotIndex() + 1) + " 格与取物计划不符");
+            }
+        }
+    }
+
     private Optional<ActionRequest> nextStack(TaskExecutionView view, ContainerInventorySnapshot current) {
-        destination = view.perception()
-            .emptyBackpackSlot(window)
-            .orElseThrow(() -> new IllegalStateException("没有可核实的空背包格"));
+        if (deliveries.isEmpty()) {
+            destination = view.perception().emptyBackpackSlot(window)
+                .orElseThrow(() -> new IllegalStateException("没有可核实的空背包格"));
+        } else {
+            verifyDelivery(view);
+            destination = deliveries.get(nextDelivery).before().slotIndex();
+        }
         if (network()) return takeOne(view);
         SlotSnapshot chosen;
         if (port.kind() == StoragePort.Kind.OUTPUT) {
@@ -271,12 +330,12 @@ public final class WithdrawalTask implements StorageTask {
                     .contains(SlotSnapshot.empty(input))) {
                 throw new IllegalStateException("输出已改变或输入槽被占用");
             }
-        } else chosen = StackSelection.choose(current.itemSlots(), selection.itemKey(), remaining);
+        } else chosen = StackSelection.choose(current.itemSlots(), selection.itemKey(), due(), remaining);
         source = chosen.slotIndex();
-        portion = Math.min(remaining, chosen.count());
+        portion = Math.min(due(), chosen.count());
         if (chosen.count() == portion) return click(
             view,
-            port.kind() == StoragePort.Kind.OUTPUT ? Click.PICKUP_TO_CURSOR : Click.SHIFT_TRANSFER,
+            port.kind() == StoragePort.Kind.OUTPUT || !deliveries.isEmpty() ? Click.PICKUP_TO_CURSOR : Click.SHIFT_TRANSFER,
             portion);
         long half = (chosen.count() + 1) / 2;
         return portion <= half ? click(view, Click.PICKUP_HALF, half)
@@ -303,7 +362,13 @@ public final class WithdrawalTask implements StorageTask {
         params.put("clickMode", operation == Click.SHIFT_TRANSFER ? "1" : "0");
         boolean returning = operation == Click.RETURN_ONE_TO_SOURCE || operation == Click.RETURN_ONE_TO_INPUT;
         params.put("clickButton", operation == Click.PICKUP_HALF || returning ? "1" : "0");
-        if (operation == Click.PLACE_FROM_CURSOR) params.put("targetSlot", Integer.toString(destination));
+        if (operation == Click.PLACE_FROM_CURSOR) {
+            params.put("targetSlot", Integer.toString(destination));
+            if (!deliveries.isEmpty()) {
+                verifyDelivery(view);
+                params.put("targetBeforeUnits", Long.toString(beforeCount()));
+            }
+        }
         else params.put("sourceSlot", Integer.toString(operation == Click.RETURN_ONE_TO_INPUT ? input : source));
         StorageParameters.item(params, key, units);
         return issue(
@@ -315,12 +380,12 @@ public final class WithdrawalTask implements StorageTask {
 
     private Optional<ActionRequest> issue(TaskExecutionView view, ActionKind kind, AccessCapability access,
         Map<String, String> parameters) {
-        String step = (++sequence) + "-" + kind.name();
+        String step = prefix + (++sequence) + "-" + kind.name();
         sentAt = view.nowMonotonicNanos();
         EvidenceRequirement requirement = kind == ActionKind.CLOSE_CONTAINER ? EvidenceRequirement.NONE
             : new EvidenceRequirement(
                 Collections.emptySet(),
-                window == null ? DISPLAY_AGE_MS : SYNC_AGE_MS,
+                window == null ? WithdrawalService.DISPLAY_AGE_MS : SYNC_AGE_MS,
                 stamp.telemetrySource(),
                 false);
         pending = new ActionRequest(
@@ -328,7 +393,7 @@ public final class WithdrawalTask implements StorageTask {
             id,
             view.generation(),
             new StepId(step),
-            PLUGIN,
+            owner,
             kind,
             kind.requiredExecutionMode(),
             target,
@@ -355,7 +420,7 @@ public final class WithdrawalTask implements StorageTask {
 
         @Override
         public String pluginId() {
-            return PLUGIN;
+            return owner;
         }
 
         @Override
@@ -389,7 +454,7 @@ public final class WithdrawalTask implements StorageTask {
                         .allowed();
                 if (valid && !action.containerSessionId()
                     .isPresent()) {
-                    valid = selection.matchesSelection(current.get(), context.nowMonotonicNanos(), DISPLAY_AGE_MS);
+                    valid = selection.matchesSelection(current.get(), context.nowMonotonicNanos(), WithdrawalService.DISPLAY_AGE_MS);
                 }
                 if (valid && needsReturn) {
                     valid = perception.evaluateSpatialAccess(target, AccessCapability.INSERT)

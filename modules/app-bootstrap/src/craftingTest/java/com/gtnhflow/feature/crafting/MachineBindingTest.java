@@ -37,7 +37,9 @@ class MachineBindingTest extends MachineFixture {
         CraftingPlanner planner = new CraftingPlanner(java.util.Collections.singletonList(row));
         CraftPlan plan = planner.plan(recipe.output, 1, emptyMap(), policy, 100);
         assertEquals(CraftPlan.Status.BLOCKED, plan.root.status);
-        assertTrue(plan.root.candidates.get(0).reasons.get(0).contains("绑定"));
+        assertTrue(
+            plan.root.candidates.get(0).reasons.get(0)
+                .contains("绑定"));
     }
 
     @Test
@@ -51,20 +53,41 @@ class MachineBindingTest extends MachineFixture {
 
     @Test
     void persistsOnlyPlayerSelectionAndPreservesOtherKeys() {
-        write(new ConfigSnapshot(1, ConfigScope.PLUGIN_PROFILE, profile, plugin.pluginId(), singletonMap("other", "keep")));
+        write(
+            new ConfigSnapshot(
+                1,
+                ConfigScope.PLUGIN_PROFILE,
+                profile,
+                plugin.pluginId(),
+                singletonMap("other", "keep")));
         MachineBinding binding = plugin.bindMachine(root, ports, now);
         ports.clear();
         assertEquals(2, binding.ports.size());
         assertThrows(UnsupportedOperationException.class, () -> binding.ports.clear());
         plugin.onDisable();
         plugin.onEnable(this);
-        assertEquals(Role.ITEM_IN, plugin.machines().get(root.position()).ports.get(input.position()).role);
-        assertEquals("keep", profiles.get(profile).entries().get("other"));
-        assertFalse(profiles.get(profile).entries().toString().contains(session.value()));
-        assertTrue(new BindingProfile(this, plugin.pluginId(), profile, new DimensionId(2)).bindings().isEmpty());
+        assertEquals(
+            Role.ITEM_IN,
+            plugin.machines()
+                .get(root.position()).ports.get(input.position()).role);
+        assertEquals(
+            "keep",
+            profiles.get(profile)
+                .entries()
+                .get("other"));
+        assertFalse(
+            profiles.get(profile)
+                .entries()
+                .toString()
+                .contains(session.value()));
+        assertTrue(
+            new BindingProfile(this, plugin.pluginId(), profile, new DimensionId(2)).bindings()
+                .isEmpty());
         session = new SessionId("other-session");
         profile = new WorldKey(WorldKey.Mode.SINGLEPLAYER, "other-save", "player");
-        assertTrue(plugin.machines().isEmpty());
+        assertTrue(
+            plugin.machines()
+                .isEmpty());
     }
 
     @Test
@@ -82,8 +105,12 @@ class MachineBindingTest extends MachineFixture {
     void unboundOrPartialControllerNeverAdoptsNearbyPorts() {
         assertThrows(IllegalStateException.class, () -> plan(root));
         assertThrows(IllegalArgumentException.class, () -> plugin.bindMachine(root, emptyMap(), now));
-        assertThrows(IllegalArgumentException.class, () -> plugin.bindMachine(root, singletonMap(input, Role.ITEM_IN), now));
-        assertTrue(plugin.machines().isEmpty());
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> plugin.bindMachine(root, singletonMap(input, Role.ITEM_IN), now));
+        assertTrue(
+            plugin.machines()
+                .isEmpty());
     }
 
     @Test
@@ -118,7 +145,10 @@ class MachineBindingTest extends MachineFixture {
         TargetRef neighbor = target(-1, 1, "machine");
         observe(neighbor, 1, true, false);
         assertThrows(IllegalArgumentException.class, () -> plugin.bindMachine(neighbor, ports, now));
-        assertEquals(1, plugin.machines().size());
+        assertEquals(
+            1,
+            plugin.machines()
+                .size());
     }
 
     @Test
@@ -168,7 +198,10 @@ class MachineBindingTest extends MachineFixture {
         observe(root, 1, false, false);
         String disabled = assertThrows(IllegalStateException.class, () -> plan(root)).getMessage();
         assertTrue(disabled.contains("机器已停用"));
-        assertTrue(disabled.contains(root.position().toString()));
+        assertTrue(
+            disabled.contains(
+                root.position()
+                    .toString()));
         assertFalse(disabled.contains("软锤"));
         assertFault("hasProblems", "维护");
         assertFault("incompleteStructure", "未成型");
@@ -196,14 +229,37 @@ class MachineBindingTest extends MachineFixture {
     @Test
     void g05RevalidatesEveryBoundPartBeforeWithdrawal() {
         plugin.bindMachine(root, ports, now);
+        stock = new com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot(
+            stock.targetRef(),
+            stamp(com.gtnhflow.api.publicapi.model.TelemetrySource.HOLO_CACHE),
+            false,
+            stock.itemSlots(),
+            java.util.Collections.emptyList());
+        windows.put(
+            stock.targetRef()
+                .position(),
+            stock);
         plugin.submitPreparation(plan(root), now);
-        request = task.nextAction(this).get();
-        assertTrue(task.gateChecks().get(1).evaluate(this).isAllowed());
+        request = task.nextAction(this)
+            .get();
+        assertTrue(
+            task.gateChecks()
+                .get(1)
+                .evaluate(this)
+                .isAllowed());
         live.remove(output.position());
-        GateDecision decision = task.gateChecks().get(1).evaluate(this);
+        GateDecision decision = task.gateChecks()
+            .get(1)
+            .evaluate(this);
         assertEquals(GateId.G05, decision.decidedAtGate());
         assertFalse(decision.isAllowed());
-        assertTrue(decision.reason().get().message().contains(output.position().toString()));
+        assertTrue(
+            decision.reason()
+                .get()
+                .message()
+                .contains(
+                    output.position()
+                        .toString()));
     }
 
     @Test

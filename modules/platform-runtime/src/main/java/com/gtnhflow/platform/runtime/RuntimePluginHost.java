@@ -33,6 +33,8 @@ import com.gtnhflow.api.publicapi.task.FlowPluginContext;
 import com.gtnhflow.api.publicapi.task.FlowTask;
 import com.gtnhflow.api.publicapi.task.TaskKernel;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
+import com.gtnhflow.platform.runtime.withdrawal.RuntimeWithdrawals;
 import com.gtnhflow.api.publicapi.ui.UiKit;
 import com.gtnhflow.api.publicapi.ui.UiSlotRegistry;
 
@@ -108,6 +110,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         PublicTaskKernelView view = new PublicTaskKernelView(taskKernel, pluginId, plugin);
         plugins.put(pluginId, view);
         FlowPluginContext context = new PublicOnlyPluginContext(
+            pluginId,
             view,
             new PerceptionView(worldPerception, view::requireActive),
             event -> {
@@ -298,6 +301,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
     private static final class PublicOnlyPluginContext implements FlowPluginContext {
 
         private final TaskKernel taskKernel;
+        private final WithdrawalService withdrawals;
         private final WorldPerception worldPerception;
         private final DiagnosticsReporter diagnosticsSink;
         private final ConfigService configService;
@@ -306,6 +310,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         private final UiKit uiKit;
 
         private PublicOnlyPluginContext(
+            String pluginId,
             TaskKernel taskKernel,
             WorldPerception worldPerception,
             DiagnosticsReporter diagnosticsSink,
@@ -314,6 +319,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             UiSlotRegistry uiSlotRegistry,
             UiKit uiKit) {
             this.taskKernel = taskKernel;
+            this.withdrawals = new RuntimeWithdrawals(pluginId, worldPerception);
             this.worldPerception = worldPerception;
             this.diagnosticsSink = diagnosticsSink;
             this.configService = configService;
@@ -325,6 +331,11 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         @Override
         public TaskKernel taskKernel() {
             return taskKernel;
+        }
+
+        @Override
+        public WithdrawalService withdrawals() {
+            return withdrawals;
         }
 
         @Override

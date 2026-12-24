@@ -26,14 +26,22 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsReporter;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
 
-/** Trusted local gestures for one physical window. Only immutable selected stacks reach the plugin. */
+/** Trusted local gestures. Preview can read immutable stack values but cannot issue clicks or grants. */
 public final class LocalWindowCommand extends CommandBase {
+    public interface AutomaticPreview {
+        String describe(TargetRef target, ItemKey item, long quantity, List<SlotSnapshot> slots);
+    }
+
+    private final Predicate<TargetRef> allowSource;
+    private final AutomaticPreview automatic;
+    private final Supplier<List<SlotSnapshot>> reserved;
     private final Thread owner = Thread.currentThread();
     private final String name;
     private final WorldPerception world;
@@ -58,7 +66,11 @@ public final class LocalWindowCommand extends CommandBase {
         Supplier<List<SlotSnapshot>> inventory, Predicate<TargetRef> eligible, Predicate<TargetRef> grant,
         Consumer<TargetRef> revoke, Consumer<TargetRef> bind, BiFunction<TargetRef, List<SlotSnapshot>, String> preview,
         Function<TargetRef, TaskSnapshot> submit, Supplier<Optional<TaskSnapshot>> latest, Supplier<String> details,
-        Consumer<TaskId> resume, Consumer<TaskId> cancel, DiagnosticsReporter diagnostics, LongSupplier tick) {
+        Consumer<TaskId> resume, Consumer<TaskId> cancel, DiagnosticsReporter diagnostics, LongSupplier tick,
+        Predicate<TargetRef> allowSource, AutomaticPreview automatic, Supplier<List<SlotSnapshot>> reserved) {
+        this.allowSource = allowSource;
+        this.automatic = automatic;
+        this.reserved = reserved;
         this.name = name;
         this.world = world;
         this.crosshair = crosshair;
@@ -79,7 +91,7 @@ public final class LocalWindowCommand extends CommandBase {
 
     @Override public String getCommandName() { return name; }
     @Override public String getCommandUsage(ICommandSender sender) {
-        return "/" + name + " bind（本次允许查看、开窗和取放） | plan 背包格号…（快捷栏 1–9） | start | status | resume | cancel | revoke";
+        return "/" + name + " source（授权取物） | bind（授权设备） | auto 物品ID@元数据 新增量 [允许使用的格号…] | plan 格号… | start | status | resume | cancel | revoke";
     }
     @Override public boolean canCommandSenderUseCommand(ICommandSender sender) {
         return Thread.currentThread() == owner && sender != null && sender == Minecraft.getMinecraft().thePlayer;
@@ -102,10 +114,30 @@ public final class LocalWindowCommand extends CommandBase {
             }
             TargetRef prior = selected;
             selected = null;
-            if (args.length == 0 || (args.length != 1 && !"plan".equals(action))) return getCommandUsage(null);
+            if (args.length == 0 || (args.length != 1 && !"plan".equals(action) && !"auto".equals(action))) return getCommandUsage(null);
             TargetRef ref = crosshair.get().flatMap(p -> world.resolveTarget(world.currentDimensionId(), p, null))
                 .orElseThrow(() -> new IllegalArgumentException("请对准设备"));
             switch (action) {
+                case "source":
+                    trace("WINDOW_SOURCE", DiagSeverity.INFO);
+                    return allowSource.test(ref) ? "已授权从 " + ref.position() + " 取物及退回余量，请先查看库存"
+                        : "此入口不支持定向取物或受到区域权限限制";
+                case "auto":
+                    if (args.length < 3 || args.length > 39) return getCommandUsage(null);
+                    trace("WINDOW_AUTO_PREVIEW", DiagSeverity.INFO);
+                    List<SlotSnapshot> bag = inventory.get();
+                    ItemKey item = parseItem(args[1], bag);
+                    long quantity = Long.parseLong(args[2]);
+                    if (quantity <= 0) throw new IllegalArgumentException("新增量必须为正数");
+                    List<SlotSnapshot> permitted = new ArrayList<>();
+                    if (args.length > 3) {
+                        permitted.addAll(select(args, 3, bag));
+                        for (SlotSnapshot row : bag) if (row.presence() == SlotPresence.EMPTY) permitted.add(row);
+                    } else permitted.addAll(bag);
+                    String description = automatic.describe(ref, item, quantity, Collections.unmodifiableList(permitted));
+                    stacks = reserved.get();
+                    selected = ref;
+                    return ref.position() + "  " + description + "。空手对准设备，用 /" + name + " start 确认";
                 case "bind":
                     trace("WINDOW_BIND", DiagSeverity.INFO);
                     if (!eligible.test(ref) || !grant.test(ref)) return "设备不支持或受到区域权限限制";
@@ -123,7 +155,7 @@ public final class LocalWindowCommand extends CommandBase {
                 case "plan":
                     if (args.length < 2 || args.length > 37) return getCommandUsage(null);
                     trace("WINDOW_PREVIEW", DiagSeverity.INFO);
-                    stacks = select(args, inventory.get());
+                    stacks = select(args, 1, inventory.get());
                     String result = preview.apply(ref, stacks);
                     selected = ref;
                     return ref.position() + "  " + describe(stacks) + " → " + result + "。空手对准设备，用 /" + name + " start 确认";
@@ -137,17 +169,29 @@ public final class LocalWindowCommand extends CommandBase {
             }
         } catch (NumberFormatException invalid) {
             trace("WINDOW_BAD_SLOT", DiagSeverity.WARN);
-            return "请使用 1–36 的背包格号";
+            return "请检查数量、元数据和背包格号（1–36）";
         } catch (IllegalArgumentException | IllegalStateException failure) {
             trace("WINDOW_REFUSED", DiagSeverity.WARN);
             return "未执行，" + failure.getMessage();
         }
     }
 
-    private static List<SlotSnapshot> select(String[] args, List<SlotSnapshot> bag) {
+    private static ItemKey parseItem(String text, List<SlotSnapshot> bag) {
+        if (text.matches("[0-9]+")) {
+            int n = Integer.parseInt(text);
+            return bag.stream().filter(s -> n >= 1 && n <= 36 && s.slotIndex() == n - 1 && s.presence() == SlotPresence.OCCUPIED)
+                .findFirst().flatMap(SlotSnapshot::itemKey).orElseThrow(() -> new IllegalArgumentException("目标样品格为空"));
+        }
+        int suffix = text.lastIndexOf('@');
+        String id = suffix < 0 ? text : text.substring(0, suffix);
+        if (id.indexOf(':') <= 0) throw new IllegalArgumentException("请填写物品注册名或目标样品格号");
+        return new ItemKey(id, suffix < 0 ? 0 : Integer.parseInt(text.substring(suffix + 1)));
+    }
+
+    private static List<SlotSnapshot> select(String[] args, int first, List<SlotSnapshot> bag) {
         Set<Integer> selected = new HashSet<>();
         List<SlotSnapshot> slots = new ArrayList<>();
-        for (int i = 1; i < args.length; i++) {
+        for (int i = first; i < args.length; i++) {
             int n = Integer.parseInt(args[i]);
             if (n < 1 || n > 36 || !selected.add(n)) throw new IllegalArgumentException("格号越界或重复");
             slots.add(bag.stream().filter(s -> s.slotIndex() == n - 1 && s.presence() == SlotPresence.OCCUPIED)

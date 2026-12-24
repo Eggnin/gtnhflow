@@ -1,4 +1,4 @@
-package com.gtnhflow.feature.storage.adapter;
+package com.gtnhflow.platform.runtime.withdrawal.adapter;
 
 import java.util.LinkedHashMap;
 import java.util.Map;

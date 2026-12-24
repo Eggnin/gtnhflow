@@ -8,6 +8,7 @@ import net.minecraftforge.client.ClientCommandHandler;
 
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.feature.crafting.CraftingPlugin;
+import com.gtnhflow.feature.crafting.core.planner.Material;
 import com.gtnhflow.platform.perception.WorldProbeAccess;
 import com.gtnhflow.platform.ui.adapter.LocalWindowCommand;
 
@@ -53,6 +54,12 @@ final class CraftingWiring {
             id -> platform.runtime.taskKernel()
                 .cancelTask(id, "PLAYER_CANCELLED"),
             platform.capture::record,
-            clock::clientTick);
+            clock::clientTick,
+            ref -> platform.perception.mayGrantLocalWithdrawal(ref) && plugin.supportsSource(ref)
+                && platform.runtime.storageViews()
+                    .allowWithdrawal(ref),
+            (ref, item, amount, slots) -> plugin
+                .previewSupplied(ref, Material.item(item), amount, slots, clock.monotonicNanos()),
+            plugin::reservedBeforePickup);
     }
 }

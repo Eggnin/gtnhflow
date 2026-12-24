@@ -6,3 +6,5 @@
 - **主规格与验收**：[specs/platform-core.md](../../specs/platform-core.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)
 
 按本次会话、目标实例和入口保管临时取物授权。锁定实际设备和可能变化的背包格、临时持物位。插件只拿到可撤销的查询视图。
+
+`withdrawal/` 提供[共享按量取物步骤](../../docs/storage.md#共享按量取物服务)，只生成调用插件名下的动作意图。选用哪种物品、需要多少、如何使用实收结果仍由各插件决定。

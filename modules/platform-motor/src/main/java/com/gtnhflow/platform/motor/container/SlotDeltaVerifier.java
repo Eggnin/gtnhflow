@@ -39,6 +39,7 @@ public final class SlotDeltaVerifier {
         private final Integer targetSlot;
         private final ItemKey expectedItem;
         private final long expectedUnits;
+        private final long targetBeforeUnits;
 
         public TransferExpectation(
             String direction,
@@ -46,11 +47,17 @@ public final class SlotDeltaVerifier {
             Integer targetSlot,
             ItemKey expectedItem,
             long expectedUnits) {
+            this(direction, sourceSlot, targetSlot, expectedItem, expectedUnits, 0);
+        }
+
+        TransferExpectation(String direction, Integer sourceSlot, Integer targetSlot, ItemKey expectedItem,
+            long expectedUnits, long targetBeforeUnits) {
             this.direction = direction == null ? MotorParameterKeys.DIR_WITHDRAW : direction;
             this.sourceSlot = sourceSlot;
             this.targetSlot = targetSlot;
             this.expectedItem = expectedItem;
             this.expectedUnits = Math.max(0L, expectedUnits);
+            this.targetBeforeUnits = targetBeforeUnits;
         }
 
         public String direction() {
@@ -172,8 +179,11 @@ public final class SlotDeltaVerifier {
             return verifySplit(half, src, item, units, source, container, inventory.equals(player),
                 beforeCursor, afterCursor, afterS32Rejection);
         }
-        if ((!place && !SlotSnapshot.occupied(src, item, units).equals(source.get(src)))
-            || (dst != null && !SlotSnapshot.empty(dst).equals(inventory.get(dst)))
+        long initial = expectation.targetBeforeUnits;
+        if (initial < 0 || initial > 0 && (!place || initial > 64 - units)
+            || (!place && !SlotSnapshot.occupied(src, item, units).equals(source.get(src)))
+            || (dst != null && !(initial == 0 ? SlotSnapshot.empty(dst)
+                : SlotSnapshot.occupied(dst, item, initial)).equals(inventory.get(dst)))
             || !(place ? SlotSnapshot.occupied(0, item, units) : SlotSnapshot.empty(0)).equals(beforeCursor)) {
             return conflict(MotorReasonCodes.SOURCE_MUTATION_CONFLICT, "来源、目标或光标前值与预期不符");
         }

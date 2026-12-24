@@ -9,7 +9,7 @@
 | 模块 | 唯一职责 | 严禁承担 | 主规格 |
 | --- | --- | --- | --- |
 | [platform-api](../modules/platform-api/README.md) | 公共与受限契约、不可变模型、门禁/UI/钩子接口 | 实现类、游戏对象、IO、业务概念 | [platform-core.md](../specs/platform-core.md) |
-| [platform-runtime](../modules/platform-runtime/README.md) | 会话、代次、唯一门禁执行器、锁与未决限制、分档配置/语言/按键 | 具体业务判断、发包点击 | [platform-core.md](../specs/platform-core.md) |
+| [platform-runtime](../modules/platform-runtime/README.md) | 会话、代次、唯一门禁执行器、锁与未决限制、共享按量取物步骤、分档配置/语言/按键 | 具体业务判断、发包点击 | [platform-core.md](../specs/platform-core.md) |
 | [platform-perception](../modules/platform-perception/README.md) | 被动证据、受控探测、WAILA/仓储适配、空间权限事实、稀疏拓扑 | 控制玩家、点击容器、选配方 | [platform-perception.md](../specs/platform-perception.md) |
 | [platform-motor](../modules/platform-motor/README.md) | 连续控制租约（寻路/转向）、原子交互、静默窗口核对、差异即停 | 自行授权、业务重试、主观归因 | [platform-motor.md](../specs/platform-motor.md) |
 | [platform-diagnostics](../modules/platform-diagnostics/README.md) | 两级异步黑匣子、分级快照压缩、证据归因、健康告警、中文摘要 | 读写游戏世界、调度或恢复任务 | [platform-diagnostics.md](../specs/platform-diagnostics.md) |
@@ -28,6 +28,7 @@
 | 谁能操作什么 | `runtime` 持有玩家分档授权 → `perception` 解析目标与区域事实 → 插件提供白名单 → `runtime` 在 `G02` 裁决 |
 | 缺少新鲜机器遥测怎么办 | `G04` 报 `EVIDENCE_STALE/UNKNOWN` → `runtime` 自动派生短生命周期只读探测步骤 → `perception` 消费探测许可完成后唤醒原步骤重过 `G01` |
 | 谁能发出物理动作 | `runtime` 在 `G07` 签发原子许可或连续租约 → `motor` 执行物理动作；`perception` 受限端口仅执行主动探测 |
+| 多个插件如何按量取物 | 插件选择已授权入口、数量及可选的背包落点 → `FlowPluginContext.withdrawals()` 按注册身份构造共享步骤 → 由原任务逐笔过门，核实实收后再交接 |
 | 槽位变化与预期不符 | `motor` 立即停手并提交前后事实 → `runtime` 挂起精确资源未决限制并处置任务 → `diagnostics` 仅用于复盘报告归因 |
 | UI 怎么触发动作与解除限制 | 当前没有游戏页面。未来由插件页面发 Command，插件向 `runtime` 提交意图。未决限制须由宿主工具栏或状态插槽向 `runtime` 发起显式核对与解除 |
 

@@ -45,14 +45,18 @@ class MachineCycleTest extends MachineFixture {
     private void runBatch(TargetRef machine, TargetRef in, TargetRef out, int model) {
         MachineCycle cycle = begin(machine, out);
         ActionRequest action = load(cycle, in);
-        assertTrue(plugin.rejectionReason(action).isPresent());
+        assertTrue(
+            plugin.rejectionReason(action)
+                .isPresent());
         cycle.settle(receipt(action, 0, ActionOutcomeState.PENDING));
         assertTrue(cycle.awaitingReceipt());
         assertEquals(singletonMap(iron, 2L), cycle.remaining());
         assertThrows(IllegalStateException.class, () -> load(cycle, in));
         cycle.settle(receipt(action, 2, ActionOutcomeState.CONFIRMED));
         cycle.settle(receipt(action, 2, ActionOutcomeState.CONFIRMED));
-        assertTrue(cycle.remaining().isEmpty());
+        assertTrue(
+            cycle.remaining()
+                .isEmpty());
         assertEquals(Phase.WAITING_FOR_START, cycle.phase());
         now += 10;
         cycle.observe(this, now);
@@ -80,7 +84,8 @@ class MachineCycleTest extends MachineFixture {
         plugin.bindMachine(root, ports, now);
         CraftPlan.Stage stage = plan(root).stages.get(0);
         inventory(output, SlotSnapshot.occupied(1, plate, 1));
-        assertThrows(IllegalStateException.class,
+        assertThrows(
+            IllegalStateException.class,
             () -> new MachineCycle(stage, id, generation, output, 1, this, now, now + 100));
     }
 

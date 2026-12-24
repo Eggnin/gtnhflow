@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -22,6 +23,7 @@ import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
@@ -33,7 +35,6 @@ import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.task.FlowPlugin;
 import com.gtnhflow.api.publicapi.task.FlowPluginContext;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
-import com.gtnhflow.feature.crafting.adapter.ChestProtocol;
 import com.gtnhflow.feature.crafting.adapter.GtMachineCatalog;
 import com.gtnhflow.feature.crafting.adapter.GtRecipeSource;
 import com.gtnhflow.feature.crafting.adapter.SingleMachineProtocol;
@@ -41,6 +42,7 @@ import com.gtnhflow.feature.crafting.core.executor.MachineOrderPlan;
 import com.gtnhflow.feature.crafting.core.executor.MachineOrderProgress;
 import com.gtnhflow.feature.crafting.core.executor.PreparationTask;
 import com.gtnhflow.feature.crafting.core.executor.SingleMachineTask;
+import com.gtnhflow.feature.crafting.core.executor.SupplyPlan;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineBinding;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineBindings;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineCatalog;
@@ -63,7 +65,9 @@ public final class CraftingPlugin implements FlowPlugin {
     private final MachineCatalog catalog;
     private MachineBindings bindings;
     private SingleMachineTask production;
+    private PreparationTask preparation;
     private MachineOrderPlan pendingOrder;
+    private SupplyPlan pendingSupply;
     private FlowPluginContext context;
     private CraftPlan preview;
     private PlanningInventory inventory;
@@ -122,10 +126,12 @@ public final class CraftingPlugin implements FlowPlugin {
 
     @Override
     public void onDisable() {
+        pendingSupply = null;
         pendingOrder = null;
         planner = null;
         indexedSession = null;
         production = null;
+        preparation = null;
         bindings = null;
         preview = null;
         inventory = null;
@@ -155,6 +161,7 @@ public final class CraftingPlugin implements FlowPlugin {
     }
 
     private void invalidateSelection() {
+        pendingSupply = null;
         pendingOrder = null;
         if (!context.taskKernel().activeTasks().isEmpty()) throw new IllegalStateException("请先核对正在执行的任务");
         preview = null;
@@ -231,12 +238,15 @@ public final class CraftingPlugin implements FlowPlugin {
     public TaskSnapshot submitMachineOrder(MachineOrderPlan order, long now, long deadline) {
         return bindingOperation(() -> {
             if (order == null || pendingOrder != order) throw new IllegalStateException("订单预览已失效，请重新核对");
+            SupplyPlan supply = pendingSupply;
             invalidateSelection();
             if (deadline <= now) throw new IllegalArgumentException("订单截止时间已过");
             Set<MachineStation> machines = new HashSet<>();
             for (CraftPlan.Stage stage : order.plan.stages) machines.add(stage.station.get());
             verifyMachines(order.plan, machines, now);
-            production = new SingleMachineTask(order, SingleMachineProtocol.open(), deadline);
+            if (supply != null) supply.recheck(context.worldPerception());
+            production = new SingleMachineTask(order, SingleMachineProtocol.open(), deadline,
+                supply, supply == null ? null : context.withdrawals());
             return context.taskKernel().submitTask(production);
         });
     }
@@ -282,10 +292,38 @@ public final class CraftingPlugin implements FlowPlugin {
         });
     }
 
+    public boolean supportsSource(TargetRef ref) {
+        requireActive();
+        return SupplyPlan.supported(context.worldPerception(), ref);
+    }
+
+    public List<SlotSnapshot> reservedBeforePickup() {
+        if (pendingSupply == null || pendingSupply.order != pendingOrder) throw new IllegalStateException("请重新预览");
+        return pendingSupply.before;
+    }
+
+    public String previewSupplied(TargetRef target, Material output, long amount, List<SlotSnapshot> bag, long now) {
+        return bindingOperation(() -> {
+            invalidateSelection();
+            Map<String, MachineStation> selected = bindings.select(Collections.singleton(target.position()), now);
+            MachineStation station = selected.values().iterator().next();
+            if (!station.controller.equals(target)) throw new IllegalStateException("机器实例已变化，请重新绑定");
+            RoutePolicy policy = new RoutePolicy(Collections.emptyList(), Collections.emptySet(), Collections.emptyMap(),
+                Collections.emptySet(), Collections.emptyMap(), Collections.emptyMap()).withMachines(selected);
+            SupplyPlan plan = SupplyPlan.preview(planner(), station, output, amount, bag, policy, context.worldPerception(), 4096);
+            pendingSupply = plan;
+            pendingOrder = plan.order;
+            report("SUPPLY_PREVIEW", "已核对备料与加工批次 " + plan.order.batchCount(), DiagSeverity.INFO);
+            return plan.describe();
+        });
+    }
+
     public TaskSnapshot startAt(TargetRef target, long now) {
         MachineOrderPlan order = pendingOrder;
-        if (order == null || order.batchCount() != 1 || !target.equals(order.plan.stages.get(0).station.get().controller)) {
+        if (order == null || (order.batchCount() != 1 && pendingSupply == null)
+            || !target.equals(order.plan.stages.get(0).station.get().controller)) {
             pendingOrder = null;
+            pendingSupply = null;
             throw refuse("STALE_PLAN", "请先在同一台机器上预览单批工序");
         }
         return submitMachineOrder(order, now, Math.addExact(now, 300_000_000_000L));
@@ -295,7 +333,8 @@ public final class CraftingPlugin implements FlowPlugin {
     public Optional<String> rejectionReason(ActionRequest request) {
         if (!ID.equals(request.pluginId())) return Optional.of("PLUGIN_MISMATCH");
         if (production != null && production.owns(request)) return Optional.empty();
-        return ChestProtocol.rejection(request);
+        if (preparation != null && preparation.owns(request)) return Optional.empty();
+        return Optional.of("UNSUPPORTED_CONTAINER");
     }
 
     public CraftPlan preview(Material target, long amount, RoutePolicy policy, int budget, long nowNanos) {
@@ -363,7 +402,7 @@ public final class CraftingPlugin implements FlowPlugin {
         if (!current.session.equals(before.session) || !current.dimension.equals(before.dimension)) {
             throw refuse("STALE_SESSION", "会话或维度已变化，请重新规划");
         }
-        List<StorageWithdrawalRequest> requests = new ArrayList<>();
+        List<SupplyPlan.Line> requests = new ArrayList<>();
         Set<Material> seen = new HashSet<>();
         for (Map.Entry<ResourceKey, Map<Material, Long>> source : selection.reservations.entrySet()) {
             ResourceKey key = source.getKey();
@@ -384,21 +423,23 @@ public final class CraftingPlugin implements FlowPlugin {
                 Material material = entry.getKey();
                 long quantity = entry.getValue();
                 if (material.isFluid() || !seen.add(material)) {
-                    throw refuse("UNSUPPORTED_TRANSFER", "当前仅支持单来源的整堆物品备料");
+                    throw refuse("UNSUPPORTED_TRANSFER", "同一物品须由一个已授权来源供足");
                 }
                 StorageWithdrawalRequest request = new StorageWithdrawalRequest(
                     live.targetRef(), live.stamp(), material.item().get(), quantity);
                 if (current.stock.get(key).getOrDefault(material, 0L) < quantity
                     || !request.matchesSelection(live, nowNanos, maxAgeMs)
-                    || (live.stamp().telemetrySource() == TelemetrySource.CONTAINER_SYNC
-                        && !request.uniqueWholeStackSlot(live, nowNanos, maxAgeMs).isPresent())) {
-                    throw refuse("STOCK_CHANGED", "库存不足或缺少唯一匹配的整堆来源");
+                    || live.stamp().telemetrySource() == TelemetrySource.CONTAINER_SYNC) {
+                    throw refuse("STOCK_CHANGED", "库存不足或窗口未关闭，请重新查看库存");
                 }
-                requests.add(request);
+                requests.add(new SupplyPlan.Line(request, context.worldPerception().storagePort(live.targetRef())
+                    .orElseThrow(() -> refuse("UNSUPPORTED_CONTAINER", "来源类型已失效")), Collections.emptyList()));
             }
         }
         if (requests.isEmpty()) throw refuse("NO_WITHDRAWAL", "没有可执行的备料步骤");
-        return context.taskKernel().submitTask(new PreparationTask(ID, requests, ChestProtocol.opening(), maxAgeMs, machines));
+        preparation = new PreparationTask(new TaskId(UUID.randomUUID().toString()),
+            ID, requests, context.withdrawals(), machines);
+        return context.taskKernel().submitTask(preparation);
     }
 
     private CraftingPlanner planner() {

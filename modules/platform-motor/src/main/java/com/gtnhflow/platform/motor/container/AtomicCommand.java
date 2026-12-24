@@ -81,8 +81,10 @@ final class AtomicCommand {
                 || MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction)) {
                 return targetAffected && coversPlayerKey(CURSOR);
             }
-            boolean carrier = MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction) || MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction);
-            if (MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction) || carrier) {
+            boolean carrier = MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction) || MotorParameterKeys.DIR_PICKUP_PLAYER.equals(direction)
+                || MotorParameterKeys.DIR_PICKUP_FOR_SPLIT.equals(direction);
+            if (MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction)
+                || MotorParameterKeys.DIR_SPLIT_TO_PLAYER.equals(direction) || carrier) {
                 // The open window is an exclusion lock only. The actual destination is in the backpack.
                 int slot = parseInt(parameters.get(carrier ? MotorParameterKeys.SOURCE_SLOT : MotorParameterKeys.TARGET_SLOT), -1);
                 return !targetAffected && coversPlayerKey(CURSOR) && slot >= 0 && slot < 36

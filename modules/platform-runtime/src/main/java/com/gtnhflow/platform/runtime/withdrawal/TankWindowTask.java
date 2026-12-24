@@ -1,4 +1,4 @@
-package com.gtnhflow.feature.storage.core;
+package com.gtnhflow.platform.runtime.withdrawal;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -39,12 +39,14 @@ import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
+import com.gtnhflow.api.publicapi.task.Withdrawal;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
 
 /**
  * GTNHRTS GtStorageTank's physical input and output, one authorized empty carrier per cycle.
  * A server-filled output must be accompanied by a matching tank loss before collection.
  */
-public final class TankWindowTask implements StorageTask {
+final class TankWindowTask implements Withdrawal {
 
     private enum Phase {
         MOVE,
@@ -59,7 +61,9 @@ public final class TankWindowTask implements StorageTask {
         CLOSE
     }
 
-    private final TaskId id = new TaskId("fill-" + UUID.randomUUID());
+    private final TaskId id;
+    private final String owner;
+    private final String prefix = "take-" + UUID.randomUUID() + "-";
     private final FluidWithdrawalRequest request;
     private final CarrierFill fill;
     private final StoragePort port;
@@ -73,8 +77,10 @@ public final class TankWindowTask implements StorageTask {
     private int input, output, destination, emptyCount;
     private long delivered, before, deadline, expected;
 
-    public TankWindowTask(FluidWithdrawalRequest request, CarrierFill fill, StoragePort port,
+    TankWindowTask(String owner, TaskId id, FluidWithdrawalRequest request, CarrierFill fill, StoragePort port,
         Map<String, String> opening) {
+        this.owner = owner;
+        this.id = id;
         this.request = request;
         this.port = port;
         network = port.kind() == StoragePort.Kind.TERMINAL || port.kind() == StoragePort.Kind.HANDHELD;
@@ -91,7 +97,7 @@ public final class TankWindowTask implements StorageTask {
 
     @Override
     public String pluginId() {
-        return WithdrawalTask.PLUGIN;
+        return owner;
     }
 
     @Override
@@ -137,7 +143,7 @@ public final class TankWindowTask implements StorageTask {
 
             @Override
             public String pluginId() {
-                return WithdrawalTask.PLUGIN;
+                return owner;
             }
 
             @Override
@@ -372,13 +378,13 @@ public final class TankWindowTask implements StorageTask {
                 .latestInventory(target, TelemetrySource.CLIENT_WORLD)
                 .orElse(null),
             view.nowMonotonicNanos(),
-            WithdrawalTask.DISPLAY_AGE_MS)) throw new IllegalStateException("储罐证据已变化");
+            WithdrawalService.DISPLAY_AGE_MS)) throw new IllegalStateException("储罐证据已变化");
         phase = next;
-        String name = next + "-" + ++step;
+        String name = prefix + next + "-" + ++step;
         EvidenceRequirement evidence = next == Phase.CLOSE ? EvidenceRequirement.NONE
             : new EvidenceRequirement(
                 Collections.emptySet(),
-                window == null ? WithdrawalTask.DISPLAY_AGE_MS : 5000,
+                window == null ? WithdrawalService.DISPLAY_AGE_MS : 5000,
                 window == null ? TelemetrySource.CLIENT_WORLD : TelemetrySource.CONTAINER_SYNC,
                 false);
         pending = new ActionRequest(

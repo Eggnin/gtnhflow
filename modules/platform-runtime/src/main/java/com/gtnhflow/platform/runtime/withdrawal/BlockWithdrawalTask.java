@@ -1,4 +1,4 @@
-package com.gtnhflow.feature.storage.core;
+package com.gtnhflow.platform.runtime.withdrawal;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -35,11 +35,15 @@ import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
+import com.gtnhflow.api.publicapi.task.Withdrawal;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
 
 /** One interaction per receipt. An unchanged client count or a missing packet never causes a resend. */
-public final class BlockWithdrawalTask implements StorageTask {
+final class BlockWithdrawalTask implements Withdrawal {
 
-    private final TaskId id = new TaskId("extract-" + UUID.randomUUID());
+    private final TaskId id;
+    private final String owner;
+    private final String prefix = "take-" + UUID.randomUUID() + "-";
     private final StoragePort port;
     private final TargetRef target;
     private final String adapter;
@@ -59,8 +63,10 @@ public final class BlockWithdrawalTask implements StorageTask {
         return waitForLook == 0 ? OptionalLong.empty() : OptionalLong.of(waitForLook);
     }
 
-    public BlockWithdrawalTask(StoragePort port, String adapter, StorageWithdrawalRequest item,
+    BlockWithdrawalTask(String owner, TaskId id, StoragePort port, String adapter, StorageWithdrawalRequest item,
         FluidWithdrawalRequest fluid, CarrierFill carrier) {
+        this.owner = owner;
+        this.id = id;
         if ((item == null) == (fluid == null) || (fluid == null) != (carrier == null)) {
             throw new IllegalArgumentException("需要一个取物或取液目标");
         }
@@ -83,7 +89,7 @@ public final class BlockWithdrawalTask implements StorageTask {
 
     @Override
     public String pluginId() {
-        return WithdrawalTask.PLUGIN;
+        return owner;
     }
 
     @Override
@@ -130,9 +136,9 @@ public final class BlockWithdrawalTask implements StorageTask {
             .orElse(null);
         return item != null
             ? new StorageWithdrawalRequest(target, expected, item.itemKey(), left)
-                .matchesSelection(current, now, WithdrawalTask.DISPLAY_AGE_MS)
+                .matchesSelection(current, now, WithdrawalService.DISPLAY_AGE_MS)
             : new FluidWithdrawalRequest(target, expected, fluid.fluidKey(), left)
-                .matches(current, now, WithdrawalTask.DISPLAY_AGE_MS);
+                .matches(current, now, WithdrawalService.DISPLAY_AGE_MS);
     }
 
     @Override
@@ -144,7 +150,7 @@ public final class BlockWithdrawalTask implements StorageTask {
 
             @Override
             public String pluginId() {
-                return WithdrawalTask.PLUGIN;
+                return owner;
             }
 
             @Override
@@ -231,7 +237,7 @@ public final class BlockWithdrawalTask implements StorageTask {
 
     private Optional<ActionRequest> issue(TaskExecutionView view, ActionKind kind, AccessCapability capability,
         Map<String, String> params) {
-        String name = kind.name() + "-" + (++step);
+        String name = prefix + kind.name() + "-" + (++step);
         pending = new ActionRequest(
             new ActionId(id.value() + "-" + name),
             id,
@@ -245,7 +251,7 @@ public final class BlockWithdrawalTask implements StorageTask {
             null,
             new EvidenceRequirement(
                 Collections.emptySet(),
-                WithdrawalTask.DISPLAY_AGE_MS,
+                WithdrawalService.DISPLAY_AGE_MS,
                 TelemetrySource.CLIENT_WORLD,
                 false),
             declaredResources(),

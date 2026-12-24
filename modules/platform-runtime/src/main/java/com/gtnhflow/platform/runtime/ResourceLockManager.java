@@ -75,14 +75,16 @@ public final class ResourceLockManager {
         }
         if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             String direction = request.parameters().get("operationDirection");
-            boolean fromPlayer = "PICKUP_CARRIER".equals(direction) || "PICKUP_PLAYER".equals(direction);
-            if ("FILL_CARRIER".equals(direction) || fromPlayer || "PLACE_IN_SLOT".equals(direction)
+            boolean fromPlayer = "PICKUP_CARRIER".equals(direction) || "PICKUP_PLAYER".equals(direction)
+                || "PICKUP_FOR_SPLIT".equals(direction);
+            boolean intoPlayer = "PLACE_FROM_CURSOR".equalsIgnoreCase(direction) || "SPLIT_TO_PLAYER".equals(direction);
+            if ("FILL_CARRIER".equals(direction) || fromPlayer || intoPlayer || "PLACE_IN_SLOT".equals(direction)
                 || "INSERT_CARRIER".equals(direction) || "RETURN_ONE_TO_INPUT".equals(direction)
-                || "TAKE_SINGLE".equals(direction) || "PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)
+                || "TAKE_SINGLE".equals(direction) || "PICKUP_TO_CURSOR".equalsIgnoreCase(direction)
                 || "PICKUP_HALF".equalsIgnoreCase(direction) || "RETURN_ONE_TO_SOURCE".equalsIgnoreCase(direction)) {
                 bindings.put(PLAYER_CURSOR, canonicalize(PLAYER_CURSOR));
             }
-            if ("PLACE_FROM_CURSOR".equalsIgnoreCase(direction) || fromPlayer) {
+            if (intoPlayer || fromPlayer) {
                 String raw = request.parameters().get(fromPlayer ? "sourceSlot" : "targetSlot");
                 if (raw != null) {
                     int slot = Integer.parseInt(raw.trim());
@@ -125,6 +127,8 @@ public final class ResourceLockManager {
                 break;
             case CONTAINER_CLICK:
                 if ("PLACE_FROM_CURSOR".equalsIgnoreCase(request.parameters().get("operationDirection"))
+                    || "SPLIT_TO_PLAYER".equals(request.parameters().get("operationDirection"))
+                    || "PICKUP_FOR_SPLIT".equals(request.parameters().get("operationDirection"))
                     || "PICKUP_PLAYER".equals(request.parameters().get("operationDirection"))
                     || "PICKUP_CARRIER".equals(request.parameters().get("operationDirection"))) {
                     // The open container is locked for identity only; this click targets a player slot.

@@ -58,7 +58,7 @@ public final class ClientEvents {
         Mc1710WorldProbeAccess world = new Mc1710WorldProbeAccess(clock);
         Mc1710MotorPlayerController player = new Mc1710MotorPlayerController(
             world.itemKeyAdapter()::fromItemStack,
-            StorageWiring.ENABLED,
+            StorageWiring.ENABLED || CraftingWiring.ENABLED,
             CraftingWiring.ENABLED);
         ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics, player.windowPresentation());
         OmniOcular.install(

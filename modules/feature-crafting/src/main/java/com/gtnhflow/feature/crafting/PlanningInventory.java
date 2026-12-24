@@ -18,7 +18,7 @@ import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
-import com.gtnhflow.feature.crafting.adapter.ChestProtocol;
+import com.gtnhflow.feature.crafting.core.executor.SupplyPlan;
 import com.gtnhflow.feature.crafting.core.planner.Material;
 
 /** Client-thread snapshot. Display totals are provisional and carry no physical slot mapping. */
@@ -43,11 +43,12 @@ final class PlanningInventory {
             TargetRef target = snapshot.targetRef();
             ResourceKey key = target.resourceKey();
             SnapshotStamp stamp = snapshot.stamp();
-            if (!ChestProtocol.supports(target)) {
+            if (!SupplyPlan.supported(world, target)) {
                 skipped.accept("UNSUPPORTED_CONTAINER", "跳过尚未接入备料的容器 " + target.position());
                 continue;
             }
-            boolean display = stamp.telemetrySource() == TelemetrySource.HOLO_CACHE;
+            boolean display = stamp.telemetrySource() == TelemetrySource.HOLO_CACHE
+                || stamp.telemetrySource() == TelemetrySource.CLIENT_WORLD;
             boolean synced = stamp.telemetrySource() == TelemetrySource.CONTAINER_SYNC && snapshot.slotOrderTrusted();
             if (!session.equals(target.sessionId()) || !session.equals(stamp.sessionId())
                 || !dimension.equals(target.dimensionId()) || !dimension.equals(stamp.dimensionId())

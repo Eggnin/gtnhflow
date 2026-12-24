@@ -1,10 +1,10 @@
-package com.gtnhflow.feature.storage.core;
+package com.gtnhflow.api.publicapi.task;
 
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.id.SessionId;
-import com.gtnhflow.api.publicapi.task.FlowTask;
 
-public interface StorageTask extends FlowTask {
+/** One serial transfer. Delivered counts only settled increases in the backpack. */
+public interface Withdrawal extends FlowTask {
 
     boolean expects(ActionRequest request);
 

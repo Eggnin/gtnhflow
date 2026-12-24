@@ -4,7 +4,7 @@
 
 默认构建提供[本地取物命令](storage.md#本地命令)。对准方块用 `/flowtake allow`，手持无线终端用 `/flowtake allow held`。查看库存后用 `/flowtake list` 选编号，`/flowtake take 3 16` 从编号 3 取 16 个，`/flowtake fill 5 1000` 从编号 5 取 1000 mB。`status`、`resume` 和 `cancel` 只处理取物插件自己的任务。实机验收待完成。
 
-启用自动合成时可用[单机命令](crafting.md#单机下单)。对准普通电力单机，用 `/flowcraft bind` 明确授权并绑定，`/flowcraft plan 1` 预览快捷栏第一格的整堆物品，`/flowcraft start` 确认开工。实机验收待完成。
+启用自动合成时可用[单机命令](crafting.md#单机下单)。用 `/flowcraft source` 授权仓库，对准普通电力单机用 `/flowcraft bind` 绑定设备。用 `/flowcraft auto 9 10` 按第 9 格的样品预览新增 10 件，或用 `/flowcraft plan 1` 预览第一格的整堆用料。`/flowcraft start` 确认开工。实机验收待完成。
 
 ## 自动交互时的界面
 

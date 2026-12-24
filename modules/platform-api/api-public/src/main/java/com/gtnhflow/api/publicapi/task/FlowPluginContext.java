@@ -18,6 +18,9 @@ public interface FlowPluginContext {
 
     TaskKernel taskKernel();
 
+    /** Builds transferable steps for this registration, without a dispatch or permission port. */
+    WithdrawalService withdrawals();
+
     /** Client-thread queries only. The returned object must not implement lifecycle or probe ports. */
     WorldPerception worldPerception();
 

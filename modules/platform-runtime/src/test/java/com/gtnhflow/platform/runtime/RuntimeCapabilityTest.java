@@ -38,12 +38,17 @@ import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
 import com.gtnhflow.api.publicapi.task.FlowPlugin;
 import com.gtnhflow.api.publicapi.task.FlowPluginContext;
 import com.gtnhflow.api.publicapi.task.TaskKernel;
 import com.gtnhflow.api.publicapi.task.TaskState;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
 
 final class RuntimeCapabilityTest {
 
@@ -101,6 +106,12 @@ final class RuntimeCapabilityTest {
     @Test
     void oldQueryReporterAndPreviewCannotFollowSameIdReload() {
         WorldPerception previous = plugin.worldPerception();
+        WithdrawalService withdrawals = plugin.withdrawals();
+        StorageWithdrawalRequest take =
+            new StorageWithdrawalRequest(target,
+                new SnapshotStamp(target.sessionId(), OVERWORLD,
+                    TelemetrySource.CLIENT_WORLD, 1, 1, 1),
+                new ItemKey("test:item", 0), 1);
         DiagnosticsReporter reporter = plugin.diagnosticsSink();
         assertFalse(reporter instanceof DiagnosticsSink);
         assertFalse(reporter instanceof AutoCloseable);
@@ -108,6 +119,7 @@ final class RuntimeCapabilityTest {
         FlowPluginContext current = h.registerSimplePlugin("local").capturedContext;
         assertReadOnly(current.worldPerception());
         assertThrows(IllegalStateException.class, previous::currentSessionId);
+        assertThrows(IllegalStateException.class, () -> withdrawals.take(id, take));
         assertThrows(IllegalStateException.class, () -> reporter.record(event().build()));
         assertThrows(IllegalStateException.class, () -> plugin.taskKernel().previewGates(open(), null));
         assertTrue(h.motor.executedPermits.isEmpty());
