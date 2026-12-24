@@ -29,6 +29,7 @@ import net.minecraftforge.fluids.FluidStack;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.NbtDigest;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 
 import cpw.mods.fml.common.registry.GameData;
 
@@ -40,6 +41,14 @@ import cpw.mods.fml.common.registry.GameData;
  * order and hashed with SHA-256 (specs/platform-core.md §1).
  */
 public final class Mc1710ItemKeyAdapter {
+
+    SlotSnapshot displaySlot(int index, ItemStack stack) {
+        if (stack == null) return SlotSnapshot.empty(index);
+        ItemKey key = fromItemStack(stack).orElse(null);
+        if (key == null || stack.stackSize < 0) return SlotSnapshot.unknown(index);
+        return stack.stackSize == 0 ? SlotSnapshot.zeroQuantity(index, key)
+            : SlotSnapshot.occupied(index, key, stack.stackSize);
+    }
 
     public Optional<ItemKey> fromItemStack(ItemStack stack) {
         if (stack == null || stack.getItem() == null) {

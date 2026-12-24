@@ -15,6 +15,9 @@ public interface WorldProbeAccess {
     /** Main-thread passive sampling only. Implementations must check VIEW before decoding contents. */
     default void syncClientVisibleInventories(WorldPerceptionService service) {}
 
+    /** Release any in-progress client decoding when leaving or switching a session. */
+    default void discardInventorySamples() {}
+
     Optional<BlockPos3> playerPosition();
 
     Optional<BlockPos3> crosshairBlockPosition();

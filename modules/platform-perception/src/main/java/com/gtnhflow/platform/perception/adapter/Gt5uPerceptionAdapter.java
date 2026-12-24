@@ -13,7 +13,6 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
 
-import com.google.common.collect.MapMaker;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.ItemKey;
@@ -66,17 +65,12 @@ public final class Gt5uPerceptionAdapter {
         return bridge.read(live -> live.machineToken(te), 0L);
     }
 
-    // Client-thread only. Weak keys compare by identity and never keep an unloaded machine alive.
-    // Assign serials instead of trusting identityHashCode to distinguish two instances of one model.
-    static final class MachineIdentities {
+    static String coverEndpoint(int side) {
+        return "gt_cover_side_" + side;
+    }
 
-        private final Map<Object, Integer> serials = new MapMaker().weakKeys().makeMap();
-        private int nextSerial;
-
-        long token(int modelId, Object machine) {
-            int serial = machine == null ? 0 : serials.computeIfAbsent(machine, ignored -> ++nextSerial);
-            return ((long) modelId << 32) | (serial & 0xffffffffL);
-        }
+    Map<String, Long> coverIdentities(TileEntity tile) {
+        return bridge.read(live -> live.coverIdentities(tile), Collections.emptyMap());
     }
 
     public Optional<PhysicalBlockInfo.ContainerCategory> classifyTileEntity(TileEntity te) {
@@ -129,7 +123,22 @@ public final class Gt5uPerceptionAdapter {
 
     private static final class LiveGt5uBridge {
 
-        private final MachineIdentities identities = new MachineIdentities();
+        private final ComponentIdentities identities = new ComponentIdentities();
+
+        // GTNHRTS ItemHolderStock keeps independent inventories on the six faces of a host.
+        // Inspect only part identity here. The contents require their own endpoint's VIEW grant.
+        private Map<String, Long> coverIdentities(TileEntity tile) {
+            if (!(tile instanceof ICoverable) || tile.isInvalid()) return Collections.emptyMap();
+            Map<String, Long> result = null;
+            for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
+                Cover cover = ((ICoverable) tile).getCoverAtSide(side);
+                if (cover instanceof CoverChest) {
+                    if (result == null) result = new LinkedHashMap<>();
+                    result.put(coverEndpoint(side.ordinal()), identities.token(side.ordinal(), cover));
+                }
+            }
+            return result == null ? Collections.emptyMap() : result;
+        }
 
         private long machineToken(TileEntity te) {
             if (!(te instanceof IGregTechTileEntity)) {
@@ -259,26 +268,15 @@ public final class Gt5uPerceptionAdapter {
                 }
                 CoverChest holder = (CoverChest) cover;
                 IItemHandler handler = holder.getItems();
-                if (handler == null) {
-                    continue;
-                }
                 int expectedSlots = holder.getSlotCount();
-                int actualSlots = handler.getSlots();
+                int actualSlots = handler == null ? 0 : handler.getSlots();
                 if (actualSlots <= 0 || actualSlots != expectedSlots) {
+                    result.put(side.ordinal(), Collections.singletonList(SlotSnapshot.unknown(0)));
                     continue;
                 }
                 List<SlotSnapshot> slots = new ArrayList<SlotSnapshot>(actualSlots);
                 for (int i = 0; i < actualSlots; i++) {
-                    ItemStack stack = handler.getStackInSlot(i);
-                    if (stack == null || stack.getItem() == null) {
-                        slots.add(SlotSnapshot.empty(i));
-                    } else if (stack.stackSize <= 0) {
-                        ItemKey key = keyAdapter.fromItemStack(stack).orElse(null);
-                        slots.add(key == null ? SlotSnapshot.unknown(i) : SlotSnapshot.zeroQuantity(i, key));
-                    } else {
-                        ItemKey key = keyAdapter.fromItemStack(stack).orElse(null);
-                        slots.add(key == null ? SlotSnapshot.unknown(i) : SlotSnapshot.occupied(i, key, stack.stackSize));
-                    }
+                    slots.add(keyAdapter.displaySlot(i, handler.getStackInSlot(i)));
                 }
                 result.put(Integer.valueOf(side.ordinal()), Collections.unmodifiableList(slots));
             }

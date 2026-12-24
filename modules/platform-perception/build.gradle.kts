@@ -36,6 +36,7 @@ val gt5uVersion = providers.gradleProperty("gt5uVersion").get()
 val modularUiVersion = providers.gradleProperty("modularUiVersion").get()
 val modularUi2Version = providers.gradleProperty("modularUi2Version").get()
 val ae2Version = providers.gradleProperty("ae2Version").get()
+val neiVersion = providers.gradleProperty("neiVersion").get()
 val ae2fcVersion = providers.gradleProperty("ae2fcVersion").get()
 val storageDrawersVersion = providers.gradleProperty("storageDrawersVersion").get()
 val jabbaVersion = providers.gradleProperty("jabbaVersion").get()
@@ -56,7 +57,10 @@ dependencies {
     compileOnly("com.github.GTNewHorizons:GT5-Unofficial:$gt5uVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:ModularUI:$modularUiVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:ModularUI2:$modularUi2Version:dev") { isTransitive = false }
-    compileOnly("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:$ae2Version:dev") { isTransitive = false }
+    val ae2 = "com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:$ae2Version:dev"
+    compileOnly(ae2) { isTransitive = false }
+    // GuiMEMonitorable inherits the NEI GUI handler interface.
+    compileOnly("com.github.GTNewHorizons:NotEnoughItems:$neiVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:AE2FluidCraft-Rework:$ae2fcVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:StorageDrawers:$storageDrawersVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:Jabba:$jabbaVersion:dev") { isTransitive = false }
@@ -67,6 +71,7 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:$junitVersion"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation(rfgMcClasspath)
+    testImplementation(ae2) { isTransitive = false }
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

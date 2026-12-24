@@ -406,8 +406,8 @@ public final class EvidenceTierStore {
     /**
      * Returns deduplicated inventory snapshots in {@code dimensionId}:
      * <ul>
-     *   <li>Shared physical resources (same {@link ResourceKey}, e.g. double chest halves or proven
-     *       same AE2 network) emit only ONE authoritative snapshot.</li>
+     *   <li>Aliases of the same inventory emit one snapshot. Independent attachments retain their
+     *       own snapshots and still share the host's physical lock.</li>
      *   <li>Unproven AE2 terminals stay distinct. Only the stock summary combines their item-wise maxima.</li>
      * </ul>
      */
@@ -466,7 +466,7 @@ public final class EvidenceTierStore {
 
         for (StoredInventory entry : eligible) {
             Optional<String> sharedGroup = entry.physical.sharedBackingGroupId();
-            if (sharedGroup.isPresent()) {
+            if (sharedGroup.isPresent() && !entry.independentEndpoint()) {
                 StoredInventory existing = bySharedGroup.get(sharedGroup.get());
                 if (existing == null) {
                     bySharedGroup.put(sharedGroup.get(), entry);
@@ -494,7 +494,8 @@ public final class EvidenceTierStore {
         for (StoredInventory source : finalSources) {
             countedResources.add(source.physical.resourceKey());
             PhysicalBlockInfo.ContainerCategory cat = source.physical.blockInfo().category();
-            boolean independent = cat == PhysicalBlockInfo.ContainerCategory.NORMAL_CHEST
+            boolean independent = source.independentEndpoint()
+                || cat == PhysicalBlockInfo.ContainerCategory.NORMAL_CHEST
                 || cat == PhysicalBlockInfo.ContainerCategory.TRAPPED_CHEST
                 || cat == PhysicalBlockInfo.ContainerCategory.LOCAL_CHEST
                 || cat == PhysicalBlockInfo.ContainerCategory.DIRECT_STORAGE;
@@ -722,6 +723,7 @@ public final class EvidenceTierStore {
         collectCoordsForDimension(holoInventoryBucket, dimensionId, allCoords);
 
         Map<ResourceKey, StoredInventory> byResourceKey = new LinkedHashMap<ResourceKey, StoredInventory>();
+        List<StoredInventory> attachments = new ArrayList<>();
 
         for (CoordKey key : allCoords) {
             if (!worldAccess.isChunkLoaded(dimensionId, key.position.x(), key.position.z())) {
@@ -756,6 +758,12 @@ public final class EvidenceTierStore {
             }
             StoredInventory updated = new StoredInventory(candidate.snapshot, resolved);
 
+            // CoordKey already selected exactly one evidence tier for this physical face.
+            if (updated.independentEndpoint()) {
+                attachments.add(updated);
+                continue;
+            }
+
             StoredInventory existing = byResourceKey.get(resKey);
             if (existing == null) {
                 byResourceKey.put(resKey, updated);
@@ -766,7 +774,9 @@ public final class EvidenceTierStore {
 
         // Preserve each unproven terminal as a distinct candidate. Stock aggregation below
         // compares per-item maxima across those views and never adds their overlapping counts.
-        return new ArrayList<>(byResourceKey.values());
+        List<StoredInventory> result = new ArrayList<>(byResourceKey.values());
+        result.addAll(attachments);
+        return result;
     }
 
     private StoredInventory validInventoryOrNull(
@@ -819,13 +829,16 @@ public final class EvidenceTierStore {
     }
 
     /**
-     * Higher trust tier wins (authoritative CONTAINER_SYNC > CLIENT_WORLD > HOLO_CACHE); within
-     * the same tier, newer capture timestamp wins (older cache never overrides newer sync).
+     * CONTAINER_SYNC always wins. For a local chest the two client estimates can arrive in
+     * either order as the player opens and closes the window. Compare those by capture time.
      */
     private static StoredInventory pickHigherPriority(StoredInventory a, StoredInventory b) {
         int rankA = inventoryTrustRank(a.snapshot.stamp().telemetrySource());
         int rankB = inventoryTrustRank(b.snapshot.stamp().telemetrySource());
-        if (rankA != rankB) {
+        boolean localEstimates = a.physical.blockInfo().category() == PhysicalBlockInfo.ContainerCategory.LOCAL_CHEST
+            && b.physical.blockInfo().category() == PhysicalBlockInfo.ContainerCategory.LOCAL_CHEST
+            && !a.snapshot.slotOrderTrusted() && !b.snapshot.slotOrderTrusted();
+        if (rankA != rankB && !localEstimates) {
             return rankA > rankB ? a : b;
         }
         long tsA = a.snapshot.stamp().capturedAtMonotonicNanos();
@@ -965,6 +978,7 @@ public final class EvidenceTierStore {
 
         private final long token;
         private final long partnerToken;
+        private final Map<String, Long> endpoints;
         private final ResourceKey resourceKey;
         private final List<BlockPos3> footprint;
         private final long instanceVersion;
@@ -972,6 +986,7 @@ public final class EvidenceTierStore {
         private TrackedBlockIdentity(PhysicalContainerResolver.ResolvedPhysicalResource physical, long version) {
             token = physical.blockInfo().instanceToken();
             partnerToken = physical.partnerToken();
+            endpoints = physical.blockInfo().independentStorageEndpoints();
             resourceKey = physical.resourceKey();
             footprint = physical.footprintBlocks();
             instanceVersion = version;
@@ -979,6 +994,7 @@ public final class EvidenceTierStore {
 
         private boolean matches(PhysicalContainerResolver.ResolvedPhysicalResource physical) {
             return token == physical.blockInfo().instanceToken() && partnerToken == physical.partnerToken()
+                && endpoints.equals(physical.blockInfo().independentStorageEndpoints())
                 && resourceKey.equals(physical.resourceKey());
         }
     }
@@ -987,6 +1003,11 @@ public final class EvidenceTierStore {
 
         private final ContainerInventorySnapshot snapshot;
         private final PhysicalContainerResolver.ResolvedPhysicalResource physical;
+
+        private boolean independentEndpoint() {
+            return snapshot.targetRef().endpointId().filter(physical.blockInfo().independentStorageEndpoints()::containsKey)
+                .isPresent();
+        }
 
         private StoredInventory(
             ContainerInventorySnapshot snapshot,

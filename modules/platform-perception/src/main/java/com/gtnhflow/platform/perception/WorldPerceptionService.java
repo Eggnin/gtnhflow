@@ -1,5 +1,7 @@
 package com.gtnhflow.platform.perception;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +35,7 @@ import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.perception.SpatialAccessDecision;
+import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.service.ConfigScope;
@@ -96,7 +99,10 @@ public final class WorldPerceptionService
             case LOCAL_CHEST:
                 break;
             case AE2_TERMINAL:
-                return "终端未提供可核实的网络库存，暂不能查看";
+                if (!isAdapterAvailable("ae2_terminal_inventory")) {
+                    return "终端库存读取不可用，请检查模组版本与感知诊断";
+                }
+                break;
             default:
                 return "未识别独立存储或缺少安全的只读接口";
         }
@@ -104,6 +110,9 @@ public final class WorldPerceptionService
             AccessCapability.VIEW, cell -> true);
         if (!decision.allowed()) return "查看受区域或目标规则限制";
         changeView.accept(ref, true);
+        if (info.category() == PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL) {
+            return canView(ref) ? "本次已允许查看，请打开此终端以读取库存估算" : "未能授权此终端";
+        }
         return canView(ref) ? "本次已允许查看，等待客户端同步" : "已授权此半箱，请另选另一半授权";
     }
 
@@ -214,6 +223,32 @@ public final class WorldPerceptionService
         return evidenceStore.knownInventories(dimensionId, this::canView);
     }
 
+    /**
+     * Read-only host query for a requested amount in the current dimension. Each result is an
+     * alternative, never a batch. Filter access before merging physical aliases so a view-only
+     * entrance cannot hide a usable one. The caller still needs a supported protocol and G01-G07.
+     */
+    public List<StorageWithdrawalRequest> windowWithdrawalCandidates(ItemKey item, long quantity, long maxAgeMs) {
+        Objects.requireNonNull(item, "item");
+        if (quantity <= 0 || maxAgeMs <= 0) {
+            throw new IllegalArgumentException("需要正数的取物数量和库存有效期");
+        }
+        DimensionId dimension = currentDimensionId();
+        if (dimension == null) return Collections.emptyList();
+        List<ContainerInventorySnapshot> inventories = evidenceStore.knownInventories(dimension, target ->
+            canView(target) && evaluateSpatialAccess(target, AccessCapability.OPEN).allowed()
+                && evaluateSpatialAccess(target, AccessCapability.EXTRACT).allowed());
+        long now = clock.monotonicNanos();
+        List<StorageWithdrawalRequest> matches = new ArrayList<>();
+        for (ContainerInventorySnapshot source : inventories) {
+            StorageWithdrawalRequest request = new StorageWithdrawalRequest(source.targetRef(), source.stamp(), item, quantity);
+            if (!request.matchesSelection(source, now, maxAgeMs)) continue;
+            if (source.slotOrderTrusted() && !request.uniqueWholeStackSlot(source, now, maxAgeMs).isPresent()) continue;
+            matches.add(request);
+        }
+        return Collections.unmodifiableList(matches);
+    }
+
     @Override
     public Optional<SparseTopologySnapshot> latestTopology(DimensionId dimensionId, BlockPos3 center, int radius) {
         if (currentSessionId() == null || !currentDimensionId().equals(dimensionId)) {
@@ -304,6 +339,7 @@ public final class WorldPerceptionService
         }
         topologyCache.invalidateForSessionChange();
         probeController.invalidateForSessionChange(newSessionId, newDimensionId);
+        worldAccess.discardInventorySamples();
     }
 
     @Override
@@ -387,6 +423,14 @@ public final class WorldPerceptionService
             itemSlots,
             fluidSlots,
             clock.monotonicNanos());
+    }
+
+    /** Recheck the selected instance and VIEW after decoding an already visible client window. */
+    public Optional<ContainerInventorySnapshot> ingestVisibleInventory(
+        TargetRef target, List<SlotSnapshot> items, List<FluidSlotSnapshot> fluids) {
+        if (!evidenceStore.isCurrent(target) || !canView(target)) return Optional.empty();
+        return ingestClientWorldInventory(target.dimensionId(), target.position(),
+            target.endpointId().orElse(null), items, fluids);
     }
 
     public Optional<ContainerInventorySnapshot> ingestAuthoritativeContainerSync(

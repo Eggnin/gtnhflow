@@ -50,6 +50,8 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     private final Gt5uPerceptionAdapter gt5uAdapter;
     private final StorageDrawersAndJabbaAdapter storageDrawersAndJabbaAdapter;
     private final Ae2PerceptionAdapter ae2Adapter;
+    private final Ae2TerminalInventoryAdapter terminalInventory = new Ae2TerminalInventoryAdapter();
+    private final IronChestWindowAdapter chestWindow = new IronChestWindowAdapter();
     private final StandaloneTankAdapter tanks;
 
     private final Map<String, Supplier<PerceptionAdapterStatus>> adapterStatuses = new LinkedHashMap<>();
@@ -70,6 +72,8 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         registerStatus(storageDrawersAndJabbaAdapter::drawersStatus);
         registerStatus(storageDrawersAndJabbaAdapter::jabbaStatus);
         registerStatus(ae2Adapter::status);
+        registerStatus(terminalInventory::status);
+        registerStatus(chestWindow::status);
         tanks = new StandaloneTankAdapter(this::registerStatus);
     }
 
@@ -219,8 +223,10 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
 
         TileEntity te = world.getTileEntity(pos.x(), pos.y(), pos.z());
         String tileTypeId = (te != null && !te.isInvalid()) ? wailaAdapter.extractTileEntityRegistrationId(te) : "";
-        long instanceToken = computeInstanceToken(block, meta, te);
-        PhysicalBlockInfo.ContainerCategory category = classifyContainerCategory(block, te);
+        long terminal = ae2Adapter.terminalToken(te);
+        long instanceToken = computeInstanceToken(block, meta, te) ^ Long.rotateLeft(terminal, 16);
+        PhysicalBlockInfo.ContainerCategory category = terminal != 0L
+            ? PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL : classifyContainerCategory(block, te);
         String provenAe2NetId = (category == PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL && te != null)
             ? ae2Adapter.provenNetworkId(te).orElse(null)
             : null;
@@ -236,6 +242,7 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
                 .category(category)
                 .provenAe2NetworkId(provenAe2NetId)
                 .adjacentSharedNetworkBus(adjacentStorageBus)
+                .independentStorageEndpoints(gt5uAdapter.coverIdentities(te))
                 .topologyState(topoState)
                 .build());
     }
@@ -268,6 +275,11 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     private int displayPollTicks;
     private com.gtnhflow.api.publicapi.id.SessionId sampledSession;
 
+    @Override
+    public void discardInventorySamples() {
+        terminalInventory.discard();
+    }
+
     /**
      * Synchronizes passive client-visible HoloInventory display cache and direct client-synced
      * containers (GT digital chests/tanks, StorageDrawers, JABBA barrels) into
@@ -281,6 +293,9 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         if (world == null) {
             return;
         }
+
+        terminalInventory.sample(currentClient(), perceptionService, ae2Adapter, itemKeyAdapter);
+        chestWindow.sample(currentClient(), perceptionService, itemKeyAdapter);
 
         // 1. Ingest HoloInventory display-only cache (always slotOrderTrusted = false).
         boolean baseline = !perceptionService.currentSessionId().equals(sampledSession);
@@ -335,6 +350,11 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
             if (!isChunkLoaded(dim, pos.x(), pos.z()) || world.getTileEntity(pos.x(), pos.y(), pos.z()) != te) {
                 continue;
             }
+            // An endpoint may be granted even when the base tile is denied by default.
+            Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(
+                te, side -> perceptionService.maySampleInventory(dim, pos, Gt5uPerceptionAdapter.coverEndpoint(side)));
+            coverChests.forEach((side, slots) -> perceptionService.ingestClientWorldInventory(
+                dim, pos, Gt5uPerceptionAdapter.coverEndpoint(side), slots, java.util.Collections.emptyList()));
             if (!perceptionService.maySampleInventory(dim, pos, null)) {
                 continue;
             }
@@ -363,18 +383,6 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
                     null,
                     drawerOrBarrel.get(),
                     java.util.Collections.<FluidSlotSnapshot>emptyList());
-                continue;
-            }
-
-            Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(
-                te, side -> perceptionService.maySampleInventory(dim, pos, "gt_cover_side_" + side));
-            for (Map.Entry<Integer, List<SlotSnapshot>> coverEntry : coverChests.entrySet()) {
-                perceptionService.ingestClientWorldInventory(
-                    dim,
-                    pos,
-                    "gt_cover_side_" + coverEntry.getKey(),
-                    coverEntry.getValue(),
-                    java.util.Collections.<FluidSlotSnapshot>emptyList());
             }
         }
     }
@@ -390,9 +398,6 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         }
         if (te == null || te.isInvalid()) {
             return PhysicalBlockInfo.ContainerCategory.NONE;
-        }
-        if (ae2Adapter.isTerminalHost(te)) {
-            return PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL;
         }
         Optional<PhysicalBlockInfo.ContainerCategory> gtCategory = gt5uAdapter.classifyTileEntity(te);
         if (gtCategory.isPresent()) {

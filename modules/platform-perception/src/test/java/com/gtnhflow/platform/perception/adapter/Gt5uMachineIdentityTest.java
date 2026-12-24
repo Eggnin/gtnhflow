@@ -7,7 +7,7 @@ final class Gt5uMachineIdentityTest {
 
     @Test
     void sameHostDistinguishesModelAndInstanceEvenForEqualObjects() {
-        Gt5uPerceptionAdapter.MachineIdentities ids = new Gt5uPerceptionAdapter.MachineIdentities();
+        ComponentIdentities ids = new ComponentIdentities();
         Object machine = new String("same");
         long first = ids.token(42, machine);
         Assertions.assertNotEquals(first, ids.token(43, machine));

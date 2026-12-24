@@ -8,7 +8,9 @@ import net.minecraftforge.common.util.ForgeDirection;
 
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 
+import appeng.api.implementations.tiles.IMEChest;
 import appeng.api.parts.IPart;
+import appeng.api.storage.ITerminalHost;
 import appeng.parts.reporting.AbstractPartTerminal;
 import appeng.tile.networking.TileCableBus;
 
@@ -39,10 +41,11 @@ public final class Ae2PerceptionAdapter {
     }
 
     public boolean isTerminalHost(TileEntity te) {
-        if (!isAvailable() || te == null) {
-            return false;
-        }
-        return bridge.read(live -> live.hasTerminalPart(te), false);
+        return terminalToken(te) != 0L;
+    }
+
+    long terminalToken(TileEntity tile) {
+        return tile == null || tile.isInvalid() ? 0L : bridge.read(live -> live.terminalToken(tile), 0L);
     }
 
     /**
@@ -68,23 +71,32 @@ public final class Ae2PerceptionAdapter {
 
     private static final class LiveAe2Bridge {
 
+        private final ComponentIdentities identities = new ComponentIdentities();
+
         private LiveAe2Bridge() {
             TileCableBus.class.getName();
             AbstractPartTerminal.class.getName();
         }
 
-        private boolean hasTerminalPart(TileEntity te) {
+        private long terminalToken(TileEntity te) {
+            // Binding the concrete powered tile would also load optional power integrations.
+            if (te instanceof IMEChest && te instanceof ITerminalHost) {
+                return identities.token(0, te);
+            }
             if (!(te instanceof TileCableBus)) {
-                return false;
+                return 0L;
             }
             TileCableBus bus = (TileCableBus) te;
+            long token = 0L;
             for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
                 IPart part = bus.getPart(side);
                 if (part instanceof AbstractPartTerminal) {
-                    return true;
+                    // A temporary VIEW grant is block-scoped. Never extend it to a second port.
+                    if (token != 0L) return 0L;
+                    token = identities.token(side.ordinal() + 1, part);
                 }
             }
-            return false;
+            return token;
         }
 
         private boolean detectAdjacentStorageBus(World world, BlockPos3 pos) {

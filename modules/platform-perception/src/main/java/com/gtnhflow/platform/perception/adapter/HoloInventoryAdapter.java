@@ -14,7 +14,6 @@ import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
-import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 
 import net.dries007.holoInventory.client.Renderer;
@@ -152,19 +151,7 @@ public final class HoloInventoryAdapter {
         private static List<SlotSnapshot> convertStacks(ItemStack[] stacks, Mc1710ItemKeyAdapter keyAdapter) {
             List<SlotSnapshot> slots = new ArrayList<SlotSnapshot>(stacks.length);
             for (int i = 0; i < stacks.length; i++) {
-                ItemStack stack = stacks[i];
-                if (stack == null || stack.getItem() == null) {
-                    slots.add(SlotSnapshot.empty(i));
-                    continue;
-                }
-                ItemKey key = keyAdapter.fromItemStack(stack).orElse(null);
-                if (key == null) {
-                    slots.add(SlotSnapshot.unknown(i));
-                } else if (stack.stackSize <= 0) {
-                    slots.add(SlotSnapshot.zeroQuantity(i, key));
-                } else {
-                    slots.add(SlotSnapshot.occupied(i, key, stack.stackSize));
-                }
+                slots.add(keyAdapter.displaySlot(i, stacks[i]));
             }
             return slots;
         }

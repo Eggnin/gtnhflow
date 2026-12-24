@@ -1,5 +1,8 @@
 package com.gtnhflow.platform.perception;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -34,6 +37,7 @@ public final class PhysicalBlockInfo {
     private final String provenAe2NetworkId;
     private final boolean adjacentSharedNetworkBus;
     private final String sharedStorageGroupId;
+    private final Map<String, Long> independentStorageEndpoints;
     private final BlockTopologyState topologyState;
 
     private PhysicalBlockInfo(Builder builder) {
@@ -47,6 +51,8 @@ public final class PhysicalBlockInfo {
         this.provenAe2NetworkId = normalizeOptional(builder.provenAe2NetworkId);
         this.adjacentSharedNetworkBus = builder.adjacentSharedNetworkBus;
         this.sharedStorageGroupId = normalizeOptional(builder.sharedStorageGroupId);
+        this.independentStorageEndpoints = builder.independentStorageEndpoints.isEmpty() ? Collections.emptyMap()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(builder.independentStorageEndpoints));
         this.topologyState = Objects.requireNonNull(builder.topologyState, "topologyState");
     }
 
@@ -98,6 +104,11 @@ public final class PhysicalBlockInfo {
         return Optional.ofNullable(sharedStorageGroupId);
     }
 
+    /** Physically separate inventories attached to this host, indexed by endpoint and instance. */
+    public Map<String, Long> independentStorageEndpoints() {
+        return independentStorageEndpoints;
+    }
+
     public BlockTopologyState topologyState() {
         return topologyState;
     }
@@ -129,6 +140,7 @@ public final class PhysicalBlockInfo {
             && Objects.equals(connectedChestPartner, other.connectedChestPartner)
             && Objects.equals(provenAe2NetworkId, other.provenAe2NetworkId)
             && Objects.equals(sharedStorageGroupId, other.sharedStorageGroupId)
+            && independentStorageEndpoints.equals(other.independentStorageEndpoints)
             && topologyState == other.topologyState;
     }
 
@@ -145,6 +157,7 @@ public final class PhysicalBlockInfo {
             provenAe2NetworkId,
             adjacentSharedNetworkBus,
             sharedStorageGroupId,
+            independentStorageEndpoints,
             topologyState);
     }
 
@@ -160,6 +173,7 @@ public final class PhysicalBlockInfo {
         private String provenAe2NetworkId;
         private boolean adjacentSharedNetworkBus;
         private String sharedStorageGroupId;
+        private Map<String, Long> independentStorageEndpoints = Collections.emptyMap();
         private BlockTopologyState topologyState = BlockTopologyState.SOLID;
 
         private Builder(BlockPos3 position) {
@@ -208,6 +222,11 @@ public final class PhysicalBlockInfo {
 
         public Builder sharedStorageGroupId(String value) {
             this.sharedStorageGroupId = value;
+            return this;
+        }
+
+        public Builder independentStorageEndpoints(Map<String, Long> endpoints) {
+            this.independentStorageEndpoints = Objects.requireNonNull(endpoints);
             return this;
         }
 
