@@ -304,6 +304,14 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     }
 
     @Override
+    public Map<Integer, Integer> backingSlots(int windowId, TargetRef target) {
+        EntityPlayerSP player = mc().thePlayer;
+        if (player == null || player.openContainer == null || player.openContainer.windowId != windowId
+            || !supportsProtocolAdapter(ModularUiProtocolAdapter.ADAPTER_ID)) return Collections.emptyMap();
+        return ModularUiProtocolAdapter.backingSlots(player.openContainer, target.position());
+    }
+
+    @Override
     public List<SlotSnapshot> readPlayerInventorySlots() {
         EntityPlayerSP p = mc().thePlayer;
         if (p == null || p.inventory == null || p.inventory.mainInventory == null) {

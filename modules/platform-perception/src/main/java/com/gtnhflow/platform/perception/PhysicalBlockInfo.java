@@ -30,6 +30,7 @@ public final class PhysicalBlockInfo {
     private final BlockPos3 position;
     private final String blockRegistryName;
     private final int blockMeta;
+    private final int componentId;
     private final String tileTypeId;
     private final long instanceToken;
     private final ContainerCategory category;
@@ -44,6 +45,7 @@ public final class PhysicalBlockInfo {
         this.position = Objects.requireNonNull(builder.position, "position");
         this.blockRegistryName = builder.blockRegistryName == null ? "" : builder.blockRegistryName.trim();
         this.blockMeta = Math.max(0, builder.blockMeta);
+        this.componentId = builder.componentId;
         this.tileTypeId = builder.tileTypeId == null ? "" : builder.tileTypeId.trim();
         this.instanceToken = builder.instanceToken;
         this.category = Objects.requireNonNull(builder.category, "category");
@@ -70,6 +72,11 @@ public final class PhysicalBlockInfo {
 
     public int blockMeta() {
         return blockMeta;
+    }
+
+    /** Positive client-visible component model, zero when the local instance cannot identify it. */
+    public int componentId() {
+        return componentId;
     }
 
     public String tileTypeId() {
@@ -131,6 +138,7 @@ public final class PhysicalBlockInfo {
         }
         PhysicalBlockInfo other = (PhysicalBlockInfo) o;
         return blockMeta == other.blockMeta
+            && componentId == other.componentId
             && instanceToken == other.instanceToken
             && adjacentSharedNetworkBus == other.adjacentSharedNetworkBus
             && position.equals(other.position)
@@ -150,6 +158,7 @@ public final class PhysicalBlockInfo {
             position,
             blockRegistryName,
             blockMeta,
+            componentId,
             tileTypeId,
             instanceToken,
             category,
@@ -166,6 +175,7 @@ public final class PhysicalBlockInfo {
         private final BlockPos3 position;
         private String blockRegistryName = "";
         private int blockMeta;
+        private int componentId;
         private String tileTypeId = "";
         private long instanceToken = 1L;
         private ContainerCategory category = ContainerCategory.NONE;
@@ -187,6 +197,11 @@ public final class PhysicalBlockInfo {
 
         public Builder blockMeta(int value) {
             this.blockMeta = value;
+            return this;
+        }
+
+        public Builder componentId(int value) {
+            this.componentId = Math.max(0, value);
             return this;
         }
 

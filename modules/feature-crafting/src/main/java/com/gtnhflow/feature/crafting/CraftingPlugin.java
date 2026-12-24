@@ -1,6 +1,7 @@
 package com.gtnhflow.feature.crafting;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.gtnhflow.api.publicapi.action.AccessCapability;
@@ -15,11 +17,16 @@ import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsReporter;
+import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.model.SlotPresence;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
@@ -28,7 +35,10 @@ import com.gtnhflow.api.publicapi.task.FlowPluginContext;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.feature.crafting.adapter.ChestProtocol;
 import com.gtnhflow.feature.crafting.adapter.GtMachineCatalog;
+import com.gtnhflow.feature.crafting.adapter.GtRecipeSource;
+import com.gtnhflow.feature.crafting.adapter.SingleMachineProtocol;
 import com.gtnhflow.feature.crafting.core.executor.PreparationTask;
+import com.gtnhflow.feature.crafting.core.executor.SingleMachineTask;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineBinding;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineBindings;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineCatalog;
@@ -42,14 +52,25 @@ import com.gtnhflow.feature.crafting.core.planner.RoutePolicy;
 public final class CraftingPlugin implements FlowPlugin {
 
     private static final String ID = "feature-crafting";
-    private final CraftingPlanner planner;
+    private final Function<DiagnosticsReporter, CraftingPlanner> recipeSource;
+    private CraftingPlanner planner;
+    private SessionId indexedSession;
     private final long maxAgeMs;
     private final Supplier<WorldKey> activeProfile;
     private final MachineCatalog catalog;
     private MachineBindings bindings;
+    private SingleMachineTask production;
     private FlowPluginContext context;
     private CraftPlan preview;
     private PlanningInventory inventory;
+
+    /** Registration is inert. Build the read-only index on the first explicit request of a session. */
+    public static CraftingPlugin forClient(Supplier<WorldKey> profile) {
+        GtRecipeSource source = new GtRecipeSource();
+        return new CraftingPlugin(sink -> source.snapshot(100_000, sink)
+            .orElseThrow(() -> new IllegalStateException("未取得完整的设备配方索引")),
+            5_000, Objects.requireNonNull(profile), new GtMachineCatalog());
+    }
 
     public CraftingPlugin(CraftingPlanner planner, long maxAgeMs) {
         this(planner, maxAgeMs, null, new GtMachineCatalog());
@@ -62,7 +83,13 @@ public final class CraftingPlugin implements FlowPlugin {
     /** The host supplies its current world key, never an execution credential from a UI command. */
     public CraftingPlugin(CraftingPlanner planner, long maxAgeMs, Supplier<WorldKey> activeProfile,
         MachineCatalog catalog) {
-        this.planner = Objects.requireNonNull(planner);
+        this(ignored -> planner, maxAgeMs, activeProfile, catalog);
+        Objects.requireNonNull(planner);
+    }
+
+    private CraftingPlugin(Function<DiagnosticsReporter, CraftingPlanner> source, long maxAgeMs,
+        Supplier<WorldKey> activeProfile, MachineCatalog catalog) {
+        this.recipeSource = source;
         this.activeProfile = activeProfile;
         this.catalog = Objects.requireNonNull(catalog);
         if (maxAgeMs <= 0) throw new IllegalArgumentException("库存有效期必须为正");
@@ -91,6 +118,9 @@ public final class CraftingPlugin implements FlowPlugin {
 
     @Override
     public void onDisable() {
+        planner = null;
+        indexedSession = null;
+        production = null;
         bindings = null;
         preview = null;
         inventory = null;
@@ -144,9 +174,39 @@ public final class CraftingPlugin implements FlowPlugin {
         return preview(target, amount, bound, budget, nowNanos);
     }
 
+    /** One additional batch. The caller selects specific whole stacks, never the player's inventory at large. */
+    public TaskSnapshot submitSingleMachine(BlockPos3 position, Material product, RoutePolicy preferences,
+        List<SlotSnapshot> approved, int budget, long now, long deadline) {
+        return bindingOperation(() -> {
+            invalidateSelection();
+            if (deadline <= now || approved.isEmpty() || approved.size() > 36) {
+                throw new IllegalArgumentException("缺少有效期限或明确的背包来源");
+            }
+            List<SlotSnapshot> inputs = new ArrayList<>(approved);
+            Map<ResourceKey, Map<Material, Long>> stock = new LinkedHashMap<>();
+            for (SlotSnapshot slot : inputs) {
+                if (slot.presence() != SlotPresence.OCCUPIED || slot.slotIndex() >= 36 || slot.count() > 64) {
+                    throw new IllegalArgumentException("背包来源未核实");
+                }
+                ResourceKey key = new ResourceKey("player", new DimensionId(0), "slot:" + slot.slotIndex());
+                if (stock.put(key, Collections.singletonMap(Material.item(slot.itemKey().get()), slot.count())) != null) {
+                    throw new IllegalArgumentException("背包槽位重复");
+                }
+            }
+            RoutePolicy bound = preferences.withMachines(bindings.select(Collections.singleton(position), now));
+            CraftPlan plan = planner().plan(product, 1, stock, bound, budget);
+            if (!plan.ready()) throw new IllegalStateException(plan.root.explanation);
+            if (plan.stages.size() != 1) throw new IllegalStateException("请先备齐这一步的全部原料");
+            production = new SingleMachineTask(plan.stages.get(0), inputs, SingleMachineProtocol.open(), deadline);
+            return context.taskKernel().submitTask(production);
+        });
+    }
+
     /** Pure predicate for the host to bind to G02 when the protocol has passed field acceptance. */
     public Optional<String> rejectionReason(ActionRequest request) {
-        return ID.equals(request.pluginId()) ? ChestProtocol.rejection(request) : Optional.of("PLUGIN_MISMATCH");
+        if (!ID.equals(request.pluginId())) return Optional.of("PLUGIN_MISMATCH");
+        if (production != null && production.owns(request)) return Optional.empty();
+        return ChestProtocol.rejection(request);
     }
 
     public CraftPlan preview(Material target, long amount, RoutePolicy policy, int budget, long nowNanos) {
@@ -157,7 +217,7 @@ public final class CraftingPlugin implements FlowPlugin {
             PlanningInventory stock = capture(nowNanos);
             Map<ResourceKey, SnapshotStamp> stamps = new LinkedHashMap<>();
             stock.sources.forEach((key, source) -> stamps.put(key, source.stamp()));
-            CraftPlan plan = planner.plan(target, amount, stock.stock, policy, budget, stamps);
+            CraftPlan plan = planner().plan(target, amount, stock.stock, policy, budget, stamps);
             report("PLAN_" + plan.root.status.name(), plan.root.explanation,
                 plan.ready() ? DiagSeverity.INFO : DiagSeverity.WARN);
             inventory = stock;
@@ -245,6 +305,16 @@ public final class CraftingPlugin implements FlowPlugin {
         }
         if (requests.isEmpty()) throw refuse("NO_WITHDRAWAL", "没有可执行的备料步骤");
         return context.taskKernel().submitTask(new PreparationTask(ID, requests, ChestProtocol.opening(), maxAgeMs, machines));
+    }
+
+    private CraftingPlanner planner() {
+        SessionId session = context.worldPerception().currentSessionId();
+        if (session == null) throw new IllegalStateException("没有活动会话");
+        if (!session.equals(indexedSession)) {
+            planner = recipeSource.apply(context.diagnosticsSink());
+            indexedSession = session;
+        }
+        return planner;
     }
 
     private PlanningInventory capture(long now) {

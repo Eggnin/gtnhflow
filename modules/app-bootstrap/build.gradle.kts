@@ -18,9 +18,13 @@ val gtnhflowEnableCraftingPlugin = providers.gradleProperty("gtnhflowEnableCraft
 val storageEnabled = providers.gradleProperty("gtnhflowEnableStoragePlugin").get().toBoolean()
 sourceSets.main {
     java.srcDir(if (storageEnabled) "src/storage/java" else "src/noStorage/java")
+    java.srcDir(if (gtnhflowEnableCraftingPlugin) "src/crafting/java" else "src/noCrafting/java")
 }
 if (storageEnabled) {
     sourceSets.test { java.srcDir("src/storageTest/java") }
+}
+if (gtnhflowEnableCraftingPlugin) {
+    sourceSets.test { java.srcDir("src/craftingTest/java") }
 }
 val junitVersion = providers.gradleProperty("junitVersion").get()
 val archunitVersion = providers.gradleProperty("archunitVersion").get()

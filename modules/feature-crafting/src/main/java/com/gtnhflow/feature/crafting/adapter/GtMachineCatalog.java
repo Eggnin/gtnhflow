@@ -7,6 +7,7 @@ import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineBinding.Role;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineCatalog;
 import com.gtnhflow.feature.crafting.core.planner.Recipe;
+import com.gtnhflow.feature.crafting.core.singleblock.SolidSlots;
 
 import gregtech.api.GregTechAPI;
 import gregtech.api.enums.GTValues;
@@ -55,7 +56,10 @@ public final class GtMachineCatalog implements MachineCatalog {
             if (type == MTEHatchOutput.class) return new Model(Role.FLUID_OUT, null, 0, 0);
             if (type == MTEBasicMachineWithRecipe.class) {
                 MTEBasicMachineWithRecipe machine = (MTEBasicMachineWithRecipe) part;
-                return new Model(Role.SINGLE, capability(machine.getRecipeMap(), machine.mTier), 0, 0);
+                SolidSlots slots = machine.mInputSlotCount > 0 && machine.mOutputItems != null && machine.mOutputItems.length == 1
+                    ? new SolidSlots(machine.getInputSlot(), machine.mInputSlotCount, machine.getOutputSlot(),
+                        machine.getCircuitSlot(), machine.getSpecialSlotIndex()) : null;
+                return new Model(Role.SINGLE, capability(machine.getRecipeMap(), machine.mTier), 0, 0, slots);
             }
             if (type != MTEIndustrialWireMill.class && type != MTEIndustrialCompressor.class
                 && type != MTEIndustrialForgeHammer.class) return null;

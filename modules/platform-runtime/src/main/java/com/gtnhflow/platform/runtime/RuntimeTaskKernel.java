@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -59,6 +60,7 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SpatialAccessDecision;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
+import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.FlowTask;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
@@ -564,14 +566,22 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         motorService.onClientTick(now);
         activeProbePort.onClientTick(now);
 
+        // Passive waits hold no permit or group lock. Even an inhibited dispatcher must expire them.
+        List<ManagedTask> candidates = new ArrayList<>(tasks.values());
+        for (ManagedTask task : candidates) {
+            if (task.passiveDeadline.isPresent() && !task.generationRevoked && !task.state.isTerminal()
+                && now >= task.passiveDeadline.getAsLong()) {
+                finishTaskTerminal(task, TaskState.FAILED, "PASSIVE_WAIT_TIMEOUT", "等待可信同步超时，未重发操作");
+            }
+        }
         if (!allowDispatch) {
             return;
         }
 
         // 5. Schedule runnable tasks (QUEUED or idle RUNNING).
-        List<ManagedTask> snapshot = new ArrayList<ManagedTask>(tasks.values());
-        for (ManagedTask task : snapshot) {
-            if (task.state != TaskState.QUEUED && task.state != TaskState.RUNNING) {
+        for (ManagedTask task : candidates) {
+            if (task.state != TaskState.QUEUED && task.state != TaskState.RUNNING
+                && !(task.state == TaskState.WAITING && task.passiveDeadline.isPresent())) {
                 continue;
             }
             if (task.generationRevoked) {
@@ -823,6 +833,17 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         wakeAndRecheckFromG01(task, waiter.originalRequest, now);
     }
 
+    private Optional<VerifiedWindow> ownedWindow(ManagedTask task) {
+        if (task.lastOutcome == null || !task.lastOutcome.containerSessionId().isPresent()) return Optional.empty();
+        ContainerSessionId window = task.lastOutcome.containerSessionId().get();
+        if (!window.taskId().equals(task.taskId) || !window.targetRef().sessionId().equals(task.sessionId)
+            || !motorService.activeContainerSession().filter(window::equals).isPresent()) return Optional.empty();
+        SpatialAccessDecision access = perception.evaluateSpatialAccess(window.targetRef(), AccessCapability.VIEW);
+        if (access == null || !access.allowed() || access.capability() != AccessCapability.VIEW) return Optional.empty();
+        return motorService.verifiedWindow(window)
+            .filter(snapshot -> window.equals(snapshot.window()) && task.generation.equals(snapshot.generation()));
+    }
+
     private void stepTask(ManagedTask task, long now) {
         if (task.state == TaskState.QUEUED) {
             task.state = TaskState.RUNNING;
@@ -832,16 +853,15 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         TaskGeneration executing = task.generation;
         PerceptionView queries = new PerceptionView(perception,
             () -> !task.generationRevoked && executing.equals(task.generation));
-        TaskExecutionView view = new DefaultTaskExecutionView(
-            task.sessionId,
-            executing,
-            queries,
-            task.lastOutcome,
-            now);
-
+        OptionalLong wait = OptionalLong.empty();
         Optional<ActionRequest> nextOpt;
         try {
+            TaskExecutionView view = new DefaultTaskExecutionView(
+                task.sessionId, executing, queries, task.lastOutcome, now, ownedWindow(task));
             nextOpt = Objects.requireNonNull(task.flowTask.nextAction(view), "nextAction");
+            if (!nextOpt.isPresent()) {
+                wait = Objects.requireNonNull(task.flowTask.passiveWaitDeadlineNanos(), "passive wait");
+            }
         } catch (RuntimeException | LinkageError ex) {
             recordTaskUncaughtError(task, "TASK_NEXT_ACTION_EXCEPTION", ex);
             finishTaskTerminal(task, TaskState.FAILED, "TASK_EXCEPTION", ex.getMessage());
@@ -863,12 +883,27 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                     ? "ACTION_" + task.lastOutcome.state().name()
                     : task.lastOutcome.reasonCode();
                 finishTaskTerminal(task, TaskState.FAILED, code, task.lastOutcome.message());
+            } else if (wait.isPresent()) {
+                boolean first = !task.passiveDeadline.isPresent();
+                long deadline = Math.min(wait.getAsLong(), task.passiveDeadline.orElse(Long.MAX_VALUE));
+                if (deadline <= now) {
+                    finishTaskTerminal(task, TaskState.FAILED, "PASSIVE_WAIT_TIMEOUT", "等待可信同步超时");
+                    return;
+                }
+                task.passiveDeadline = OptionalLong.of(deadline);
+                task.state = TaskState.WAITING;
+                if (first) recordLifecycleEvent(task, "PASSIVE_WAIT", "等待已有证据更新");
             } else {
                 finishTaskTerminal(task, TaskState.SUCCEEDED, null, "Task completed successfully");
             }
             return;
         }
 
+        if (task.passiveDeadline.isPresent()) {
+            task.passiveDeadline = OptionalLong.empty();
+            task.state = TaskState.RUNNING;
+            recordLifecycleEvent(task, "PASSIVE_WAIT_ENDED", "重新从 G01 核验下一步");
+        }
         ActionRequest request = nextOpt.get();
         task.currentStepId = request.stepId();
         dispatchThroughPipeline(task, request);
@@ -1912,6 +1947,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         private boolean playerPaused;
         private boolean controlRevoked;
         private TaskState state = TaskState.QUEUED;
+        private OptionalLong passiveDeadline = OptionalLong.empty();
         private StepId currentStepId;
         private String terminalReasonCode;
         private ActionOutcome lastOutcome;
@@ -2051,13 +2087,16 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         private final WorldPerception perception;
         private final ActionOutcome lastOutcome;
         private final long nowMonotonicNanos;
+        private final Optional<VerifiedWindow> window;
 
         private DefaultTaskExecutionView(
             SessionId sessionId,
             TaskGeneration generation,
             WorldPerception perception,
             ActionOutcome lastOutcome,
-            long nowMonotonicNanos) {
+            long nowMonotonicNanos,
+            Optional<VerifiedWindow> window) {
+            this.window = window;
             this.sessionId = sessionId;
             this.generation = generation;
             this.perception = perception;
@@ -2083,6 +2122,11 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         @Override
         public Optional<ActionOutcome> lastOutcome() {
             return Optional.ofNullable(lastOutcome);
+        }
+
+        @Override
+        public Optional<VerifiedWindow> verifiedWindow() {
+            return window;
         }
 
         @Override

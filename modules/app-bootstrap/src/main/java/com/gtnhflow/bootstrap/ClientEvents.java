@@ -60,6 +60,7 @@ public final class ClientEvents {
             StorageWiring.ENABLED);
         ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics);
         StorageWiring.install(platform, world, clock);
+        CraftingWiring.install(platform);
         ClientEvents events = new ClientEvents(client, platform);
         FMLCommonHandler.instance()
             .bus()

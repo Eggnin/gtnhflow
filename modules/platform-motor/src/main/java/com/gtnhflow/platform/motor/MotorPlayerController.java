@@ -22,6 +22,11 @@ import com.gtnhflow.platform.motor.container.WindowTransport;
  */
 public interface MotorPlayerController {
 
+    /** Explicitly mapped, non-virtual backing indices to physical slots in this exact live window. */
+    default Map<Integer, Integer> backingSlots(int windowId, TargetRef target) {
+        return java.util.Collections.emptyMap();
+    }
+
     enum SimulatedInput {
         MOVE_FORWARD,
         MOVE_BACK,

@@ -5,6 +5,7 @@ import java.util.Optional;
 import com.gtnhflow.api.publicapi.action.ActionOutcome;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
+import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 
 /**
@@ -20,6 +21,11 @@ public interface TaskExecutionView {
     WorldPerception perception();
 
     Optional<ActionOutcome> lastOutcome();
+
+    /** A verified baseline is available only for this task, generation and active window. */
+    default Optional<VerifiedWindow> verifiedWindow() {
+        return Optional.empty();
+    }
 
     long nowMonotonicNanos();
 }

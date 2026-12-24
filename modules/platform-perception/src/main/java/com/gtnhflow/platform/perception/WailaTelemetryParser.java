@@ -47,26 +47,17 @@ public final class WailaTelemetryParser {
             "active",
             "isActive");
 
-        EvidenceValue<Boolean> allowedToWork = parseBoolean(
-            fields,
-            "isAllowedToWorkSingleBlock",
-            "isAllowedToWork",
-            "mWorks",
-            "allowedToWork");
+        // GT5U BaseMetaTileEntity writes !mWorks to its save tag. OmniOcular can include
+        // that tag in the very same WAILA reply as the positive isAllowedToWork flag.
+        boolean gt = liveBlock.category() == PhysicalBlockInfo.ContainerCategory.GT_SINGLEBLOCK
+            || liveBlock.category() == PhysicalBlockInfo.ContainerCategory.GT_MULTIBLOCK;
+        EvidenceValue<Boolean> allowedToWork = allowedToWork(fields, gt);
 
-        EvidenceValue<Long> energyStored = parseLong(
-            fields,
-            "Eu",
-            "mStoredEnergy",
-            "energyStored",
-            "mStoredSteam");
-
-        EvidenceValue<Long> energyCapacity = parseLong(
-            fields,
-            "MaxEu",
-            "mMaxEnergy",
-            "energyCapacity",
-            "mMaxSteam");
+        // Extended save data can contain both counters even on an electric-only device.
+        EvidenceValue<Long> energyStored = gt ? parseLong(fields, "Eu", "mStoredEnergy", "energyStored")
+            : parseLong(fields, "Eu", "mStoredEnergy", "energyStored", "mStoredSteam");
+        EvidenceValue<Long> energyCapacity = gt ? parseLong(fields, "MaxEu", "mMaxEnergy", "energyCapacity")
+            : parseLong(fields, "MaxEu", "mMaxEnergy", "energyCapacity", "mMaxSteam");
 
         EvidenceValue<Integer> progressTicks = parseInteger(
             fields,
@@ -82,6 +73,10 @@ public final class WailaTelemetryParser {
 
         Map<String, EvidenceValue<String>> attributes = new LinkedHashMap<String, EvidenceValue<String>>();
         attributes.put("tileTypeId", EvidenceValue.known(payload.tileTypeId()));
+        if (gt) {
+            copyStringAttributeIfPresent(fields, attributes, "mStoredSteam", "steamStored");
+            copyStringAttributeIfPresent(fields, attributes, "mMaxSteam", "steamCapacity");
+        }
 
         // Machine disabled semantic: NEVER assume soft mallet without direct evidence.
         if (allowedToWork.isKnown() && Boolean.FALSE.equals(allowedToWork.value().orElse(null))) {
@@ -145,7 +140,23 @@ public final class WailaTelemetryParser {
         copyStringAttributeIfPresent(fields, attributes, "boilerMaxTemperature", "boilerMaxTemperature");
         copyStringAttributeIfPresent(fields, attributes, "isPowered", "isPowered");
         copyStringAttributeIfPresent(fields, attributes, "isBooting", "isBooting");
-        copyStringAttributeIfPresent(fields, attributes, "mID", "metaTileId");
+        if (fields.containsKey("mID")) {
+            EvidenceValue<Integer> model = parseInteger(fields, "mID");
+            attributes.put("metaTileId", model.isKnown() && model.value().get() > 0
+                ? EvidenceValue.known(model.value().get().toString()) : EvidenceValue.unknown("invalid_model_id"));
+        }
+        // The local tile can identify its model even when the provider only reports live status.
+        // Preserve the provenance separately. A disagreement must invalidate both identities.
+        if (liveBlock.componentId() > 0) {
+            String model = Integer.toString(liveBlock.componentId());
+            EvidenceValue<String> reported = attributes.get("metaTileId");
+            if (reported != null && (!reported.isKnown() || !reported.value().filter(model::equals).isPresent())) {
+                attributes.put("metaTileId", EvidenceValue.conflicting("local_model_mismatch"));
+            } else if (reported == null) {
+                attributes.put("metaTileId", EvidenceValue.known(model));
+                attributes.put("metaTileIdSource", EvidenceValue.known("CLIENT_WORLD"));
+            }
+        }
 
         // Only explicitly mapped fields may satisfy gate requirements. Never let a raw
         // packet override derived attributes (for example machineState or disabledCause).
@@ -161,6 +172,17 @@ public final class WailaTelemetryParser {
             progressTicks,
             maxProgressTicks,
             attributes);
+    }
+
+    private static EvidenceValue<Boolean> allowedToWork(Map<String, String> fields, boolean gt) {
+        if (!gt || !fields.containsKey("mWorks")) {
+            return parseBoolean(fields, "isAllowedToWorkSingleBlock", "isAllowedToWork", "mWorks", "allowedToWork");
+        }
+        EvidenceValue<Boolean> disabled = parseBoolean(fields, "mWorks");
+        if (!disabled.isKnown()) return disabled;
+        Map<String, String> normalized = new LinkedHashMap<>(fields);
+        normalized.put("mWorks", Boolean.toString(!disabled.value().get()));
+        return parseBoolean(normalized, "isAllowedToWorkSingleBlock", "isAllowedToWork", "mWorks", "allowedToWork");
     }
 
     private static EvidenceValue<Boolean> parseBoolean(Map<String, String> fields, String... keys) {

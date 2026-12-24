@@ -6,6 +6,7 @@ import com.gtnhflow.api.internal.permit.ActionPermit;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.id.ContainerSessionId;
+import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 
 /**
  * Restricted physical execution port implemented by {@code platform-motor} and invoked exclusively
@@ -43,4 +44,9 @@ public interface MotorService {
     void releaseAllSimulatedInputs(String reason);
 
     Optional<ContainerSessionId> activeContainerSession();
+
+    /** Never publish predicted contents, unmapped windows or in-flight transitions. */
+    default Optional<VerifiedWindow> verifiedWindow(ContainerSessionId window) {
+        return Optional.empty();
+    }
 }

@@ -22,6 +22,8 @@ public final class ContainerSessionState {
     private SlotSnapshot confirmedPickup;
     private int pickupOrigin = -1;
     private long lastEvidenceNanos;
+    private long baselineVersion;
+    private long baselineTick;
     private final String containerTypeName;
     private final TargetRef targetRef;
     private boolean ownedByMotor;
@@ -101,6 +103,9 @@ public final class ContainerSessionState {
         return lastEvidenceNanos;
     }
 
+    long baselineVersion() { return baselineVersion; }
+    long baselineTick() { return baselineTick; }
+
     void invalidateBaseline() {
         baselineSynced = false;
         confirmedPickup = null;
@@ -108,6 +113,13 @@ public final class ContainerSessionState {
 
     public void updateBaseline(List<SlotSnapshot> containerSlots, List<SlotSnapshot> playerSlots,
         SlotSnapshot cursorSlot, long receivedAtNanos) {
+        updateBaseline(containerSlots, playerSlots, cursorSlot, receivedAtNanos, 0L);
+    }
+
+    void updateBaseline(List<SlotSnapshot> containerSlots, List<SlotSnapshot> playerSlots,
+        SlotSnapshot cursorSlot, long receivedAtNanos, long tick) {
+        baselineVersion++;
+        baselineTick = tick;
         this.lastEvidenceNanos = receivedAtNanos;
         this.containerSlots = copySlots(containerSlots);
         this.playerSlots = copySlots(playerSlots);

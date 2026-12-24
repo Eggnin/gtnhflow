@@ -40,7 +40,7 @@ public final class MachineCycle {
 
     private final MachineStation station;
     private final TaskId task;
-    private final TaskGeneration generation;
+    private TaskGeneration generation;
     private final long deadline;
     private final TargetRef output;
     private final int outputSlot;
@@ -51,6 +51,7 @@ public final class MachineCycle {
     private Phase phase = Phase.LOADING;
     private SnapshotStamp lastController;
     private long lastChange;
+    private long startedAt;
     private ActionRequest pending;
     private ItemKey moving;
     private long units;
@@ -58,6 +59,11 @@ public final class MachineCycle {
 
     public MachineCycle(CraftPlan.Stage stage, TaskId task, TaskGeneration generation, TargetRef output,
         int outputSlot, WorldPerception world, long now, long deadline) {
+        this(stage, task, generation, output, outputSlot, world, now, deadline, null);
+    }
+
+    MachineCycle(CraftPlan.Stage stage, TaskId task, TaskGeneration generation, TargetRef output,
+        int outputSlot, WorldPerception world, long now, long deadline, ContainerInventorySnapshot baseline) {
         station = stage.station.orElseThrow(() -> new IllegalArgumentException("工序缺少机器绑定"));
         Recipe recipe = stage.recipe;
         if (!station.accepts(recipe) || !recipe.guaranteed || recipe.recovery || recipe.output.isFluid()
@@ -76,13 +82,20 @@ public final class MachineCycle {
         product = recipe.output.item().get();
         yield = recipe.yield;
         lastController = station.verify(world, now, true).stamp();
-        lastChange = now;
-        if (slot(world, output, outputSlot, now, lastController.capturedAtMonotonicNanos()).presence() != SlotPresence.EMPTY) {
+        lastChange = baseline == null ? now : baseline.stamp().capturedAtMonotonicNanos();
+        if (slot(world, output, outputSlot, now, baseline == null ? lastController.capturedAtMonotonicNanos() : lastChange,
+            baseline).presence() != SlotPresence.EMPTY) {
             throw stop("输出槽已有物品，请先人工核对");
         }
     }
 
     public Phase phase() { return phase; }
+    void resume(TaskGeneration next) {
+        if (pending != null || next.compareTo(generation) <= 0 || phase == Phase.UNKNOWN || phase == Phase.STOPPED) {
+            throw stop("不能恢复尚未核对的操作");
+        }
+        generation = next;
+    }
     public long received() { return received; }
     public boolean awaitingReceipt() { return pending != null; }
     public Map<ItemKey, Long> remaining() { return Collections.unmodifiableMap(new LinkedHashMap<>(remaining)); }
@@ -95,6 +108,11 @@ public final class MachineCycle {
 
     /** Register a single exact, window-bound intent before submission. Sending remains the kernel's job. */
     public void expect(ActionRequest request, ItemKey item, long count, int machineSlot, WorldPerception world, long now) {
+        expect(request, item, count, machineSlot, world, now, null);
+    }
+
+    void expect(ActionRequest request, ItemKey item, long count, int machineSlot, WorldPerception world, long now,
+        ContainerInventorySnapshot baseline) {
         if (pending != null || (phase != Phase.LOADING && phase != Phase.COLLECTING)) {
             throw new IllegalStateException("当前阶段不能发起物品转移 " + phase);
         }
@@ -114,7 +132,7 @@ public final class MachineCycle {
             throw stop("转移意图与机器、仓室、物品或剩余数量不符");
         }
         check(world, now, true);
-        SlotSnapshot current = slot(world, target, machineSlot, now, lastChange);
+        SlotSnapshot current = slot(world, target, machineSlot, now, load ? lastChange : outputNotBefore(), baseline);
         if (load ? current.presence() != SlotPresence.EMPTY
             : !current.itemKey().equals(Optional.of(product)) || current.count() != yield - received) {
             throw stop("槽位已有原料或产物归属不明确");
@@ -185,6 +203,7 @@ public final class MachineCycle {
         lastController = stamp;
         if (phase == Phase.WAITING_FOR_START && live.active().value().get()) {
             phase = Phase.RUNNING;
+            startedAt = stamp.capturedAtMonotonicNanos();
             lastChange = stamp.capturedAtMonotonicNanos();
         } else if (phase == Phase.RUNNING && !live.active().value().get()) {
             phase = Phase.COLLECTING;
@@ -206,9 +225,15 @@ public final class MachineCycle {
         }
     }
 
-    private SlotSnapshot slot(WorldPerception world, TargetRef target, int index, long now, long since) {
-        ContainerInventorySnapshot sync = world.latestInventory(target, TelemetrySource.CONTAINER_SYNC)
-            .orElseThrow(() -> stop("没有可信的机器槽位同步"));
+    // Inventory updates may arrive before the next idle report. Require the actual start and
+    // a fresh, matching output, without demanding that the server repeat an unchanged slot.
+    long outputNotBefore() { return received == 0 ? startedAt : lastChange; }
+
+    private SlotSnapshot slot(WorldPerception world, TargetRef target, int index, long now, long since,
+        ContainerInventorySnapshot baseline) {
+        ContainerInventorySnapshot sync = baseline != null ? baseline
+            : world.latestInventory(target, TelemetrySource.CONTAINER_SYNC)
+                .orElseThrow(() -> stop("没有可信的机器槽位同步"));
         SnapshotStamp stamp = sync.stamp();
         if (!sync.slotOrderTrusted() || !target.equals(sync.targetRef())
             || stamp.telemetrySource() != TelemetrySource.CONTAINER_SYNC || !target.sessionId().equals(stamp.sessionId())

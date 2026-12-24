@@ -34,6 +34,7 @@ import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
 import com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator;
 import com.gtnhflow.platform.motor.container.AppliedWindowSync;
@@ -227,6 +228,12 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public Optional<ContainerSessionId> activeContainerSession() {
         return atomicCoordinator.activeContainerSession();
+    }
+
+    @Override
+    public Optional<VerifiedWindow> verifiedWindow(ContainerSessionId window) {
+        requireClientThread();
+        return atomicCoordinator.verifiedWindow(window);
     }
 
     // --- ContainerWindowHook ---

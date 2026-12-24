@@ -39,6 +39,10 @@ import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.NbtDigest;
 import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
+import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.platform.motor.MotorClock;
 import com.gtnhflow.platform.motor.MotorParameterKeys;
 import com.gtnhflow.platform.motor.MotorPlayerController;
@@ -113,6 +117,26 @@ public final class AtomicExecutionCoordinator {
 
     Optional<ContainerSessionState> verifiedBaseline() {
         return windowVerifier.activeSession().filter(ContainerSessionState::isBaselineSynced);
+    }
+
+    public Optional<VerifiedWindow> verifiedWindow(ContainerSessionId window) {
+        ContainerSessionState session = windowVerifier.activeSession().orElse(null);
+        if (pendingOperation != null || session == null || !session.isOwnedByMotor() || !session.isBaselineSynced()
+            || !window.equals(session.sessionId()) || session.windowId() != playerController.currentOpenWindowId()
+            || !FourFactorWindowVerifier.matchesContainerType(session.containerTypeName(),
+                playerController.currentOpenContainerType())) return Optional.empty();
+        Map<Integer, Integer> mapping = playerController.backingSlots(session.windowId(), session.targetRef());
+        if (mapping.isEmpty() || !session.cursorSlot().equals(playerController.readCursorSlot())
+            || !SlotDeltaVerifier.sameSlots(session.playerSlots(), playerController.readPlayerInventorySlots())
+            || !SlotDeltaVerifier.sameSlots(session.containerSlots(), playerController.readContainerSlots(session.windowId()))) {
+            return Optional.empty();
+        }
+        SnapshotStamp stamp = new SnapshotStamp(session.targetRef().sessionId(), session.targetRef().dimensionId(),
+            TelemetrySource.CONTAINER_SYNC, session.lastEvidenceNanos(), session.baselineTick(), session.baselineVersion());
+        ContainerInventorySnapshot inventory = new ContainerInventorySnapshot(session.targetRef(), stamp, true,
+            session.containerSlots(), Collections.emptyList());
+        return Optional.of(new VerifiedWindow(window, session.generation(), inventory, session.playerSlots(),
+            session.cursorSlot(), mapping));
     }
 
     /**
@@ -434,7 +458,7 @@ public final class AtomicExecutionCoordinator {
         if (result.unrelatedMutationObserved()) {
             recordExternalMutation(op.command, result.unrelatedMutationSummary());
         }
-        session.updateBaseline(container, player, cursor, receivedAt);
+        session.updateBaseline(container, player, cursor, receivedAt, clock.clientTick());
         return settlePendingWithSnapshots(result.state(), result.reasonCode(), result.message(),
             result.verifiedUnits(), result.unrelatedMutationObserved(), container, player, cursor, receivedAt);
     }
@@ -479,7 +503,7 @@ public final class AtomicExecutionCoordinator {
                 "等待完整的窗口、背包与光标基线", op == null ? null : op.command, windowId);
             return null;
         }
-        session.updateBaseline(containerSlots, playerSlots, cursorSlot, receivedAtMonotonicNanos);
+        session.updateBaseline(containerSlots, playerSlots, cursorSlot, receivedAtMonotonicNanos, clock.clientTick());
         if (op == null) {
             return null;
         }
@@ -554,7 +578,8 @@ public final class AtomicExecutionCoordinator {
 
         ProtocolAdapter.ProtocolEvaluation eval = evalOpt.get();
         if (windowVerifier.activeSession().isPresent() && windowVerifier.activeSession().get().windowId() == windowId) {
-            windowVerifier.activeSession().get().updateBaseline(containerSlots, playerSlots, cursorSlot, receivedAtMonotonicNanos);
+            windowVerifier.activeSession().get().updateBaseline(containerSlots, playerSlots, cursorSlot,
+                receivedAtMonotonicNanos, clock.clientTick());
         }
         return settlePendingWithSnapshots(
             eval.state(),
@@ -747,6 +772,13 @@ public final class AtomicExecutionCoordinator {
     }
 
     private MotorPrecheckResult precheckOpenContainer(AtomicCommand request) {
+        String requiredAdapter = request.parameters.get(MotorParameterKeys.ADAPTER_ID);
+        if (requiredAdapter != null) {
+            ProtocolAdapter adapter = protocolAdapters.get(requiredAdapter);
+            if (adapter == null || !adapter.isAvailable() || !playerController.supportsProtocolAdapter(requiredAdapter)) {
+                return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH, "窗口传输协议尚未验证", null);
+            }
+        }
         SlotSnapshot cursor = playerController.readCursorSlot();
         if (isCursorUnsafe(cursor)) {
             return rejectPrecheck(
@@ -940,6 +972,13 @@ public final class AtomicExecutionCoordinator {
             MotorPrecheckResult checked = precheckWindow(request);
             if (!checked.feasible() || isCursorUnsafe(windowVerifier.activeSession().get().cursorSlot())) {
                 return checked.feasible() ? rejectPrecheck(MotorReasonCodes.CURSOR_OCCUPIED, "基线光标非空", null) : checked;
+            }
+            if (ExactSlotTransfer.requested(request.parameters)) {
+                ContainerSessionState session = windowVerifier.activeSession().get();
+                if (!ExactSlotTransfer.matchesBaseline(request, session,
+                    playerController.backingSlots(session.windowId(), session.targetRef()))) {
+                    return rejectPrecheck(MotorReasonCodes.SOURCE_MUTATION_CONFLICT, "来源、目标或窗口映射已变化", null);
+                }
             }
             if (request.parameters.containsKey(MotorParameterKeys.SOURCE_SLOT)) {
                 int slot = parseInt(request.parameters.get(MotorParameterKeys.SOURCE_SLOT), -1);

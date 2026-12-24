@@ -357,7 +357,7 @@ final class PerceptionP02WailaActiveProbeTest {
             .orElseThrow(AssertionError::new);
 
         Map<String, String> partialMulti = new LinkedHashMap<String, String>();
-        partialMulti.put("mWorks", "false");
+        partialMulti.put("mWorks", "true"); // The serialized GT flag is inverted.
         perception.onTelemetryPacketReceived(
             PerceptionTestHarness.wailaPacket(multiPos, "BaseMetaTileEntity", partialMulti, clock.monotonicNanos()));
 

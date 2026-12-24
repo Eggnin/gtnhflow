@@ -237,6 +237,7 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
             PhysicalBlockInfo.builder(pos)
                 .blockRegistryName(regName)
                 .blockMeta(meta)
+                .componentId(gt5uAdapter.componentId(te))
                 .tileTypeId(tileTypeId)
                 .instanceToken(instanceToken)
                 .category(category)

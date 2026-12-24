@@ -65,6 +65,10 @@ public final class Gt5uPerceptionAdapter {
         return bridge.read(live -> live.machineToken(te), 0L);
     }
 
+    int componentId(TileEntity te) {
+        return bridge.read(live -> live.componentId(te), 0);
+    }
+
     static String coverEndpoint(int side) {
         return "gt_cover_side_" + side;
     }
@@ -138,6 +142,12 @@ public final class Gt5uPerceptionAdapter {
                 }
             }
             return result == null ? Collections.emptyMap() : result;
+        }
+
+        private int componentId(TileEntity te) {
+            if (!(te instanceof IGregTechTileEntity) || te.isInvalid()) return 0;
+            IGregTechTileEntity tile = (IGregTechTileEntity) te;
+            return tile.getMetaTileEntity() == null ? 0 : tile.getMetaTileID();
         }
 
         private long machineToken(TileEntity te) {
