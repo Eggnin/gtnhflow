@@ -3,19 +3,18 @@ package com.gtnhflow.platform.ui;
 import com.gtnhflow.platform.ui.PanelFlex.Track;
 
 /** All measurements are scaled game pixels. Drawing and pointer input share these rectangles. */
-final class ConsoleLayout {
+final class PanelLayout {
     static final int TRACK = 6;
-    final PanelRect frame, shell, navigation, tools, footer, page;
+    final PanelRect frame, page;
     final PanelRect left, middle, right, bottom, leftEdge, rightEdge, lowerEdge, westEdge, eastEdge;
     final boolean compact;
-    final int key;
     private final int minFrame;
 
-    ConsoleLayout(int width, int height, PanelPreferences prefs) {
+    PanelLayout(int width, int height, PanelPreferences prefs) {
         this(width, height, prefs, false);
     }
 
-    ConsoleLayout(int width, int height, PanelPreferences prefs, boolean viewer) {
+    PanelLayout(int width, int height, PanelPreferences prefs, boolean viewer) {
         int inset = prefs.filled ? 0 : Math.min(16, height / 23);
         int gap = height >= 310 ? 5 : 4;
         minFrame = viewer ? 280 : 318;
@@ -28,17 +27,10 @@ final class ConsoleLayout {
             if (east > 0) east = Math.max(east, ViewerRails.STEP);
         }
         frame = new PanelRect(west, inset, width - west - east, height - inset * 2);
-        key = clamp(frame.h / 13, 20, 33);
-        int wing = key + 5;
-        shell = frame.pad(wing, 0);
-        navigation = frame.left(wing + 2).top((key + 3) * ConsoleTab.values().length + 5);
-        tools = frame.right(wing + 2).top(key * 3 + 14);
-        PanelRect inside = shell.pad(gap);
-        footer = inside.bottom(clamp(frame.h / 16, 18, 26));
-        page = inside.above(footer.h + 2);
+        page = frame.pad(Math.max(gap, TRACK), gap);
         compact = page.w < 383;
         int lw = compact ? 0 : clamp(page.w * prefs.left / 100, 84, page.w - 282);
-        int rw = compact ? clamp(page.w * prefs.right / 100, 94, page.w - 151)
+        int rw = compact ? Math.min(page.w - TRACK, clamp(page.w * prefs.right / 100, 94, page.w - 151))
             : clamp(page.w * prefs.right / 100, 108, page.w - lw - 165);
         PanelRect[] columns = PanelFlex.columns(page, 0, Track.fixed(lw), Track.fixed(compact ? 0 : TRACK),
             Track.fill(0), Track.fixed(TRACK), Track.fixed(rw));
@@ -51,8 +43,8 @@ final class ConsoleLayout {
         left = rows[0];
         lowerEdge = rows[1];
         bottom = rows[2];
-        westEdge = frame.left(wing).below(navigation.h).right(6).center(6, 36);
-        eastEdge = frame.right(wing).below(tools.h).left(6).center(6, 36);
+        westEdge = frame.left(TRACK).center(TRACK, Math.min(frame.h, 36));
+        eastEdge = frame.right(TRACK).center(TRACK, Math.min(frame.h, 36));
     }
 
     static int clamp(int n, int min, int max) {
@@ -76,6 +68,7 @@ final class ConsoleLayout {
     }
 
     int ratio(String side, int x, int y, int width) {
+        if (width <= 0 || page.empty()) return 0;
         if ("west".equals(side) || "east".equals(side)) {
             int margin = "west".equals(side) ? x : width - x;
             return 1 + clamp((int) Math.round(100.0 * margin / width), 0, (width - minFrame) * 50 / width);

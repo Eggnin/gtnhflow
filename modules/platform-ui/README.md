@@ -1,6 +1,7 @@
-# `platform-ui` · 插槽式 UI 空壳与主题引擎
+# `platform-ui` · 插槽式 UI 底座与主题引擎
 
-- **唯一职责**：实现 `UiSlotRegistry` 与 `UiKit`，承载导航、状态/HUD、快捷工具栏（含日志导出、全部暂停与待核对资源解除入口）及设置四大插座；实现独立的主题样式 Token、组合布局与基础控件。
+- **唯一职责**　实现 `UiSlotRegistry` 与 `UiKit`，提供导航、状态/HUD、快捷工具栏及设置四类插槽，维护主题、布局、控件和输入处理。
+- **当前状态**　`UiHost` 只向装配层提供注册和服务接口。模块内按需挂载单个插件声明，未挂载时不创建视图、不绘制、不读取物品列表。没有内置游戏页面、HUD 或测试预览生成器。
 - **允许依赖**：仅 `platform-api`（`api-public`）。
 - **核心禁区**：严禁硬编码任何插件页面、持有受限执行端口或访问游戏容器对象；严禁在巨型渲染文件堆砌像素坐标；关键交互须上报 `UI_ACTION`。
 - **主规格与验收**：[specs/platform-core.md](../../specs/platform-core.md) · [specs/platform-diagnostics.md](../../specs/platform-diagnostics.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)

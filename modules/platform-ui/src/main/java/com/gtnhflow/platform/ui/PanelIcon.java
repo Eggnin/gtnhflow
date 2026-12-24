@@ -1,71 +1,18 @@
 package com.gtnhflow.platform.ui;
 
-/** Shared prototype sprites (docs/ui-prototype/icons.js), plus connection and status symbols.
- * Sprite ink is independent of the text theme so light palettes retain dark outlines. */
+/** Reusable pixel glyphs. Sprite ink stays independent of the text palette. */
 enum PanelIcon {
-    PRESS(
-        "....................", "....................", "..kkkkkkkkkkkkkkkk..", "..kwwwwlllllllsssk..",
-        "..klllllllllllsssk..", "..kssggsssggsssggk..", "..kssggsssggsssggk..", "..kssggsssggsssggk..",
-        "..kkkkkkkkkkkkkkkk..", "....kk..kmmk..kk....", "....kk..kmmk..kk....", "....kk..kkkk..kk....",
-        "....kk.gyyygg.kk....", "....kkaggggggakk....", "....kkaaaaaaaakk....", ".kkkkkkkkkkkkkkkkkk.",
-        ".klllllllllllllmmmk.", ".kmmmmmmmmmmmmmmmmk.", ".kkkkkkkkkkkkkkkkkk.", "...................."),
-    DEVICE(
-        "....................", "....................", ".kkkkkkkkkkkkkkkkkk.", ".kwwwwwwwwwwwwwwllk.",
-        ".klmmmmmmmmmmmmmmmk.", ".klmkkkkkkkkkkkkmmk.", ".klmkcccccccbbbkmmk.", ".klmkbbbbbbbbbbkmmk.",
-        ".klmkbwwbcccccbkmmk.", ".klmkbwwbbbbbbbkmmk.", ".klmkbwwbcccbbbkmmk.", ".klmkbbbbbbbbbbkmmk.",
-        ".klmkkkkkkkkkkkkmmk.", ".klmmmmmmmmmmmmmmmk.", ".klmkkkkkkkmmtttmmk.", ".klskkkkkkksstttssk.",
-        ".klsssssssssssssssk.", ".kkkkkkkkkkkkkkkkkk.", "...kkk........kkk...", "...................."),
-    TASKS(
-        "....................", "......kkkkkkkk......", "..kkkkkmllllmkkkkk..", "..kaaakmmmmmmkaaak..",
-        "..kawwkmmmmmmkwwak..", "..kawwkkkkkkkkwwak..", "..kawwwwwwwwwwwwak..", "..kawttwsssssswwak..",
-        "..kawttwsssssswwak..", "..kawwwwwwwwwwwwak..", "..kawwwwwwwwwwwwak..", "..kawggwssssswwwak..",
-        "..kawggwsssskkkwak..", "..kawwwwwwwwkckkkk..", "..kawwwwwwwwkccckkk.", "..kawmmmmmmmkccccck.",
-        "..kawwwwwwwwkccckkk.", "..kaaaaaaaaakckkkk..", "..kkkkkkkkkkkkkkkk..", "...................."),
-    PLUGINS(
-        "................", "....kk....kk....", "....kwk..kwk....", "....klk..klk....",
-        "..kkkkkkkkkkkk..", "..kwllllllllmk..", "..kmkkkkkkkkmk..", "..kmbcccccbbmk..",
-        "..kmbbbbbbbsmk..", "...kmmmmmmmsk...", "....ksggggsk....", ".....kkmmkk.....",
-        "......kllk......", "......kssk..kk..", ".......kkkkkkk..", "................"),
     PAUSE(
         "....................", "......kkkkkkkk......", "......rrrrrrrr......", "...kkkhhhhhhhhkkk...",
         "...kffhhhhhhhhffk...", "...kffffffffffffk...", ".krrffkkkkkkkkffrrk.", ".krrffkwwkkwwkffrrk.",
         ".krrffkwwkkwwkffrrk.", ".krrffkwwkkwwkffrrk.", ".krrffkwwkkwwkffrrk.", ".krrffkwwkkwwkffrrk.",
         ".krrffkwwkkwwkffrrk.", ".krrffkkkkkkkkffrrk.", "...kffffffffffffk...", "...krrrrrrrrrrrrk...",
         "...kkkrrrrrrrrkkk...", "......rrrrrrrr......", "......kkkkkkkk......", "...................."),
-    RESTRICTIONS(
-        "....................", "........kkkk........", "........kkkk........", "........kggk........",
-        "......kkkggkkk......", "......kggggggk......", "......kggkkggk......", "......kggkkggk......",
-        "....kkkggkkggkkk....", "....kggggkkggggk....", "....kggggkkggggk....", "....kggggkkggggk....",
-        "..kkkggggggggggkkk..", "..kggggggkkggggggk..", "..kgyyyyykkyyyyygk..", ".kkgyyyyyyyyyyyygkk.",
-        ".kkkkkkkkkkkkkkkkkk.", ".kkkkkkkkkkkkkkkkkk.", "....................", "...................."),
     SAFE(
         ".......kk.......", "....kkkttkkk....", ".kkkttttttttkkk.", ".ktwwwwwwwwwttk.",
         ".ktwttttttttttk.", ".ktwtttttttwwtk.", ".kttttttttwwttk.", ".kttwwtttwwtttk.",
         "..kttwwtwwtttk..", "..ktttwwwttttk..", "...ktttwttttk...", "....kttttttk....",
         ".....kttttk.....", "......kttk......", ".......kk.......", "................"),
-    STORAGE(
-        "....................", "....................", "....................", ".kkkkkkkkkkkkkkkkkk.",
-        ".kyyyyyyyyyyyyyyyyk.", ".kggggggggggggggggk.", ".kgaggggggggggggagk.", ".kgagggkkkkkkgggagk.",
-        ".kkkkkkkwwwwkkkkkkk.", ".kkkkkkklsslkkkkkkk.", ".kgaaaaklsslkaaaagk.", ".kmagggkllllkgggamk.",
-        ".kmagggkkkkkkgggamk.", ".kmaggggggggggggamk.", ".kmaaaaaaaaaaaaaamk.", ".kmaaaaaaaaaaaaaamk.",
-        ".kkkkkkkkkkkkkkkkkk.", ".kkkkkkkkkkkkkkkkkk.", "...kkk........kkk...", "...................."),
-    LOGS(
-        "................", "................", ".kkkkkkk........", ".kyyyyykkkkkkkk.",
-        ".kggggggggggggk.", ".kakkkkkkkkkkkk.", ".kakwwwwwwwwkkk.", ".kaklllllllkgyk.",
-        ".kkkkkkkkkkkygk.", ".kyyyyyyyyyyygk.", ".kggggggggggggk.", ".kggggggggggggk.",
-        ".kaaaaaaaaaaaak.", ".kkkkkkkkkkkkkk.", "................", "................"),
-    DIAGNOSTICS(
-        "....................", "....................", ".kkkkkkkkkkkkkkkkkk.", ".kwwwwwwwwwwwwwwllk.",
-        ".klmkkkkkkkkkkkkmmk.", ".klmksssssssssskmmk.", ".klmkswwwwwwwsskmmk.", ".klmkswwwwwwwsskmmk.",
-        ".klmksssssssssskmmk.", ".klmksssssssssskmmk.", ".klmkscccccsssskmmk.", ".klmksssssssssskmmk.",
-        ".klmkscccccccsskmmk.", ".klmksssssssssskmmk.", ".klmksssssssssskmmk.", ".klskkkkkkkkkkkkssk.",
-        ".klsssssssssssssssk.", ".kkkkkkkkkkkkkkkkkk.", "....................", "...................."),
-    SETTINGS(
-        "....................", "........kkkk........", "........kkkk........", "....kk..kkkk..kk....",
-        "...kkkkkkkkkkkkkk...", "...kkkkkwwwwkkkkk...", "....kkllwwwwllkk....", "....kkllwwwwllkk....",
-        ".kkkkkllssssllkkkkk.", ".kkkkkllssssllkkkkk.", ".kkkkkllssssllkkkkk.", ".kkkkkllssssllkkkkk.",
-        "....kkllwwwwllkk....", "....kkllwwwwllkk....", "...kkkkkwwwwkkkkk...", "...kkkkkkkkkkkkkk...",
-        "....kk..kkkk..kk....", "........kkkk........", "........kkkk........", "...................."),
     LOCK(
         "....................", ".......kkkkkk.......", ".......kwwwwk.......", ".....kkkkkkkkkk.....",
         ".....kwk....kkk.....", ".....kwk....kkk.....", ".....kwk....kkk.....", ".....kwk....kkk.....",

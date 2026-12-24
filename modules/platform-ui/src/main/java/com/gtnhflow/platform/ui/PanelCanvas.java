@@ -11,6 +11,9 @@ public interface PanelCanvas {
     /** A renderer may decline a preview (for example a tag-dependent icon or a headless canvas). */
     default boolean item(ItemKey key, int x, int y, int size) { return false; }
 
+    /** Complete any pending primitives before an external renderer draws. */
+    default void flush() {}
+
     int width(String value);
 
     int lineHeight();

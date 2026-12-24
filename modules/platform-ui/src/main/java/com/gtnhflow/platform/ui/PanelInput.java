@@ -20,7 +20,7 @@ final class PanelInput {
     }
 
     private final List<PanelWidgets.Target> targets = new ArrayList<>();
-    private ConsoleModel drawn;
+    private PanelFrame drawn;
 
     List<PanelWidgets.Target> begin() {
         drawn = null;
@@ -28,7 +28,7 @@ final class PanelInput {
         return targets;
     }
 
-    void publish(ConsoleModel model) { drawn = model; }
+    void publish(PanelFrame model) { drawn = model; }
 
     private PanelWidgets.Target top(int x, int y) {
         if (drawn != null) {
@@ -51,8 +51,8 @@ final class PanelInput {
         return target == null ? null : target.action;
     }
 
-    Optional<Drop> drop(ConsoleModel current, int x, int y, Supplier<Optional<ItemKey>> source) {
-        if (drawn == null || current != drawn || drawn.stopped || !drawn.confirm.isEmpty() || drawn.session == null) {
+    Optional<Drop> drop(PanelFrame current, int x, int y, Supplier<Optional<ItemKey>> source) {
+        if (drawn == null || current != drawn || drawn.stopped || drawn.modal || drawn.session == null) {
             return Optional.empty();
         }
         PanelWidgets.Target target = top(x, y);

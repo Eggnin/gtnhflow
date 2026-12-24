@@ -11,19 +11,19 @@ final class ViewerRails {
     static final int STEP = 18;
     private final Rail left = new Rail(Source.BOOKMARKS), right = new Rail(Source.CATALOG);
     private final ViewerSource source;
-    private final ConsoleRenderer renderer;
-    private final FlowConsole console;
-    private ConsoleModel drawn;
+    private final PanelRenderer renderer;
+    private final UiHost host;
+    private PanelFrame drawn;
     private int lastWidth, lastHeight;
     private Capture capture;
 
     private static final class Capture {
-        final ConsoleModel origin;
+        final PanelFrame origin;
         final Source side;
         final int index;
         final ItemKey key;
 
-        Capture(ConsoleModel origin, Source side, int index, ItemKey key) {
+        Capture(PanelFrame origin, Source side, int index, ItemKey key) {
             this.origin = origin;
             this.side = side;
             this.index = index;
@@ -31,10 +31,10 @@ final class ViewerRails {
         }
     }
 
-    ViewerRails(ViewerSource source, ConsoleRenderer renderer, FlowConsole console) {
+    ViewerRails(ViewerSource source, PanelRenderer renderer, UiHost host) {
         this.source = source;
         this.renderer = renderer;
-        this.console = console;
+        this.host = host;
     }
 
     void resize() {
@@ -50,7 +50,7 @@ final class ViewerRails {
 
     boolean dragging() { return capture != null; }
 
-    void draw(ConsoleModel model, int width, int height, int x, int y) {
+    void draw(PanelFrame model, int width, int height, int x, int y) {
         if (width != lastWidth || height != lastHeight || renderer.drag().active()) {
             resize();
             lastWidth = width;
@@ -62,7 +62,7 @@ final class ViewerRails {
             return;
         }
         if (capture != null && !capture.origin.sameDropView(model)) {
-            console.cancelDrop("view_changed");
+            host.cancelDrop("view_changed");
             capture = null;
         }
         PanelRect frame = renderer.drag().layout(model, width, height).frame;
@@ -73,17 +73,17 @@ final class ViewerRails {
         }
     }
 
-    private void paint(ConsoleModel model, PanelRect frame, int width, int height, int x, int y) {
+    private void paint(PanelFrame model, PanelRect frame, int width, int height, int x, int y) {
         left.draw(new PanelRect(0, 0, frame.x, height));
         right.draw(new PanelRect(frame.right(), 0, width - frame.right(), height));
         drawn = model;
         if (capture != null) {
-            int px = ConsoleLayout.clamp(x - 8, 0, width - 16);
-            int py = ConsoleLayout.clamp(y - 8, 0, height - 16);
+            int px = PanelLayout.clamp(x - 8, 0, width - 16);
+            int py = PanelLayout.clamp(y - 8, 0, height - 16);
             Rail rail = capture.side == Source.BOOKMARKS ? left : right;
             if (!rail.matches(capture) || !source.draw(capture.side, capture.index, px, py, capture.key)
                 .filter(capture.key::equals).isPresent()) {
-                console.cancelDrop("source_changed");
+                host.cancelDrop("source_changed");
                 capture = null;
             }
         }
@@ -91,7 +91,7 @@ final class ViewerRails {
 
     boolean press(int x, int y) {
         capture = null;
-        if (drawn == null || !drawn.sameDropView(console.model())) return false;
+        if (drawn == null || !drawn.sameDropView(host.model())) return false;
         Rail rail = left.bounds.contains(x, y) ? left : right;
         int cell = rail.hit(x, y);
         if (cell < 0 || rail.keys[cell] == null) return false;
@@ -99,7 +99,7 @@ final class ViewerRails {
         int index = rail.first + cell;
         if (source.read(rail.side, index).filter(key::equals).isPresent()) {
             capture = new Capture(drawn, rail.side, index, key);
-        } else console.cancelDrop("source_changed");
+        } else host.cancelDrop("source_changed");
         return true;
     }
 
@@ -107,17 +107,17 @@ final class ViewerRails {
         Capture active = capture;
         capture = null;
         if (active == null) return false;
-        if (drawn == null || !active.origin.sameDropView(drawn) || !drawn.sameDropView(console.model())) {
-            console.cancelDrop("view_changed");
+        if (drawn == null || !active.origin.sameDropView(drawn) || !drawn.sameDropView(host.model())) {
+            host.cancelDrop("view_changed");
             return false;
         }
         Optional<PanelInput.Drop> result = renderer.drop(drawn, x, y,
             () -> source.read(active.side, active.index).filter(active.key::equals));
         if (!result.isPresent()) {
-            console.cancelDrop("invalid_drop");
+            host.cancelDrop("invalid_drop");
             return false;
         }
-        return console.deliverDrop(drawn, result.get(), active.side);
+        return host.deliverDrop(drawn, result.get(), active.side);
     }
 
     boolean scroll(int x, int y, boolean previous) {
@@ -126,7 +126,7 @@ final class ViewerRails {
         // The entire reserved margin belongs to the source, including grid padding and blank rows.
         if (!left.area.contains(x, y) && !right.area.contains(x, y)) return false;
         Rail rail = left.area.contains(x, y) ? left : right;
-        if (rail.total == 0 || !drawn.sameDropView(console.model())) return true;
+        if (rail.total == 0 || !drawn.sameDropView(host.model())) return true;
         rail.page = Math.floorMod(rail.page + (previous ? -1 : 1), 1 + (rail.total - 1) / rail.keys.length);
         // Multiple wheel events may arrive before the next draw. Ignore clicks on the previous page.
         java.util.Arrays.fill(rail.keys, null);

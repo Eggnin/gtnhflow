@@ -120,7 +120,7 @@ class PanelFoundationTest {
 
     @Test
     void itemIdentityRequiresExplicitTargetAndOneCurrentUnobstructedFrame() {
-        ConsoleModel frame = model(false);
+        PanelFrame frame = model(false);
         PanelWidgets child = widgets.within(new PanelRect(4, 4, 12, 12));
         child.itemTarget(new PanelRect(0, 0, 34, 30), null, "test");
         child.target(new PanelRect(7, 7, 3, 3), "block");
@@ -139,7 +139,7 @@ class PanelFoundationTest {
         assertEquals(item, drop.item);
         assertEquals("test", drop.target);
         assertFalse(input.drop(frame, 5, 5, source).isPresent());
-        ConsoleModel modal = model(true);
+        PanelFrame modal = model(true);
         input.publish(modal);
         assertFalse(input.drop(modal, 5, 5, source).isPresent());
         assertEquals(1, reads.get());
@@ -275,11 +275,11 @@ class PanelFoundationTest {
             new PanelTree(new int[] {1, 0}, -1, new BitSet(), PanelTree.Direction.DOWN, 10, 8, 0, 1));
     }
 
-    private ConsoleModel model(boolean modal) {
-        ConsoleModel.State state = new ConsoleModel.State();
+    private PanelFrame model(boolean modal) {
+        PanelFrame.State state = new PanelFrame.State();
         state.session = new SessionId("sample");
-        state.confirm = modal ? "reset" : "";
-        return new ConsoleModel(state);
+        state.modal = modal;
+        return new PanelFrame(state);
     }
 
     private static final class Canvas implements PanelCanvas {

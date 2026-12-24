@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Test;
 
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.NbtDigest;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
@@ -24,13 +26,11 @@ import com.gtnhflow.platform.ui.adapter.ViewerSource;
 
 /** From visible source pixels through a real mounted panel and the host command dispatcher. */
 class ViewerRailsTest implements PanelCanvas, ViewerSource {
-    private final List<DiagnosticsEvent> events = new ArrayList<>();
-    private final FlowConsoleTest host = new FlowConsoleTest() {
-        @Override public void record(DiagnosticsEvent event) { events.add(event); }
-    };
-    private final FlowConsole console = new FlowConsole(host, () -> fail("Unexpected pause"));
-    private final ConsoleRenderer renderer = new ConsoleRenderer();
-    private final ViewerRails rails = new ViewerRails(this, renderer, console);
+    private final TestUiServices services = new TestUiServices();
+    private final List<DiagnosticsEvent> events = services.events;
+    private final UiHost host = services.host();
+    private final PanelRenderer renderer = new PanelRenderer();
+    private final ViewerRails rails = new ViewerRails(this, renderer, host);
     private final UiEntryKey key = new UiEntryKey("sample", "one");
     private final List<UiCommand> received = new ArrayList<>();
     private final Map<Source, int[]> first = new EnumMap<>(Source.class);
@@ -40,24 +40,24 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     private UiCommandDispatcher channel;
     private boolean bookmarksHidden;
     private boolean stopWhileRefreshing;
-    private int closedFrames;
+    private int closedFrames, buttonX, buttonY;
     private String payload = "private-tag";
 
     @BeforeEach
     void setup() {
-        console.bind(host, host, host, () -> 1, () -> 10, () -> fail("Unexpected log request"));
         register();
-        console.open(false);
-        console.dispatch("entry:0");
+        host.mount(key);
     }
 
+    private void dispatch(String action) { host.dispatch(action, host.model()); }
+
     private void register() {
-        console.register(new UiSlotRegistration(key, UiSlotKind.NAVIGATION, "sample", 0, (kit, dispatcher) -> {
+        host.registry().register(new UiSlotRegistration(key, UiSlotKind.NAVIGATION, "sample", 0, (kit, dispatcher) -> {
             channel = dispatcher;
             return new UiViewHandle() {
                 public UiEntryKey entryKey() { return key; }
                 public UiPanelModel panel() {
-                    if (stopWhileRefreshing) host.triggerEmergencyStop("during callback");
+                    if (stopWhileRefreshing) services.stopped = true;
                     return panel;
                 }
                 public void onCommand(UiCommand command) { received.add(command); }
@@ -72,11 +72,11 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     }
 
     private void render() {
-        console.tick();
+        host.refresh();
         first.clear();
         x = y = -1;
         paints = 0;
-        ConsoleModel frame = console.model();
+        PanelFrame frame = host.model();
         renderer.draw(this, frame, width, height, -1, -1);
         rails.draw(frame, width, height, 0, 0);
     }
@@ -98,7 +98,7 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
                 render();
                 press(side);
                 render();
-                console.tick();
+                host.refresh();
                 assertTrue(rails.release(x, y));
                 assertFalse(rails.release(x, y));
                 UiCommand command = received.get(received.size() - 1);
@@ -108,7 +108,7 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
                 assertEquals(side, payload.source());
                 assertEquals(read(side, 0).get(), payload.item());
                 assertEquals(panel.version(), payload.version());
-                assertFalse(host.isEmergencyStopped());
+                assertFalse(services.stopped);
             }
         }
         assertEquals(6, received.size());
@@ -127,13 +127,14 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         render();
         press(Source.CATALOG);
         panel = panel(2, target);
-        console.tick();
+        host.refresh();
         assertFalse(rails.release(x, y));
         render();
         press(Source.CATALOG);
-        console.unregister(key);
+        host.registry().unregister(key);
         register();
-        console.tick();
+        host.mount(key);
+        host.refresh();
         assertFalse(rails.release(x, y));
         assertTrue(received.isEmpty());
     }
@@ -163,10 +164,9 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         assertFalse(rails.release(0, 0));
         render();
         press(Source.CATALOG);
-        host.triggerEmergencyStop("test");
+        services.stopped = true;
         assertFalse(rails.release(x, y));
-        console.tick();
-        console.dispatch("reset");
+        host.refresh();
         render();
         assertEquals(0, paints);
         assertFalse(renderer.acceptsDrops());
@@ -181,18 +181,17 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         assertFalse(rails.release(x, y));
         render();
         press(Source.CATALOG);
-        console.dispatch("page:TASKS");
+        host.unmount();
         assertFalse(rails.release(x, y));
-        console.dispatch("entry:0");
+        host.mount(key);
         render();
         press(Source.CATALOG);
-        console.close();
-        console.open(false);
-        console.dispatch("entry:0");
+        host.sessionChanged(new SessionId("next"), new DimensionId(1));
+        host.mount(key);
         assertFalse(rails.release(x, y));
         render();
         press(Source.BOOKMARKS);
-        console.sessionChanged();
+        host.sessionChanged(null, null);
         assertFalse(rails.release(x, y));
         assertTrue(received.isEmpty());
     }
@@ -208,7 +207,7 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         press(Source.CATALOG);
         stopWhileRefreshing = true;
         assertFalse(rails.release(x, y));
-        assertTrue(host.isEmergencyStopped());
+        assertTrue(services.stopped);
         assertTrue(received.isEmpty());
         assertEquals(2, closedFrames);
     }
@@ -224,14 +223,14 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         press(Source.CATALOG);
         assertTrue(rails.release(x, y));
         assertTrue(received.get(0).itemDrop().get().item().meta() > 0);
-        console.dispatch("detail:1");
+        dispatch("detail:1");
         render();
         assertEquals(0, paints);
         assertFalse(renderer.acceptsDrops());
-        console.dispatch("activate:0");
+        dispatch("activate:0");
         assertEquals("regular", received.get(1).commandId());
-        console.dispatch("detail:0");
-        console.dispatch("fill");
+        dispatch("detail:0");
+        dispatch("fill");
         render();
         assertEquals(0, paints);
     }
@@ -254,15 +253,15 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     void aChangedThenRestoredViewCannotReviveAnOldGesture() {
         render();
         press(Source.BOOKMARKS);
-        console.dispatch("page:TASKS");
-        console.dispatch("entry:0");
+        host.unmount();
+        host.mount(key);
         render();
         assertFalse(rails.release(x, y));
         assertTrue(received.isEmpty());
         render();
         press(Source.CATALOG);
         panel = panel(1, UiCell.target("other", SlotSnapshot.empty(0), "reset"));
-        console.tick();
+        host.refresh();
         panel = panel(1, target);
         render();
         assertFalse(rails.release(x, y));
@@ -295,13 +294,84 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     }
 
     @Test
+    void oldDispatcherExpiresOnUnmountEvenIfTheEntryRemainsRegistered() {
+        UiCommandDispatcher old = channel;
+        UiCommand action = new UiCommand(key, "regular", Collections.emptyMap(), 1);
+        host.unmount();
+        old.dispatch(action);
+        host.mount(key);
+        old.dispatch(action);
+        assertTrue(received.isEmpty());
+        channel.dispatch(action);
+        assertEquals(Collections.singletonList(action), received);
+    }
+
+    @Test
+    void optionalSurfaceKeepsTreeGesturesAndDropDeliveryWithoutAGameScreen() {
+        UiLayout layout = UiLayout.tree(UiLayout.Direction.DOWN, Arrays.asList(UiCell.label("root"), target), -1, 0);
+        panel = new UiPanelModel(new AsyncRequestVersion(2), Collections.emptyList(), Collections.emptyMap(), layout);
+        PanelSurface surface = new PanelSurface(host, this);
+        surface.draw(this, width, height, 0, 0);
+        int originX = x, originY = y;
+        assertTrue(x > 0 && y > 0);
+        surface.press(x, y, 2, false);
+        surface.move(x + 20, y + 9, 2);
+        surface.release(x + 20, y + 9, 2);
+        surface.draw(this, width, height, 0, 0);
+        assertEquals(originX + 20, x);
+        assertEquals(originY + 9, y);
+        surface.scroll(x, y, false);
+        paints = 0;
+        surface.draw(this, width, height, 0, 0);
+        assertEquals(0, paints);
+        surface.resetTree();
+        surface.draw(this, width, height, 0, 0);
+        assertEquals(originX, x);
+        assertEquals(originY, y);
+        int[] source = first.get(Source.CATALOG);
+        surface.press(source[0], source[1], 0, false);
+        surface.release(x, y, 0);
+        assertEquals(1, received.size());
+        assertTrue(received.get(0).itemDrop().isPresent());
+        assertEquals(3, events.stream().filter(e -> e.reasonCode().equals("tree_view")).count());
+        surface.draw(this, width, height, 0, 0);
+        surface.press(source[0], source[1], 0, false);
+        surface.reset();
+        surface.release(x, y, 0);
+        assertEquals(1, received.size());
+        host.unmount();
+        paints = 0;
+        surface.draw(this, width, height, 0, 0);
+        assertEquals(0, paints);
+    }
+
+    @Test
+    void localButtonsAndResizeHandlesUseTheSamePaintedFrame() {
+        PanelSurface surface = new PanelSurface(host, this);
+        surface.draw(this, width, height, -1, -1);
+        PanelLayout layout = new PanelLayout(width, height, host.model().layout, true);
+        PanelRect west = layout.westEdge;
+        surface.press(west.x + 1, west.y + 1, 0, false);
+        surface.move(west.x + 22, west.y + 1, 0);
+        surface.release(west.x + 22, west.y + 1, 0);
+        assertTrue(host.model().layout.west > 0);
+        dispatch("detail:1");
+        surface.draw(this, width, height, 0, 0);
+        assertTrue(buttonX > 0 && buttonY > 0);
+        surface.press(buttonX, buttonY, 0, false);
+        surface.press(buttonX, buttonY, 0, false);
+        assertEquals(1, received.size());
+        assertEquals("regular", received.get(0).commandId());
+    }
+
+    @Test
     void neitherTextCommandsNorPluginDispatchCanForgeDrops() {
         render();
         UiItemDrop fake = new UiItemDrop(Source.CATALOG, read(Source.CATALOG, 0).get(), panel.version());
         channel.dispatch(UiCommand.itemDrop(key, "reset", fake, 0));
         channel.dispatch(UiCommand.itemDrop(key, "regular", fake, 0));
         channel.dispatch(new UiCommand(key, "reset", Collections.emptyMap(), 0));
-        console.dispatch("item_drop:reset");
+        dispatch("item_drop:reset");
         assertTrue(received.isEmpty());
     }
 
@@ -339,8 +409,9 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         assertTrue(tree.branch(x, y - 32, false));
         render();
         assertFalse(renderer.acceptsDrops());
-        console.unregister(key);
+        host.registry().unregister(key);
         register();
+        host.mount(key);
         render();
         assertNotSame(tree, renderer.tree());
         assertTrue(renderer.acceptsDrops());
@@ -383,9 +454,9 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
         for (UiLayout.Direction direction : UiLayout.Direction.values()) {
             panel = new UiPanelModel(new AsyncRequestVersion(direction.ordinal() + 2), Collections.emptyList(),
                 Collections.emptyMap(), UiLayout.tree(direction, cells, parents));
-            console.tick();
+            host.refresh();
             for (int page = 0; page < 254; page++) {
-                console.dispatch("detail:" + page);
+                dispatch("detail:" + page);
                 render();
                 if (renderer.acceptsDrops()) break;
             }
@@ -415,6 +486,10 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     }
 
     public void text(String value, int x, int y, int color) {
+        if (value.equals("button")) {
+            buttonX = x + 1;
+            buttonY = y + 1;
+        }
         if (value.equals("target")) {
             this.x = x + 1;
             this.y = y + 1;

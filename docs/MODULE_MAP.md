@@ -13,7 +13,7 @@
 | [platform-perception](../modules/platform-perception/README.md) | 被动证据、受控探测、WAILA/仓储适配、空间权限事实、稀疏拓扑 | 控制玩家、点击容器、选配方 | [platform-perception.md](../specs/platform-perception.md) |
 | [platform-motor](../modules/platform-motor/README.md) | 连续控制租约（寻路/转向）、原子交互、静默窗口核对、差异即停 | 自行授权、业务重试、主观归因 | [platform-motor.md](../specs/platform-motor.md) |
 | [platform-diagnostics](../modules/platform-diagnostics/README.md) | 两级异步黑匣子、分级快照压缩、证据归因、健康告警、中文摘要 | 读写游戏世界、调度或恢复任务 | [platform-diagnostics.md](../specs/platform-diagnostics.md) |
-| [platform-ui](../modules/platform-ui/README.md) | 四大插座宿主、独立主题 Token、布局容器、基础控件、未决限制解除入口 | 硬编码具体插件页、持有执行端口 | [platform-core.md](../specs/platform-core.md) |
+| [platform-ui](../modules/platform-ui/README.md) | 四大插座宿主、独立主题 Token、布局容器、基础控件，未决限制解除入口待接入 | 硬编码具体插件页、持有执行端口 | [platform-core.md](../specs/platform-core.md) |
 | [platform-mixins](../modules/platform-mixins/README.md) | 必要注入点的参数提取与受限钩子即时转发 | 缓存策略、业务逻辑、插件引用 | [platform-core.md](../specs/platform-core.md) |
 | [feature-crafting](../modules/feature-crafting/README.md) | 1 号插件：白名单内自动合成规划、预留、子引擎、专属适配与 UI 页面 | 直接操作游戏、调用平台实现、跨插件 | [feature-crafting.md](../specs/feature-crafting.md) |
 | [app-bootstrap](../modules/app-bootstrap/README.md) | `@Mod("gtnhflow")` 入口、DI 构造接线、钩子绑定与插件注册 | 业务逻辑、调度决策、渲染 | [platform-core.md](../specs/platform-core.md) |
@@ -28,9 +28,11 @@
 | 缺少新鲜机器遥测怎么办 | `G04` 报 `EVIDENCE_STALE/UNKNOWN` → `runtime` 自动派生短生命周期只读探测步骤 → `perception` 消费探测许可完成后唤醒原步骤重过 `G01` |
 | 谁能发出物理动作 | `runtime` 在 `G07` 签发原子许可或连续租约 → `motor` 执行物理动作；`perception` 受限端口仅执行主动探测 |
 | 槽位变化与预期不符 | `motor` 立即停手并提交前后事实 → `runtime` 挂起精确资源未决限制并处置任务 → `diagnostics` 仅用于复盘报告归因 |
-| UI 怎么触发动作与解除限制 | 插件页面发 Command → 插件提交意图给 `runtime`；未决限制通过 `platform-ui` 工具栏/状态插座向 `runtime` 发起显式核对与解除 |
+| UI 怎么触发动作与解除限制 | 当前没有游戏页面。未来由插件页面发 Command，插件向 `runtime` 提交意图。未决限制须由宿主工具栏或状态插槽向 `runtime` 发起显式核对与解除 |
 
 ---
+
+当前装配不注册面板按键。`platform-runtime` 的 `RuntimeShortcutRegistry` 仍保留旧 G、R 逻辑默认值，不会触发游戏操作。后续重新接入按键时，应先核对 `platform.shortcuts` 里的既有玩家配置与新入口含义。
 
 ## 3. 多 AI 协作防冲突协议
 

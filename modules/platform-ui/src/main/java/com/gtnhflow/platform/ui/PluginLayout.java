@@ -13,10 +13,9 @@ final class PluginLayout {
     private TreeViewport tree, visible;
     private ConsoleSlots.Entry owner;
 
-    void begin(ConsoleModel frame) {
+    void begin(PanelFrame frame) {
         visible = null;
-        ConsoleSlots.Entry next = frame.page == ConsoleModel.Page.PLUGINS && frame.index < frame.entries.size()
-            ? frame.entries.get(frame.index) : null;
+        ConsoleSlots.Entry next = frame.entry;
         if (next == null || owner == null || !next.sameMount(owner)) {
             tree = null;
             layout = null;

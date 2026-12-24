@@ -47,12 +47,12 @@ public final class UiHost {
         @Override public void register(UiSlotRegistration value) { slots.register(value); }
 
         @Override public boolean unregister(UiEntryKey key) {
-            if (key.equals(selected)) unmount();
+            if (key.equals(selected)) clearSelection();
             return slots.unregister(key);
         }
 
         @Override public void unregisterAllForPlugin(String id) {
-            if (selected != null && selected.pluginId().equals(id)) unmount();
+            if (selected != null && selected.pluginId().equals(id)) clearSelection();
             slots.unregisterAllForPlugin(id);
         }
 
@@ -77,11 +77,18 @@ public final class UiHost {
     public void sessionChanged(SessionId session, DimensionId dimension) {
         state.session = session;
         state.dimension = dimension;
-        unmount();
+        clearSelection();
         slots.resetViews();
     }
 
     void unmount() {
+        if (selected == null) return;
+        clearSelection();
+        // The view's own dispatcher must expire along with its last visible frame.
+        slots.resetViews();
+    }
+
+    private void clearSelection() {
         selected = null;
         state.generation++;
         state.entry = null;
