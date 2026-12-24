@@ -209,7 +209,7 @@ public final class ContinuousLeaseController {
                 requireOpenLid,
                 Collections.<Long, Map<Long, Double>>emptyMap());
 
-            if (plan.reachableNow()) {
+            if (plan.reachableNow() && stableHeight(topology, allowFlight)) {
                 recordNavTrace(lease, MotorReasonCodes.LEASE_COMPLETED, "Already at reachable vantage for " + target, 0);
                 return buildLeaseReport(
                     lease,
@@ -478,6 +478,12 @@ public final class ContinuousLeaseController {
         return null;
     }
 
+    // GTNHRTS PathExecutor: crossing the right block while jumping or falling is not arrival.
+    private boolean stableHeight(MotorWorldTopology topology, boolean allowFlight) {
+        return playerController.isOnGround() || playerController.isInWater() || playerController.isOnLadder()
+            || (allowFlight && topology.canPlayerLegallyFly() && playerController.isNativeFlying());
+    }
+
     private ControlLeaseReport tickMoveToTarget(ActiveLeaseSession session, long now) {
         BlockPos3 feet = playerController.playerFeet();
         MotorPlayerController.Vec3d exact = playerController.playerExactPosition();
@@ -489,6 +495,12 @@ public final class ContinuousLeaseController {
         if (!localTopo.isLoaded(feet.x(), feet.z()) || !localTopo.isLoaded(session.targetPos.x(), session.targetPos.z())) {
             return terminateLease(session, ControlLeaseState.BLOCKED, MotorReasonCodes.NAV_UNLOADED_CHUNK,
                 "玩家或目标区块已卸载", now);
+        }
+        boolean canStopHere = NavigationGoal.canStopAt(localTopo, feet.x(), feet.y(), feet.z(), session.allowFlight);
+        boolean stable = stableHeight(localTopo, session.allowFlight);
+        if (!canStopHere && feet.equals(path.destination())) {
+            return terminateLease(session, ControlLeaseState.BLOCKED, MotorReasonCodes.NAV_PATH_BLOCKED,
+                "路径终点已不能停留 " + feet, now);
         }
         if (!session.exactDestination) {
             ReachabilityAnalyzer.ReachabilityReport direct = reachabilityAnalyzer.evaluateDirectInteraction(
@@ -505,7 +517,7 @@ public final class ContinuousLeaseController {
                 || MotorReasonCodes.NAV_CHEST_LID_BLOCKED.equals(direct.reasonCode())) {
                 return terminateLease(session, ControlLeaseState.BLOCKED, direct.reasonCode(), direct.message(), now);
             }
-            if (direct.reachableNow()) {
+            if (stable && canStopHere && direct.reachableNow()) {
                 return terminateLease(
                     session,
                     ControlLeaseState.COMPLETED,
@@ -513,7 +525,7 @@ public final class ContinuousLeaseController {
                     "Reached unobstructed eye-line vantage at " + feet,
                     now);
             }
-        } else if (feet.equals(session.targetPos)) {
+        } else if (stable && canStopHere && feet.equals(session.targetPos)) {
             return terminateLease(
                 session,
                 ControlLeaseState.COMPLETED,
@@ -522,8 +534,17 @@ public final class ContinuousLeaseController {
                 now);
         }
 
+        if (!stable && feet.equals(path.destination())) {
+            if (++session.ticksOnWaypoint > STEP_STUCK_LIMIT_TICKS) {
+                return terminateLease(session, ControlLeaseState.BLOCKED, MotorReasonCodes.NAV_STUCK,
+                    "等待落地超时 " + feet, now);
+            }
+            playerController.releaseAllSimulatedInputs("等待落地");
+            return null;
+        }
+
         // Advance waypoint index when close to upcoming waypoint
-        while (session.waypointIndex < path.length() - 1) {
+        while (stable && session.waypointIndex < path.length() - 1) {
             BlockPos3 nextPos = path.positions().get(session.waypointIndex + 1);
             double horizDist = Math.hypot(exact.x() - (nextPos.x() + 0.5D), exact.z() - (nextPos.z() + 0.5D));
             boolean yMatched = Math.abs(exact.y() - nextPos.y()) <= 0.6D || feet.y() == nextPos.y();

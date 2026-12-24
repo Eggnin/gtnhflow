@@ -60,7 +60,10 @@ final class MotorM05NavigationTest {
     }
 
     private ControlLease start() {
-        ActionRequest request = move(goal, true);
+        return start(move(goal, true));
+    }
+
+    private ControlLease start(ActionRequest request) {
         assertTrue(motor.evaluateFeasibility(request).feasible());
         ControlLease lease = MotorTestHarness.leaseFrom("first", request, 20, clock);
         assertEquals(ACTIVE, motor.startOrContinueLease(lease).state());
@@ -71,6 +74,144 @@ final class MotorM05NavigationTest {
         clock.advanceTicks(1);
         motor.onClientTick(clock.monotonicNanos());
         player.simulateOneWalkTickToward(0.25);
+    }
+
+    @Test
+    void exactStartInsideGateCannotSettle() {
+        world.markDoorway(0, 64, 0);
+        assertEquals(NAV_PATH_BLOCKED, motor.evaluateFeasibility(move(player.feet, true)).reasonCode());
+    }
+
+    @Test
+    void visibleTargetRequiresLeavingDoorwayFirst() {
+        world.markDoorway(0, 65, 0);
+        start(move(chest, false));
+        tick();
+        assertTrue(listener.leaseReports.isEmpty());
+        player.moveTo(1.5, 64, 0.5);
+        tick();
+        assertEquals(COMPLETED, listener.leaseReports.get(0).state());
+        assertTrue(player.activeInputs.isEmpty());
+    }
+
+    @Test
+    void lostSupportAtExactDestinationStopsAndReleases() {
+        start(move(new BlockPos3(0, 64, 1), true));
+        tick();
+        assertFalse(player.activeInputs.isEmpty());
+        player.moveTo(0.5, 64, 1.5);
+        player.topology = new MotorTestHarness.GridWorldTopology().withSolid(0, 63, 0);
+        tick();
+        assertEquals(BLOCKED, listener.leaseReports.get(0).state());
+        assertEquals(NAV_PATH_BLOCKED, listener.leaseReports.get(0).reasonCode());
+        assertTrue(player.activeInputs.isEmpty());
+    }
+
+    @Test
+    void airborneStartWaitsForActualLandingBeforeReportingVisibleTarget() {
+        player.onGround = false;
+        player.moveTo(0.5, 64.4, 0.5);
+        start(move(chest, false));
+        tick();
+        assertTrue(listener.leaseReports.isEmpty());
+        assertTrue(player.activeInputs.isEmpty());
+        player.moveTo(0.5, 64, 0.5);
+        player.onGround = true;
+        tick();
+        assertEquals(COMPLETED, listener.leaseReports.get(0).state());
+    }
+
+    @Test
+    void fallingThroughExactDestinationDoesNotSettleUntilGrounded() {
+        BlockPos3 target = new BlockPos3(0, 64, 1);
+        start(move(target, true));
+        tick();
+        player.onGround = false;
+        player.moveTo(0.5, 64.25, 1.5);
+        tick();
+        assertTrue(listener.leaseReports.isEmpty());
+        assertTrue(player.activeInputs.isEmpty());
+        player.onGround = true;
+        player.moveTo(target);
+        tick();
+        assertEquals(COMPLETED, listener.leaseReports.get(0).state());
+    }
+
+    @Test
+    void alreadyFlyingLegallyCanSettleWithoutGroundContact() {
+        player.onGround = false;
+        player.moveTo(0.5, 67, 0.5);
+        world.withLegalFlight(true);
+        assertExactArrival();
+    }
+
+    @Test
+    void ladderSupportsArrivalWithoutGroundContact() {
+        player.onGround = false;
+        player.moveTo(0.5, 67, 0.5);
+        world.withLadder(0, 67, 0);
+        assertExactArrival();
+    }
+
+    @Test
+    void stillWaterSupportsArrivalWithoutGroundContact() {
+        player.onGround = false;
+        player.moveTo(0.5, 65, 0.5);
+        world.markWater(new BlockPos3(0, 64, 0));
+        world.markWater(player.feet);
+        assertExactArrival();
+    }
+
+    private void assertExactArrival() {
+        ActionRequest request = move(player.feet, true);
+        assertTrue(motor.evaluateFeasibility(request).feasible());
+        assertEquals(COMPLETED, motor.startOrContinueLease(MotorTestHarness.leaseFrom("air", request, 20, clock)).state());
+    }
+
+    @Test
+    void losingFlightBeforeAnAirborneStopCannotCompleteExactMove() {
+        world.withLegalFlight(true);
+        BlockPos3 above = new BlockPos3(0, 65, 0);
+        start(move(above, true));
+        player.moveTo(above);
+        world.withLegalFlight(false);
+        tick();
+        assertEquals(NAV_PATH_BLOCKED, listener.leaseReports.get(0).reasonCode());
+        assertTrue(player.activeInputs.isEmpty());
+    }
+
+    @Test
+    void wallAppearingAtLastWaypointInvalidatesPlannedEyeRay() {
+        BlockPos3 target = new BlockPos3(0, 64, 6);
+        BlockPos3 destination = motor.reachabilityAnalyzer().planNavigationToTarget(world, player.feet,
+            player.playerEyePosition(), target, null, player.reachDistance, false, false, false, Collections.emptyMap())
+            .pathResult().get().destination();
+        start(move(target, false));
+        for (int z = 1; z < destination.z(); z++) {
+            player.moveTo(new BlockPos3(0, 64, z));
+            tick();
+        }
+        player.moveTo(destination);
+        world.withSolid(0, 64, 4).withSolid(0, 65, 4);
+        tick();
+        assertEquals(NAV_NO_LOS, listener.leaseReports.get(0).reasonCode());
+        assertTrue(player.activeInputs.isEmpty());
+    }
+
+    @Test
+    void hypotheticalCenterReachCannotMakeZeroLengthPathFeasible() {
+        player.topology = new MotorTestHarness.GridWorldTopology().withSolid(0, 63, 0);
+        player.moveTo(0.01, 64, 0.5);
+        player.reachDistance = 2.35;
+        assertFalse(motor.evaluateFeasibility(move(chest, false)).feasible());
+    }
+
+    @Test
+    void wallBetweenEyesAndTargetRequiresAnotherVantage() {
+        world.withSolid(1, 64, 0).withSolid(1, 65, 0);
+        start(move(new BlockPos3(3, 64, 0), false));
+        tick();
+        assertTrue(listener.leaseReports.isEmpty());
     }
 
     @Test

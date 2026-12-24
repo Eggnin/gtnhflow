@@ -263,6 +263,10 @@ final class MotorM01VanillaChestWithdrawTest {
         placeParams.put(MotorParameterKeys.EXPECTED_DELTA_UNITS, "1");
         ActionRequest placeReq = MotorTestHarness.atomicRequest(
             "place-1", taskId, ActionKind.CONTAINER_CLICK, chestRef, bound, placeParams);
+        player.playerSlotMappingAvailable = false;
+        Assertions.assertEquals(MotorReasonCodes.INVALID_PARAMETERS, motor.evaluateFeasibility(placeReq).reasonCode());
+        Assertions.assertEquals(1, player.windowClickCount);
+        player.playerSlotMappingAvailable = true;
         Assertions.assertTrue(motor.evaluateFeasibility(placeReq).feasible());
         motor.executeAtomic(MotorTestHarness.permitFrom(placeReq, clock));
 

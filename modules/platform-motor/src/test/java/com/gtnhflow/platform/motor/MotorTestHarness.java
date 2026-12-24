@@ -216,6 +216,21 @@ final class MotorTestHarness {
     static final class GridWorldTopology implements MotorWorldTopology {
 
         private final Set<BlockPos3> solids = new HashSet<BlockPos3>();
+        private final Set<BlockPos3> doorways = new HashSet<BlockPos3>();
+        private final Set<BlockPos3> water = new HashSet<BlockPos3>();
+
+        void markWater(BlockPos3 pos) {
+            water.add(pos);
+        }
+
+        void markDoorway(int x, int y, int z) {
+            doorways.add(new BlockPos3(x, y, z));
+        }
+
+        @Override
+        public boolean isDoorOrGate(int x, int y, int z) {
+            return doorways.contains(new BlockPos3(x, y, z));
+        }
         private final Set<BlockPos3> ladders = new HashSet<BlockPos3>();
         private final Set<BlockPos3> stairs = new HashSet<BlockPos3>();
         private final Set<BlockPos3> bottomSlabs = new HashSet<BlockPos3>();
@@ -311,7 +326,7 @@ final class MotorTestHarness {
 
         @Override
         public boolean isWater(int x, int y, int z) {
-            return false;
+            return water.contains(new BlockPos3(x, y, z));
         }
 
         @Override
@@ -413,9 +428,11 @@ final class MotorTestHarness {
             return true;
         }
 
+        boolean playerSlotMappingAvailable = true;
+
         @Override
         public int playerWindowSlot(int windowId, int index) {
-            return windowId == openWindowId && index >= 0 && index < 36
+            return playerSlotMappingAvailable && windowId == openWindowId && index >= 0 && index < 36
                 ? containerSlots.size() + (index < 9 ? 27 + index : index - 9) : -1;
         }
 
@@ -508,7 +525,7 @@ final class MotorTestHarness {
 
         @Override
         public boolean isInWater() {
-            return false;
+            return topology != null && topology.isWater(feet.x(), feet.y(), feet.z());
         }
 
         @Override

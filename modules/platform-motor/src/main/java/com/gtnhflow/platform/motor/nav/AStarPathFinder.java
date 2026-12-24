@@ -59,18 +59,6 @@ public final class AStarPathFinder {
                 0);
         }
 
-        if (goal.isInGoal(start.x(), start.y(), start.z())) {
-            return new PathResult(
-                Collections.singletonList(start),
-                Collections.<MoveType>emptyList(),
-                goal,
-                true,
-                false,
-                false,
-                start,
-                1);
-        }
-
         Map<Long, PathNode> visited = new HashMap<Long, PathNode>(1024);
         PathNode startNode = getOrCreate(visited, start.x(), start.y(), start.z(), packNodeKey(start.x(), start.y(), start.z()));
         startNode.cost = 0.0D;
@@ -98,9 +86,8 @@ public final class AStarPathFinder {
                 closestToGoal = current;
             }
 
-            boolean currentInDoorway = topology.isDoorOrGate(current.x, current.y, current.z)
-                || topology.isDoorOrGate(current.x, current.y + 1, current.z);
-            if (!currentInDoorway && goal.isInGoal(current.x, current.y, current.z)) {
+            if (goal.isInGoal(current.x, current.y, current.z)
+                && NavigationGoal.canStopAt(topology, current.x, current.y, current.z, allowFlight)) {
                 return buildPath(current, true, touchedUnloadedChunk, false, new BlockPos3(current.x, current.y, current.z), numNodes);
             }
 

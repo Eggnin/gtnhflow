@@ -394,6 +394,11 @@ public final class ReachabilityAnalyzer {
                 null);
         }
 
+        boolean canStopHere = NavigationGoal.canStopAt(topology, playerFeet.x(), playerFeet.y(), playerFeet.z(), allowFlight);
+        if (exactDestination && playerFeet.equals(target) && !canStopHere) {
+            return new ReachabilityReport(false, false, MotorReasonCodes.NAV_PATH_BLOCKED,
+                "当前位置不允许停留 " + playerFeet, playerFeet, target, playerFeet, baseHeightDelta, null, faces, chest, null);
+        }
         if (!exactDestination) {
             if (requireOpenLid && chest.chestKind() != MotorWorldTopology.ChestKind.NONE && !chest.isLidClear()) {
                 return new ReachabilityReport(
@@ -429,7 +434,7 @@ public final class ReachabilityAnalyzer {
 
             double safeReach = safeReach(rawReach);
             BlockFace currentVisible = findVisibleFaceFromEye(topology, playerEye, target, preferredFace, faces, safeReach);
-            if (currentVisible != null) {
+            if (currentVisible != null && canStopHere) {
                 PathResult trivial = new PathResult(
                     Collections.singletonList(playerFeet),
                     Collections.<MoveType>emptyList(),
@@ -648,7 +653,6 @@ public final class ReachabilityAnalyzer {
         boolean allowFlight) {
         int rad = (int) Math.min(16, Math.ceil(safeReach));
         List<VantageCandidate> list = new ArrayList<VantageCandidate>();
-        boolean canFly = allowFlight && topology.canPlayerLegallyFly();
 
         for (int dx = -rad; dx <= rad; dx++) {
             for (int dz = -rad; dz <= rad; dz++) {
@@ -659,17 +663,16 @@ public final class ReachabilityAnalyzer {
                     int sx = target.x() + dx;
                     int sy = target.y() + dy;
                     int sz = target.z() + dz;
-                    if (sy < 1 || sy > 253) {
-                        continue;
-                    }
-                    if (!topology.isLoaded(sx, sz)) {
+                    // A zero-step path cannot move the actual eye to the cell center.
+                    if (sx == playerFeet.x() && sy == playerFeet.y() && sz == playerFeet.z()) {
                         continue;
                     }
                     if (sx == target.x() && sz == target.z() && (sy == target.y() || sy + 1 == target.y())) {
                         continue;
                     }
-                    boolean standable = isStandableCell(topology, sx, sy, sz, canFly);
-                    if (!standable) {
+                    // Keep planned interaction stands grounded or in legal flight.
+                    if (sy > 253 || !NavigationGoal.canStopAt(topology, sx, sy, sz, allowFlight)
+                        || (!topology.canWalkOn(sx, sy - 1, sz) && !(allowFlight && topology.canPlayerLegallyFly()))) {
                         continue;
                     }
                     double feetY = topology.standSurfaceY(sx, sy, sz);
@@ -701,22 +704,6 @@ public final class ReachabilityAnalyzer {
             return list.subList(0, 16);
         }
         return list;
-    }
-
-    private static boolean isStandableCell(MotorWorldTopology topology, int x, int y, int z, boolean canFly) {
-        if (topology.isDangerous(x, y, z) || topology.isDangerous(x, y + 1, z)) {
-            return false;
-        }
-        if (!topology.canWalkThrough(x, y, z) || !topology.canWalkThrough(x, y + 1, z)) {
-            return false;
-        }
-        if (topology.isDoorOrGate(x, y, z) || topology.isDoorOrGate(x, y + 1, z)) {
-            return false;
-        }
-        if (topology.canWalkOn(x, y - 1, z) && !topology.isDangerous(x, y - 1, z)) {
-            return true;
-        }
-        return canFly && !topology.isDangerous(x, y - 1, z);
     }
 
     private static BlockFace faceForVantage(List<VantageCandidate> vantages, BlockPos3 standPos) {

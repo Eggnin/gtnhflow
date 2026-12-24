@@ -20,6 +20,7 @@ import com.gtnhflow.platform.motor.nav.Rotation;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.item.ItemStack;
@@ -34,6 +35,8 @@ import net.minecraft.util.Vec3;
  * remain disabled until their target identity and receipts have been verified in game.
  */
 public final class Mc1710MotorPlayerController implements MotorPlayerController {
+
+    private static final int MAIN_INVENTORY_SIZE = 36;
 
     private final Map<SimulatedInput, Boolean> simulatedInputs =
         new EnumMap<SimulatedInput, Boolean>(SimulatedInput.class);
@@ -256,14 +259,45 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     }
 
     @Override
+    public int playerWindowSlot(int windowId, int inventoryIndex) {
+        EntityPlayerSP player = mc().thePlayer;
+        return player == null ? -1 : playerWindowSlot(player.openContainer, player.inventory, windowId, inventoryIndex);
+    }
+
+    /**
+     * Adapted from GTNHRTS 0.1.16 HeadlessContainerHelper and ContainerSlotAdapter.
+     * Never fall back to an inventory index when the window mapping cannot be proven.
+     */
+    public static int playerWindowSlot(Container container, InventoryPlayer playerInventory, int windowId, int inventoryIndex) {
+        if (container == null || container.inventorySlots == null || windowId <= 0 || windowId > 255
+            || container.windowId != windowId || playerInventory == null || playerInventory.mainInventory == null
+            || inventoryIndex < 0 || inventoryIndex >= Math.min(MAIN_INVENTORY_SIZE, playerInventory.mainInventory.length)) {
+            return -1;
+        }
+        int match = -1;
+        for (int i = 0; i < container.inventorySlots.size(); i++) {
+            Object entry = container.inventorySlots.get(i);
+            if (!(entry instanceof Slot)) return -1;
+            Slot slot = (Slot) entry;
+            if (slot.slotNumber != i) return -1;
+            if (slot.inventory == playerInventory && slot.getSlotIndex() == inventoryIndex) {
+                if (match >= 0) return -1;
+                match = slot.slotNumber;
+            }
+        }
+        return match;
+    }
+
+    @Override
     public List<SlotSnapshot> readPlayerInventorySlots() {
         EntityPlayerSP p = mc().thePlayer;
         if (p == null || p.inventory == null || p.inventory.mainInventory == null) {
             return Collections.emptyList();
         }
         ItemStack[] main = p.inventory.mainInventory;
-        List<SlotSnapshot> out = new ArrayList<SlotSnapshot>(main.length);
-        for (int i = 0; i < main.length; i++) {
+        int size = Math.min(MAIN_INVENTORY_SIZE, main.length);
+        List<SlotSnapshot> out = new ArrayList<SlotSnapshot>(size);
+        for (int i = 0; i < size; i++) {
             out.add(toSlotSnapshot(i, main[i]));
         }
         return Collections.unmodifiableList(out);
