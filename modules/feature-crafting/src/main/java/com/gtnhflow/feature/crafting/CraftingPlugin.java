@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import com.gtnhflow.api.publicapi.action.AccessCapability;
@@ -26,6 +27,7 @@ import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
@@ -35,6 +37,13 @@ import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.task.FlowPlugin;
 import com.gtnhflow.api.publicapi.task.FlowPluginContext;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
+import com.gtnhflow.api.publicapi.task.WithdrawalService;
+import com.gtnhflow.api.publicapi.ui.UiEntryKey;
+import com.gtnhflow.api.publicapi.ui.UiPanelModel;
+import com.gtnhflow.api.publicapi.ui.UiProgress;
+import com.gtnhflow.api.publicapi.ui.UiViewHandle;
+import com.gtnhflow.api.publicapi.ui.UiSlotKind;
+import com.gtnhflow.api.publicapi.ui.UiSlotRegistration;
 import com.gtnhflow.feature.crafting.adapter.GtMachineCatalog;
 import com.gtnhflow.feature.crafting.adapter.GtRecipeSource;
 import com.gtnhflow.feature.crafting.adapter.SingleMachineProtocol;
@@ -52,6 +61,7 @@ import com.gtnhflow.feature.crafting.core.planner.CraftingPlanner;
 import com.gtnhflow.feature.crafting.core.planner.Material;
 import com.gtnhflow.feature.crafting.core.planner.Recipe;
 import com.gtnhflow.feature.crafting.core.planner.RoutePolicy;
+import com.gtnhflow.feature.crafting.ui.CraftingPage;
 
 /** Client-thread entry point. Preview is read-only and never starts a task. */
 public final class CraftingPlugin implements FlowPlugin {
@@ -136,6 +146,53 @@ public final class CraftingPlugin implements FlowPlugin {
         preview = null;
         inventory = null;
         context = null;
+    }
+
+    public UiEntryKey installTerminal(Supplier<Optional<TargetRef>> pointed, Supplier<List<SlotSnapshot>> bag,
+        LongSupplier clock) {
+        requireActive();
+        UiEntryKey key = new UiEntryKey(ID, "terminal");
+        context.uiSlotRegistry().register(new UiSlotRegistration(key, UiSlotKind.NAVIGATION, "合成终端", 10,
+            (kit, channel) -> new CraftingPage(key, bag, new TerminalOrders(this, pointed, bag, clock),
+                () -> latestOrder().isPresent() ? orderStatus() : "",
+                code -> report(code, "面板请求未执行", DiagSeverity.WARN))));
+        UiEntryKey progress = new UiEntryKey(pluginId(), "progress");
+        context.uiSlotRegistry().register(new UiSlotRegistration(progress, UiSlotKind.STATUS_HUD, "订单", 10,
+            (kit, channel) -> new UiViewHandle() {
+                private UiPanelModel last;
+                public UiEntryKey entryKey() { return progress; }
+                public UiPanelModel panel() {
+                    Optional<UiProgress> value = latestOrder().map(row -> new UiProgress(row.task.taskId(),
+                        row.product.item().orElse(null), row.received, row.expected, orderStatus()));
+                    if (last == null || !last.progress().equals(value)) {
+                        last = UiPanelModel.status(last == null ? com.gtnhflow.api.publicapi.id.AsyncRequestVersion.INITIAL
+                            : last.version().next(), value.orElse(null));
+                    }
+                    return last;
+                }
+                public void onDispose() { last = null; }
+            }));
+        return key;
+    }
+
+    MachineOrderPlan pendingOrder() { return pendingOrder; }
+
+    Map<ItemKey, Long> displayStock() {
+        requireActive();
+        return context.worldPerception().summarizeConservativeStock(context.worldPerception().currentDimensionId(),
+            TelemetrySource.HOLO_CACHE, WithdrawalService.DISPLAY_AGE_MS).safeItemCounts();
+    }
+
+    CraftingPlanner catalogForDisplay() {
+        requireActive();
+        return planner();
+    }
+
+    void discardOrder(MachineOrderPlan draft) {
+        if (pendingOrder == draft) {
+            pendingOrder = null;
+            pendingSupply = null;
+        }
     }
 
     public Map<BlockPos3, MachineBinding> machines() {

@@ -51,6 +51,10 @@ final class ViewerRails {
     boolean dragging() { return capture != null; }
 
     void draw(PanelFrame model, int width, int height, int x, int y) {
+        draw(model, width, height, x, y, null);
+    }
+
+    void draw(PanelFrame model, int width, int height, int x, int y, PanelCanvas canvas) {
         if (width != lastWidth || height != lastHeight || renderer.drag().active()) {
             resize();
             lastWidth = width;
@@ -67,16 +71,27 @@ final class ViewerRails {
         }
         PanelRect frame = renderer.drag().layout(model, width, height).frame;
         try {
-            paint(model, frame, width, height, x, y);
+            paint(model, frame, width, height, x, y, canvas);
         } finally {
             source.endFrame();
         }
     }
 
-    private void paint(PanelFrame model, PanelRect frame, int width, int height, int x, int y) {
-        left.draw(new PanelRect(0, 0, frame.x, height));
-        right.draw(new PanelRect(frame.right(), 0, width - frame.right(), height));
+    private void paint(PanelFrame model, PanelRect frame, int width, int height, int x, int y, PanelCanvas canvas) {
+        PanelWidgets ui = canvas == null ? null
+            : new PanelWidgets(canvas, model.theme, java.util.Collections.emptyList(), x, y);
+        left.draw(new PanelRect(0, 0, frame.x, height), ui);
+        right.draw(new PanelRect(frame.right(), 0, width - frame.right(), height), ui);
         drawn = model;
+        if (ui != null && capture == null) {
+            Rail side = left.bounds.contains(x, y) ? left : right;
+            int cell = side.hit(x, y);
+            if (cell >= 0 && side.keys[cell] != null) {
+                ItemKey key = side.keys[cell];
+                ui.tooltip(canvas.itemLabel(key) + " · " + key + " · 拖入目标");
+                DeskPaint.tooltip(ui, width, height, x, y);
+            }
+        }
         if (capture != null) {
             int px = PanelLayout.clamp(x - 8, 0, width - 16);
             int py = PanelLayout.clamp(y - 8, 0, height - 16);
@@ -158,7 +173,7 @@ final class ViewerRails {
             return i >= 0 && i < keys.length && selected.key.equals(keys[i]);
         }
 
-        void draw(PanelRect area) {
+        void draw(PanelRect area, PanelWidgets ui) {
             this.area = area;
             columns = area.w / STEP;
             int rows = area.h / STEP;
@@ -177,6 +192,14 @@ final class ViewerRails {
             page = Math.min(page, (total - 1) / capacity);
             first = page * capacity;
             int limit = Math.min(capacity, total - first);
+            if (ui != null) {
+                for (int i = 0; i < limit; i++) {
+                    PanelRect r = new PanelRect(bounds.x + i % columns * STEP, bounds.y + i / columns * STEP, STEP, STEP);
+                    DeskPaint.slot(ui, r);
+                    if (ui.over(r)) ui.border(r, "accent");
+                }
+                ui.canvas.flush();
+            }
             for (int i = 0; i < limit; i++) {
                 int x = bounds.x + i % columns * STEP + 1;
                 int y = bounds.y + i / columns * STEP + 1;

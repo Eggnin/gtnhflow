@@ -7,6 +7,7 @@ import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraftforge.client.event.MouseEvent;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.event.world.ChunkEvent;
@@ -22,6 +23,8 @@ import com.gtnhflow.platform.diagnostics.NioDiagnosticsFileSystem;
 import com.gtnhflow.platform.motor.adapter.Mc1710MotorPlayerController;
 import com.gtnhflow.platform.perception.adapter.Mc1710WorldProbeAccess;
 import com.gtnhflow.platform.perception.adapter.omniocular.OmniOcular;
+import com.gtnhflow.platform.runtime.RuntimeShortcutRegistry;
+import com.gtnhflow.platform.ui.UiClient;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.EventPriority;
@@ -38,6 +41,7 @@ public final class ClientEvents {
     private final Thread clientThread = Thread.currentThread();
     private final Minecraft client;
     private final ClientPlatform platform;
+    private final UiClient display;
     private final ClientSession<WorldClient, EntityClientPlayerMP> session;
 
     static void install() {
@@ -77,6 +81,17 @@ public final class ClientEvents {
     private ClientEvents(Minecraft client, ClientPlatform platform) {
         this.client = client;
         this.platform = platform;
+        platform.ui.bindDisplay(
+            platform.runtime.configService(),
+            client.mcDataDir.toPath()
+                .resolve("config/gtnhflow/display.properties"));
+        display = new UiClient(
+            client,
+            platform.ui,
+            platform.controls(new java.io.File(client.mcDataDir, "logs/gtnhflow")),
+            platform.runtime.shortcutRegistry()
+                .bindingFor(RuntimeShortcutRegistry.ACTION_TOGGLE_PANEL)
+                .orElse("KEY_NONE"));
         ClientWorldUpdates updates = new ClientWorldUpdates(platform.perception);
         session = new ClientSession<>(
             platform,
@@ -94,7 +109,8 @@ public final class ClientEvents {
         // Vanilla may open a menu before the FML key event. Also sample both phases for foreground GUIs.
         boolean escape = Keyboard.isCreated() && Keyboard.isKeyDown(Keyboard.KEY_ESCAPE);
         platform.observeKey(Keyboard.KEY_ESCAPE, escape);
-        boolean focused = client.inGameHasFocus && client.currentScreen == null;
+        display.tick(escape);
+        boolean focused = client.inGameHasFocus && client.currentScreen == null && !display.selecting();
         if (event.phase == TickEvent.Phase.END) {
             platform.tick(focused && !escape);
         } else if (!focused) {
@@ -167,6 +183,15 @@ public final class ClientEvents {
     public void onKey(InputEvent.KeyInputEvent event) {
         if (Thread.currentThread() != clientThread || !session.owns(client.theWorld)) return;
         platform.observeKey(Keyboard.getEventKey(), Keyboard.getEventKeyState());
+        display.onKey(Keyboard.getEventKey(), Keyboard.getEventKeyState());
+    }
+
+    @SubscribeEvent
+    public void onOverlay(RenderGameOverlayEvent.Post event) {
+        if (event.type == RenderGameOverlayEvent.ElementType.ALL && Thread.currentThread() == clientThread
+            && session.owns(client.theWorld)) {
+            display.drawHud(event.resolution.getScaledWidth(), event.resolution.getScaledHeight());
+        }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)

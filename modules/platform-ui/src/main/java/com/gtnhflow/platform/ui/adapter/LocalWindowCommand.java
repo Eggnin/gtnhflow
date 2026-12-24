@@ -32,6 +32,7 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
+import com.gtnhflow.platform.ui.PlayerTool;
 
 /** Trusted local gestures. Preview can read immutable stack values but cannot issue clicks or grants. */
 public final class LocalWindowCommand extends CommandBase {
@@ -100,7 +101,30 @@ public final class LocalWindowCommand extends CommandBase {
         if (canCommandSenderUseCommand(sender)) sender.addChatMessage(new ChatComponentText(execute(args)));
     }
 
+    public List<PlayerTool> tools() {
+        List<PlayerTool> controls = new ArrayList<>();
+        controls.add(access("绑定设备", "本次允许查看、开窗、取放及临时选中空快捷栏格。", "bind", false));
+        String source = "本次允许查看、提取和退回余量。请先检查库存。";
+        controls.add(access("连接仓储", source, "source", false));
+        controls.add(access("连接手持终端", source, "source", true));
+        return Collections.unmodifiableList(controls);
+    }
+
+    private PlayerTool access(String label, String description, String verb, boolean held) {
+        String[] args = held ? new String[] { verb, "held" } : new String[] { verb };
+        return new PlayerTool(held ? "held" : verb, label, description, held ? world::heldStorageTarget : this::pointed,
+            expected -> executeAt(expected, args));
+    }
+
+    public Optional<TargetRef> pointed() {
+        return crosshair.get().flatMap(p -> world.resolveTarget(world.currentDimensionId(), p, null));
+    }
+
     String execute(String... args) {
+        return executeAt(null, args);
+    }
+
+    private String executeAt(TargetRef expected, String... args) {
         if (Thread.currentThread() != owner || world.currentSessionId() == null) return "请先进入世界";
         String action = args.length == 0 ? "" : args[0];
         try {
@@ -116,9 +140,9 @@ public final class LocalWindowCommand extends CommandBase {
             selected = null;
             boolean held = args.length == 2 && "held".equals(args[1]) && ("source".equals(action) || "revoke".equals(action));
             if (args.length == 0 || (!held && args.length != 1 && !"plan".equals(action) && !"auto".equals(action))) return getCommandUsage(null);
-            TargetRef ref = (held ? world.heldStorageTarget()
-                : crosshair.get().flatMap(p -> world.resolveTarget(world.currentDimensionId(), p, null)))
+            TargetRef ref = (held ? world.heldStorageTarget() : pointed())
                 .orElseThrow(() -> new IllegalArgumentException(held ? "请手持已连接的无线终端" : "请对准设备"));
+            if (expected != null && !expected.equals(ref)) throw new IllegalStateException("目标已变化，请重新选择");
             switch (action) {
                 case "source":
                     trace("WINDOW_SOURCE", DiagSeverity.INFO);
@@ -150,6 +174,7 @@ public final class LocalWindowCommand extends CommandBase {
                         revoke.accept(ref);
                         throw failure;
                     }
+                    if (expected != null) return "已绑定 " + ref.position() + "，请保持对准设备，返回终端选择物品。";
                     return "已绑定 " + ref.position() + "，允许本次查看、取放及临时选中空格。用 /" + name + " auto 样品格 数量 预览";
                 case "revoke":
                     trace("WINDOW_REVOKE", DiagSeverity.INFO);

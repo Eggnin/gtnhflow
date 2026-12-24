@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import com.gtnhflow.api.publicapi.ui.UiCell;
@@ -18,6 +19,8 @@ final class TreeViewport {
     private final BitSet branches = new BitSet(), folded = new BitSet();
     private final List<PanelRect> pages = new ArrayList<>();
     private final PanelTree full;
+    private final Map<Integer, Long> indicators;
+    private final boolean continuous;
     private PanelTree tree;
     private PanelCamera camera;
     private int page = -1, focus = -1;
@@ -26,6 +29,12 @@ final class TreeViewport {
     private int count;
 
     TreeViewport(UiLayout layout, int width, int height) {
+        this(layout, width, height, null);
+    }
+
+    TreeViewport(UiLayout layout, int width, int height, Map<Integer, Long> indicators) {
+        this.indicators = indicators;
+        continuous = indicators != null;
         cells = layout.cells();
         parents = layout.parents();
         direction = layout.direction() == UiLayout.Direction.DOWN ? PanelTree.Direction.DOWN : PanelTree.Direction.RIGHT;
@@ -36,6 +45,10 @@ final class TreeViewport {
 
     void reflow(int width, int height) {
         pages.clear();
+        if (continuous) {
+            pages.add(new PanelRect(0, 0, full.width, full.height));
+            return;
+        }
         int strideX = Math.max(1, width - W + 1), strideY = Math.max(1, height - H + 1);
         Set<Long> used = new LinkedHashSet<>();
         for (int i = 0; i < parents.length; i++) {
@@ -46,6 +59,7 @@ final class TreeViewport {
     }
 
     private PanelTree measure() {
+        if (continuous) return new PanelTree(parents, focus, folded, direction, 78, 30, 7, 20);
         return new PanelTree(parents, focus, folded, direction, W, H, GAP, GAP);
     }
 
@@ -59,7 +73,16 @@ final class TreeViewport {
         folded.clear();
         count = 0;
         PanelRect tile = pages.get(page);
-        camera = new PanelCamera(camera.window).pan(-tile.x, -tile.y);
+        if (continuous) {
+            PanelRect w = camera.window;
+            double fit = Math.min((w.w - 6.0) / tree.width, (w.h - 6.0) / tree.height);
+            camera = new PanelCamera(w).zoomAt(w.x, w.y, Math.max(0.125, Math.min(1, fit)));
+            camera = camera.pan((w.w - tree.width * camera.scale) / 2, (w.h - tree.height * camera.scale) / 2);
+            return;
+        }
+        int dx = Math.max(0, (camera.window.w - tree.width) / 2);
+        int dy = Math.max(0, (camera.window.h - tree.height) / 2);
+        camera = new PanelCamera(camera.window).pan(dx - tile.x, dy - tile.y);
     }
 
     void zoom(int x, int y, boolean closer) {
@@ -67,6 +90,37 @@ final class TreeViewport {
         camera = camera.zoomAt(x, y, next);
         exploring = true;
         constrain();
+    }
+
+    int percent() { return (int) Math.round(camera.scale * 100); }
+
+    void zoomCenter(boolean closer) {
+        PanelRect r = camera.window;
+        zoom(r.x + r.w / 2, r.y + r.h / 2, closer);
+    }
+
+    void locate(int index) {
+        if (index < 0 || index >= cells.size()) return;
+        if (tree.box(index) == null) reset();
+        camera = new PanelCamera(camera.window).focus(tree.box(index));
+        exploring = true;
+    }
+
+    void overview(PanelWidgets ui, PanelRect r) {
+        ui.fill(r, "well");
+        double ratio = Math.min((r.w - 4.0) / tree.width, (r.h - 4.0) / tree.height);
+        int x = r.x + (int) ((r.w - tree.width * ratio) / 2);
+        int y = r.y + (int) ((r.h - tree.height * ratio) / 2);
+        for (int i = 0; i < cells.size(); i++) {
+            PanelRect b = tree.box(i);
+            if (b != null) ui.fill(new PanelRect(x + (int) (b.x * ratio), y + (int) (b.y * ratio),
+                Math.max(1, (int) (b.w * ratio)), Math.max(1, (int) (b.h * ratio))),
+                indicators.containsKey(i) ? "bad" : i == 0 ? "accent" : "dim");
+        }
+        PanelRect view = camera.window;
+        ui.border(new PanelRect(x + (int) (camera.localX(view.x) * ratio), y + (int) (camera.localY(view.y) * ratio),
+            Math.max(3, (int) (view.w / camera.scale * ratio)), Math.max(3, (int) (view.h / camera.scale * ratio)))
+            .intersect(r), "accent");
     }
 
     void pan(int dx, int dy) {
@@ -126,6 +180,11 @@ final class TreeViewport {
                 if (count == visible.length) visible = java.util.Arrays.copyOf(visible, count * 2);
                 visible[count++] = index;
                 UiCell cell = cells.get(index);
+                if (continuous) {
+                    TerminalSlot.node(paint, bounds, cell, tree.parent(index) < 0, indicators.containsKey(index),
+                        folded.get(index), area.encloses(bounds));
+                    return;
+                }
                 if (bounds.h < 22 || bounds.w < 56 || !area.encloses(bounds)) {
                     // At overview scale or at the edge, never expose an unreadable drop target.
                     paint.box(bounds, folded.get(index) ? "high" : "tile", true);
@@ -143,8 +202,12 @@ final class TreeViewport {
 
             public void edge(PanelWidgets paint, int index, PanelRect parent, PanelRect child) {
                 if (!shown(index) || !shown(tree.parent(index))) return;
+                String tone = continuous ? indicators.containsKey(index) ? "bad" : "wire" : "accent";
                 camera.projection.connect(paint.canvas, area, parent, child, direction == PanelTree.Direction.DOWN,
-                    paint.color("cyan"));
+                    paint.color(tone));
+                if (continuous && camera.scale > 0.5) {
+                    paint.fill(new PanelRect(child.x + child.w / 2 - 1, child.y - 3, 3, 3), tone);
+                }
             }
         });
     }

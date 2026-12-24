@@ -28,20 +28,36 @@ final class PanelRenderer {
     TreeViewport tree() { return content.visibleTree(); }
 
     public void draw(PanelCanvas canvas, PanelFrame model, int width, int height, int mouseX, int mouseY) {
+        draw(canvas, model, width, height, mouseX, mouseY, null);
+    }
+
+    void draw(PanelCanvas canvas, PanelFrame model, int width, int height, int mouseX, int mouseY, Desk desk) {
         List<PanelWidgets.Target> targets = input.begin();
         content.begin(model);
-        if (model.entry == null || width < 120 || height < 80) {
+        if (desk == null ? model.entry == null || width < 120 || height < 80 : width < 280 || height < 215) {
             drag.clear();
+            if (desk != null) {
+                desk.input.reset();
+                PanelWidgets ui = new PanelWidgets(canvas, model.theme, targets, mouseX, mouseY);
+                PanelRect screen = new PanelRect(0, 0, width, height);
+                ui.fill(screen, "shell");
+                ui.center(screen.above(22), "请调小界面缩放或放大窗口", "ink");
+                DeskPaint.button(ui, screen.bottom(22), "返回游戏", desk.input.bind("close", () -> desk.closing = true), true);
+                input.publish(model);
+            }
             return;
         }
         PanelLayout layout = drag.layout(model, width, height);
         PanelWidgets ui = new PanelWidgets(canvas, model.theme, targets, mouseX, mouseY);
-        details(ui.within(layout.page), model, layout.page);
-        if (!model.layout.locked && !model.layout.filled && (width > 330 || model.acceptsItems())) {
+        if (desk == null) details(ui.within(layout.page), model, layout.page);
+        else desk.renderer.draw(desk, ui, model, layout, width, height, targets, this, content);
+        if (!model.layout.locked && !model.layout.filled && (desk == null || model.acceptsItems())
+            && (width > 330 || model.acceptsItems())) {
             handle(ui, layout, "west", "调整左侧留位");
             handle(ui, layout, "east", "调整右侧留位");
         }
-        if (!model.modal && !model.stopped) input.publish(model);
+        if (desk != null && !ui.hint.isEmpty()) DeskPaint.tooltip(ui, width, height, mouseX, mouseY);
+        if (desk != null || !model.modal && !model.stopped) input.publish(model);
     }
 
     private void handle(PanelWidgets ui, PanelLayout layout, String side, String hint) {
@@ -60,7 +76,7 @@ final class PanelRenderer {
         ui.target(r, "drag:" + side);
     }
 
-    private void details(PanelWidgets ui, PanelFrame m, PanelRect area) {
+    void details(PanelWidgets ui, PanelFrame m, PanelRect area) {
         ui.box(area, "screen", true);
         PanelRect inside = area.pad(5);
         if (inside.w <= 2 || inside.h < 20) return;

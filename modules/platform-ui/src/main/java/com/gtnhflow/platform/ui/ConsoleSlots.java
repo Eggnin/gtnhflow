@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
 import com.gtnhflow.api.publicapi.service.I18nService;
@@ -58,10 +59,16 @@ public final class ConsoleSlots implements UiSlotRegistry {
     private final Map<UiEntryKey, Mount> mounts = new LinkedHashMap<>();
     private final UiKit kit;
     private final BiConsumer<String, String> audit;
+    private final Predicate<UiEntryKey> visible;
     private boolean busy;
     private boolean reporting;
 
     public ConsoleSlots(UiKit kit, BiConsumer<String, String> audit) {
+        this(kit, audit, key -> true);
+    }
+
+    ConsoleSlots(UiKit kit, BiConsumer<String, String> audit, Predicate<UiEntryKey> visible) {
+        this.visible = Objects.requireNonNull(visible);
         Objects.requireNonNull(kit, "kit");
         this.audit = Objects.requireNonNull(audit, "audit");
         // Do not expose other interfaces implemented by the host.
@@ -187,9 +194,13 @@ public final class ConsoleSlots implements UiSlotRegistry {
     }
 
     boolean activate(Entry drawn, String commandId, long nanos, BooleanSupplier active) {
+        return activate(drawn, commandId, Collections.emptyMap(), nanos, active);
+    }
+
+    boolean activate(Entry drawn, String commandId, Map<String, String> arguments, long nanos, BooleanSupplier active) {
         Mount mount = mounts.get(drawn.key);
-        if (mount == null || drawn.frameId != mount.frameId || !drawn.actions.containsKey(commandId)) return false;
-        return mount.send(new UiCommand(drawn.key, commandId, Collections.emptyMap(), nanos), false, active);
+        if (mount == null || drawn.frameId != mount.frameId) return false;
+        return mount.send(new UiCommand(drawn.key, commandId, arguments, nanos), false, active);
     }
 
     boolean drop(Entry drawn, String id, UiItemDrop payload, long nanos, BooleanSupplier active) {
@@ -228,7 +239,7 @@ public final class ConsoleSlots implements UiSlotRegistry {
                     if (Thread.currentThread() != owner) {
                         throw new IllegalStateException("UI commands require the view thread");
                     }
-                    send(command, true);
+                    send(command, true, () -> visible.test(registration.key()));
                 }));
             try {
                 if (!current() || !registration.key().equals(candidate.entryKey()) || !current()) {
@@ -254,7 +265,11 @@ public final class ConsoleSlots implements UiSlotRegistry {
         }
 
         private boolean declared(UiCommand command, boolean fromView) {
-            if (!command.itemDrop().isPresent()) return panel.actions().containsKey(command.commandId());
+            if (!command.itemDrop().isPresent()) {
+                return panel.actions().containsKey(command.commandId()) || (!fromView && (panel.form()
+                    .map(form -> form.rowIds().contains(command.commandId())).orElse(false)
+                    || panel.workspace().flatMap(w -> w.editCommand()).filter(command.commandId()::equals).isPresent()));
+            }
             return !fromView && command.itemDrop().get().version().equals(panel.version())
                 && panel.layout().dropIds().contains(command.commandId());
         }

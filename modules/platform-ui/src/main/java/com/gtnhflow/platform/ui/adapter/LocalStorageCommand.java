@@ -37,6 +37,7 @@ import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
+import com.gtnhflow.platform.ui.PlayerTool;
 
 /** Trusted local player input. No raw chat text, mutable game stacks or execution ports are retained. */
 public final class LocalStorageCommand extends CommandBase {
@@ -102,7 +103,35 @@ public final class LocalStorageCommand extends CommandBase {
         for (String message : execute(args)) sender.addChatMessage(new ChatComponentText(message));
     }
 
+    public List<PlayerTool> tools() {
+        List<PlayerTool> controls = new ArrayList<>();
+        controls.add(access("连接仓储", null));
+        controls.add(access("连接手持终端", "held"));
+        for (int face = 0; face < 6; face++) {
+            controls.add(access("连接盖板 · 面 " + face, Integer.toString(face)));
+        }
+        return Collections.unmodifiableList(controls);
+    }
+
+    private PlayerTool access(String label, String endpoint) {
+        String[] args = endpoint == null ? new String[] { "allow" } : new String[] { "allow", endpoint };
+        String id = endpoint == null ? "source" : "held".equals(endpoint) ? "held" : "face." + endpoint;
+        return new PlayerTool(id, label, "本次允许查看、打开、提取和退回余量。大箱两半需要分别授权。",
+            () -> target(endpoint),
+            expected -> String.join(" ", executeAt(expected, args)));
+    }
+
+    private Optional<TargetRef> target(String endpoint) {
+        if ("held".equals(endpoint)) return world.heldStorageTarget();
+        return crosshair.get().flatMap(pos -> world.resolveTarget(world.currentDimensionId(), pos,
+            endpoint == null ? null : "gt_cover_side_" + endpoint));
+    }
+
     List<String> execute(String... args) {
+        return executeAt(null, args);
+    }
+
+    private List<String> executeAt(TargetRef expected, String... args) {
         if (Thread.currentThread() != owner || world.currentSessionId() == null) return line("请先进入世界");
         String action = args.length == 0 ? "" : args[0];
         try {
@@ -112,11 +141,9 @@ public final class LocalStorageCommand extends CommandBase {
                     if (args.length > 2) break;
                     boolean held = args.length == 2 && "held".equals(args[1]);
                     if (!held && args.length == 2 && !args[1].matches("[0-5]")) break;
-                    String endpoint = args.length == 2 ? "gt_cover_side_" + args[1] : null;
-                    TargetRef ref = (held ? world.heldStorageTarget()
-                        : crosshair.get()
-                            .flatMap(pos -> world.resolveTarget(world.currentDimensionId(), pos, endpoint)))
-                                .orElseThrow(() -> new IllegalArgumentException(held ? "请手持已绑定的无线终端" : "请对准要使用的存储方块"));
+                    TargetRef ref = target(args.length == 2 ? args[1] : null)
+                        .orElseThrow(() -> new IllegalArgumentException(held ? "请手持已绑定的无线终端" : "请对准要使用的存储方块"));
+                    if (expected != null && !expected.equals(ref)) throw new IllegalStateException("目标已变化，请重新选择");
                     choices.clear();
                     fluids.clear();
                     if ("revoke".equals(action)) {
@@ -125,6 +152,9 @@ public final class LocalStorageCommand extends CommandBase {
                     }
                     if (!eligible.test(ref) || !grant.test(ref)) {
                         return line("未识别此存储入口或受到区域权限限制");
+                    }
+                    if (expected != null) {
+                        return line("已连接 " + label(ref) + "。大箱两半分别授权。终端请先打开查看，再回仓库刷新库存。");
                     }
                     if (world.storagePort(ref)
                         .map(p -> p.kind() == StoragePort.Kind.CHEST)
@@ -204,11 +234,11 @@ public final class LocalStorageCommand extends CommandBase {
         return line(getCommandUsage(null));
     }
 
-    private List<String> page(int page) {
-        choices.clear();
-        fluids.clear();
-        List<StorageWithdrawalRequest> rows = new ArrayList<>();
-        List<FluidWithdrawalRequest> liquids = new ArrayList<>();
+    /** Both input paths use exactly the same read-only selection, without changing chat list IDs. */
+    public void visitChoices(Consumer<StorageWithdrawalRequest> items, Consumer<FluidWithdrawalRequest> liquids) {
+        if (Thread.currentThread() != owner || world.currentSessionId() == null) {
+            throw new IllegalStateException("请先进入世界");
+        }
         for (ContainerInventorySnapshot view : world.knownInventories(world.currentDimensionId())) {
             if (!eligible.test(view.targetRef()) || view.stamp()
                 .telemetrySource() == TelemetrySource.CONTAINER_SYNC
@@ -225,14 +255,22 @@ public final class LocalStorageCommand extends CommandBase {
                             .merge(key, slot.count(), (a, b) -> Long.MAX_VALUE - a < b ? Long.MAX_VALUE : a + b));
             }
             counts.forEach(
-                (key, count) -> rows.add(new StorageWithdrawalRequest(view.targetRef(), view.stamp(), key, count)));
+                (key, count) -> items.accept(new StorageWithdrawalRequest(view.targetRef(), view.stamp(), key, count)));
             for (FluidSlotSnapshot tank : view.fluidSlots()) {
                 if (tank.amountMb() > 0) tank.fluidKey()
                     .ifPresent(
                         key -> liquids
-                            .add(new FluidWithdrawalRequest(view.targetRef(), view.stamp(), key, tank.amountMb())));
+                            .accept(new FluidWithdrawalRequest(view.targetRef(), view.stamp(), key, tank.amountMb())));
             }
         }
+    }
+
+    private List<String> page(int page) {
+        choices.clear();
+        fluids.clear();
+        List<StorageWithdrawalRequest> rows = new ArrayList<>();
+        List<FluidWithdrawalRequest> liquids = new ArrayList<>();
+        visitChoices(rows::add, liquids::add);
         int total = rows.size() + liquids.size();
         if (total == 0) return line("没有可选库存。对准来源用 /flowtake allow，手持终端用 /flowtake allow held");
         int pages = 1 + (total - 1) / 8;

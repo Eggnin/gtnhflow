@@ -6,7 +6,7 @@
 - **业务插件（`modules/feature-*`）**：平级独立插件，彼此零依赖；1 号插件为自动合成（`feature-crafting`）。
 - **唯一装配点（`modules/app-bootstrap`）**：负责生命周期接线、依赖注入与插件注册；零插件也能正常启动、急停与诊断。
 
-> **当前进度**　感知层已内置 [OmniOcular 的 GT 预计产出提示](docs/omniocular.md)，通过 WAILA 显示。游戏内没有独立的 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 暂停全部任务，取物任务可用本地命令恢复。详见[客户端交互现状](docs/in-game-ui.md)。
+> **游戏内终端**　进入世界后用 `/gtnhflow` 打开。合成终端左侧选库存或背包物品，中间查配方树，右侧调整数量、核对缺料。点底栏太阳或月亮切换黑白外观。点击 × 返回游戏，Esc 暂停全部任务。查看[使用说明](docs/in-game-ui.md)与[实机待验项](docs/ACCEPTANCE.md)。[OmniOcular 的 GT 预计产出提示](docs/omniocular.md)仍通过 WAILA 显示。
 
 > [按量取物插件](docs/storage.md)默认装配。`/flowtake` 可从已授权的箱体、抽屉、桶、盖板、AE2 有线或手持终端按量取物，也可用空容器取液。[自动合成插件](docs/crafting.md#自动备料)通过同一套底层取物服务按缺口备料。`/flowcraft auto 9 10` 以第 9 格的成品为样品预览新增 10 件，确认后自动取料并返回绑定的单机加工。两项功能均已离线联调，尚未实机验收。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
 

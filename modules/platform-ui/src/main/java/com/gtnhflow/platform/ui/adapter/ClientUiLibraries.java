@@ -1,10 +1,15 @@
 package com.gtnhflow.platform.ui.adapter;
 
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 
 import cpw.mods.fml.common.Loader;
 import cpw.mods.fml.common.ModContainer;
@@ -19,8 +24,31 @@ public final class ClientUiLibraries implements ViewerSource {
     private final Function<String, String> version;
     private boolean iconsDisabled, dragDisabled;
     private boolean iconsChecked;
+    private boolean viewerIconsChecked, viewerIcons;
     private ViewerSource viewer;
     private final EnumSet<Source> failed = EnumSet.noneOf(Source.class);
+    private final Map<ItemKey, String> labels = new LinkedHashMap<>();
+    private boolean nameFailure;
+
+    /** Resolve a name only for an exact untagged display key. Never look up a player's live slots. */
+    public String label(ItemKey key) {
+        requireOwner();
+        if (key.equivalenceNbt().isPresent() || key.meta() >= Short.MAX_VALUE) return key.toString();
+        if (labels.size() >= 512) labels.clear();
+        return labels.computeIfAbsent(key, value -> {
+            try {
+                Item item = (Item) Item.itemRegistry.getObject(value.registryName());
+                if (item != null && value.registryName().equals(Item.itemRegistry.getNameForObject(item))) {
+                    String name = new ItemStack(item, 1, value.meta()).getDisplayName();
+                    if (name != null && !name.trim().isEmpty()) return name.replaceAll("§.", "");
+                }
+            } catch (RuntimeException | LinkageError error) {
+                if (!nameFailure) failure.accept("ITEM_LABEL_UNAVAILABLE", error);
+                nameFailure = true;
+            }
+            return value.toString();
+        });
+    }
 
     public ClientUiLibraries(BiConsumer<String, Throwable> failure) {
         this(failure, id -> {
@@ -45,7 +73,18 @@ public final class ClientUiLibraries implements ViewerSource {
 
     public boolean drawItem(ItemKey item, int x, int y, int size) {
         requireOwner();
-        if (iconsDisabled || size <= 0 || item.equivalenceNbt().isPresent()) return false;
+        if (size <= 0 || item.equivalenceNbt().isPresent() || item.meta() >= Short.MAX_VALUE) return false;
+        try {
+            if (!viewerIconsChecked) {
+                viewerIconsChecked = true;
+                viewerIcons = "2.8.176-GTNH".equals(version.apply("NotEnoughItems"));
+            }
+            if (viewerIcons && ViewerItems.icon(item, x, y, size)) return true;
+        } catch (RuntimeException | LinkageError error) {
+            viewerIcons = false;
+            failure.accept("UI_STACK_ICON_UNAVAILABLE", error);
+        }
+        if (iconsDisabled) return false;
         try {
             if (!iconsChecked) {
                 check("modularui2", "2.3.97-1.7.10");

@@ -7,17 +7,24 @@ final class PanelSurface {
     private final UiHost host;
     private final PanelRenderer renderer = new PanelRenderer();
     private final ViewerRails rails;
+    private final Desk desk;
     private int width, height;
     private PanelFrame drawn;
     private TreeViewport panning;
     private int lastX, lastY;
 
     PanelSurface(UiHost host, ViewerSource source) {
+        this(host, source, null);
+    }
+
+    PanelSurface(UiHost host, ViewerSource source, Desk desk) {
         this.host = host;
+        this.desk = desk;
         rails = new ViewerRails(source, renderer, host);
     }
 
     void reset() {
+        if (desk != null) desk.input.reset();
         renderer.drag().clear();
         rails.reset();
         panning = null;
@@ -34,24 +41,37 @@ final class PanelSurface {
         }
         drawn = null;
         try {
+            if (desk != null) {
+                if (!desk.valid()) return;
+                desk.sample();
+            }
             host.refresh();
             PanelFrame frame = host.model();
-            renderer.draw(canvas, frame, width, height, x, y);
+            renderer.draw(canvas, frame, width, height, x, y, desk);
             if (panning != renderer.tree() || frame.stopped || frame.modal) panning = null;
-            if (frame.entry == null) {
+            if (desk == null && frame.entry == null) {
                 reset();
                 return;
             }
             canvas.flush();
-            rails.draw(frame, width, height, x, y);
-            if (frame.samePluginView(host.model())) drawn = frame;
+            rails.draw(frame, width, height, x, y, desk == null ? null : canvas);
+            if (desk != null ? desk.valid() && frame == host.model() : frame.samePluginView(host.model())) drawn = frame;
         } catch (RuntimeException | LinkageError failure) {
             reset();
             host.reportFailure("PANEL_DRAW_FAILED", failure);
+            if (desk != null) {
+                desk.closing = true;
+                throw failure;
+            }
         }
     }
 
     void press(int x, int y, int button, boolean shift) {
+        if (desk != null && button == 0 && drawn != null && "pauseAll".equals(renderer.hit(x, y))) {
+            reset();
+            desk.pauseAll(false);
+            return;
+        }
         if (drawn == null || rails.dragging() || renderer.drag().active() || panning != null) return;
         if (button == 1 || button == 2) {
             TreeViewport tree = activeTree();
@@ -67,6 +87,10 @@ final class PanelSurface {
         }
         if (button != 0 || rails.press(x, y)) return;
         String action = renderer.hit(x, y);
+        if (desk != null) {
+            desk.input.select(action, false);
+            if (action == null) desk.editor.blur();
+        }
         if (action != null && action.startsWith("drag:")) {
             renderer.drag().start(action, drawn, x, y, width, height);
         } else send(action);
@@ -123,7 +147,33 @@ final class PanelSurface {
         if (tree != null && tree.contains(x, y)) {
             tree.zoom(x, y, up);
             treeChanged("zoom");
+        } else if (desk != null && desk.input.scroll(x, y, up)) {
+            drawn = null;
         }
+    }
+
+    void focus(int delta) {
+        if (desk == null || drawn == null || rails.dragging() || renderer.drag().active()) return;
+        desk.editor.blur();
+        desk.input.moveFocus(delta);
+    }
+
+    void activate() {
+        if (desk == null || drawn == null || rails.dragging() || renderer.drag().active()) return;
+        if (desk.editor.editing()) {
+            if (desk.editor.editing("search")) desk.editor.blur();
+            else {
+                desk.editor.applyEdit(desk, drawn);
+                drawn = null;
+            }
+        }
+        else send(desk.input.focus());
+    }
+
+    void type(char c, boolean backspace) {
+        if (desk == null || !desk.editor.editing() || desk.overlay != Desk.Overlay.NONE) return;
+        desk.editor.type(c, backspace);
+        if (desk.editor.editing("search")) drawn = null;
     }
 
     void resetTree() {
@@ -134,7 +184,8 @@ final class PanelSurface {
 
     private void send(String action) {
         if (action == null || drawn == null) return;
-        host.dispatch(action, drawn);
+        if (desk == null) host.dispatch(action, drawn);
+        else desk.action(action, drawn);
         drawn = null;
     }
 }

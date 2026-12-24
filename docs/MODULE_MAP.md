@@ -13,7 +13,7 @@
 | [platform-perception](../modules/platform-perception/README.md) | 被动证据、受控探测、WAILA/仓储适配、空间权限事实、稀疏拓扑 | 控制玩家、点击容器、选配方 | [platform-perception.md](../specs/platform-perception.md) |
 | [platform-motor](../modules/platform-motor/README.md) | 连续控制租约（寻路/转向）、原子交互、静默窗口核对、差异即停 | 自行授权、业务重试、主观归因 | [platform-motor.md](../specs/platform-motor.md) |
 | [platform-diagnostics](../modules/platform-diagnostics/README.md) | 两级异步黑匣子、分级快照压缩、证据归因、健康告警、中文摘要 | 读写游戏世界、调度或恢复任务 | [platform-diagnostics.md](../specs/platform-diagnostics.md) |
-| [platform-ui](../modules/platform-ui/README.md) | 四大插座宿主、独立主题 Token、布局容器、基础控件，未决限制解除入口待接入 | 硬编码具体插件页、持有执行端口 | [platform-core.md](../specs/platform-core.md) |
+| [platform-ui](../modules/platform-ui/README.md) | 四大插座宿主、独立主题 Token、布局容器、基础控件，任务与未决限制核对入口 | 硬编码具体插件页、持有执行端口 | [platform-core.md](../specs/platform-core.md) |
 | [platform-mixins](../modules/platform-mixins/README.md) | 必要注入点的参数提取与受限钩子即时转发 | 缓存策略、业务逻辑、插件引用 | [platform-core.md](../specs/platform-core.md) |
 | [feature-crafting](../modules/feature-crafting/README.md) | 1 号插件：白名单内自动合成规划、预留、子引擎、专属适配与 UI 页面 | 直接操作游戏、调用平台实现、跨插件 | [feature-crafting.md](../specs/feature-crafting.md) |
 | [feature-storage](../modules/feature-storage/README.md) | 按玩家指定的来源、物品数量或流体量请求移动、瞄准、开窗、分步转移及关窗 | 修改授权、操作游戏、持有受限端口或调用其他插件 | [feature-storage.md](../specs/feature-storage.md) |
@@ -30,11 +30,11 @@
 | 谁能发出物理动作 | `runtime` 在 `G07` 签发原子许可或连续租约 → `motor` 执行物理动作；`perception` 受限端口仅执行主动探测 |
 | 多个插件如何按量取物 | 插件选择已授权入口、数量及可选的背包落点 → `FlowPluginContext.withdrawals()` 按注册身份构造共享步骤 → 由原任务逐笔过门，核实实收后再交接 |
 | 槽位变化与预期不符 | `motor` 立即停手并提交前后事实 → `runtime` 挂起精确资源未决限制并处置任务 → `diagnostics` 仅用于复盘报告归因 |
-| UI 怎么触发动作与解除限制 | 当前没有游戏页面。未来由插件页面发 Command，插件向 `runtime` 提交意图。未决限制须由宿主工具栏或状态插槽向 `runtime` 发起显式核对与解除 |
+| UI 怎么触发动作与解除限制 | 插件页面声明不可变内容、接收 Command，通过注册身份提交意图。宿主独占玩家授权、暂停恢复、未决逐项解除和系统复位命令 |
 
 ---
 
-当前装配不注册面板按键。`platform-runtime` 的 `RuntimeShortcutRegistry` 仍保留旧 G、R 逻辑默认值，不会触发游戏操作。后续重新接入按键时，应先核对 `platform.shortcuts` 里的既有玩家配置与新入口含义。
+[终端入口](in-game-ui.md)使用本地命令和可改键的游戏按键。初始化读取已有面板绑定，冲突时不抢用。旧 R 逻辑默认值不注册到游戏。
 
 ## 3. 多 AI 协作防冲突协议
 

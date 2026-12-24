@@ -37,6 +37,7 @@ import com.gtnhflow.platform.perception.WorldProbeAccess;
 import com.gtnhflow.platform.runtime.PlatformRuntime;
 import com.gtnhflow.platform.runtime.RuntimeClock;
 import com.gtnhflow.platform.runtime.RuntimeConfig;
+import com.gtnhflow.platform.ui.PlayerCommands;
 import com.gtnhflow.platform.ui.UiHost;
 
 /** One client process, with fresh world-scoped bindings on each join or player change. */
@@ -102,6 +103,7 @@ final class ClientPlatform {
         runtime.sessionManager()
             .addListener(perception);
         ui.bind(runtime.i18nService(), runtime.taskKernel()::isEmergencyStopped);
+        ui.bindPosition(diagnosticPerception::playerPosition);
     }
 
     void join(WorldKey profile, DimensionId dimension, String reason) {
@@ -166,10 +168,23 @@ final class ClientPlatform {
         return pressed;
     }
 
-    private void pauseAll() {
+    void pauseAll() {
         runtime.runtimeTaskKernel()
             .pauseAllByPlayer();
         invalidateUnboundWindow();
+    }
+
+    PlayerCommands controls(java.io.File logs) {
+        return new PlayerCommands(
+            runtime.taskKernel(),
+            this::pauseAll,
+            () -> observeKey(Keyboard.KEY_ESCAPE, true),
+            runtime.storageViews()::grantedTargets,
+            runtime.storageViews()::windowAllowed,
+            runtime.storageViews()::withdrawalAllowed,
+            target -> runtime.storageViews()
+                .change(target, false),
+            logs);
     }
 
     private LeaseRenewalStatus renewLease(ControlLease lease, long now) {

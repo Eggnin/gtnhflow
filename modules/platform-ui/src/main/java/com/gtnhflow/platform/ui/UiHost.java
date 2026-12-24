@@ -1,25 +1,33 @@
 package com.gtnhflow.platform.ui;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthSnapshot;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.service.ConfigService;
 import com.gtnhflow.api.publicapi.service.I18nService;
+import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.ui.UiEntryKey;
-import com.gtnhflow.api.publicapi.ui.UiKit;
 import com.gtnhflow.api.publicapi.ui.UiItemDrop;
+import com.gtnhflow.api.publicapi.ui.UiKit;
+import com.gtnhflow.api.publicapi.ui.UiProgress;
 import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 import com.gtnhflow.api.publicapi.ui.UiSlotRegistration;
 import com.gtnhflow.api.publicapi.ui.UiSlotRegistry;
@@ -30,12 +38,16 @@ public final class UiHost {
     private final DiagnosticsSink diagnostics;
     private final LongSupplier ticks, nanos;
     private final ConsoleSlots slots;
+    private final Map<UiEntryKey, List<PlayerTool>> tools = new LinkedHashMap<>();
+    private Supplier<Optional<BlockPos3>> position = Optional::empty;
     private final PanelFrame.State state = new PanelFrame.State();
     private PanelFrame frame = new PanelFrame(state);
     private UiEntryKey selected;
     private I18nService language;
     private BooleanSupplier stopped = () -> true;
     private long sequence;
+    private DisplaySettings display;
+    private String displayWarning = "";
 
     private final UiKit kit = new UiKit() {
         @Override public UiThemeTokens themeTokens() { return state.theme; }
@@ -47,11 +59,13 @@ public final class UiHost {
         @Override public void register(UiSlotRegistration value) { slots.register(value); }
 
         @Override public boolean unregister(UiEntryKey key) {
+            tools.remove(key);
             if (key.equals(selected)) clearSelection();
             return slots.unregister(key);
         }
 
         @Override public void unregisterAllForPlugin(String id) {
+            tools.keySet().removeIf(key -> key.pluginId().equals(id));
             if (selected != null && selected.pluginId().equals(id)) clearSelection();
             slots.unregisterAllForPlugin(id);
         }
@@ -63,11 +77,79 @@ public final class UiHost {
         this.diagnostics = Objects.requireNonNull(diagnostics);
         this.ticks = Objects.requireNonNull(ticks);
         this.nanos = Objects.requireNonNull(nanos);
-        slots = new ConsoleSlots(kit, (id, text) -> audit(id, text, Collections.emptyMap(), !"slot_activated".equals(id)));
+        slots = new ConsoleSlots(kit, (id, text) -> audit(id, text, Collections.emptyMap(), !"slot_activated".equals(id)),
+            key -> key.equals(selected) && !state.modal && state.session != null && !stopped());
     }
 
     public UiKit kit() { return kit; }
     public UiSlotRegistry registry() { return registry; }
+
+    public void bindPosition(Supplier<Optional<BlockPos3>> position) {
+        this.position = Objects.requireNonNull(position);
+    }
+
+    public void bindDisplay(ConfigService config, Path file) {
+        display = new DisplaySettings(config, new AppearanceStore(file));
+    }
+
+    void pollDisplay() {
+        if (display != null && display.poll(state, (code, failure) -> {
+            audit(code, "界面设置读写失败", Collections.singletonMap("type", failure), true);
+            displayWarning = "界面设置读写失败，本次选择可能无法保留";
+        })) {
+            state.generation++;
+            frame = new PanelFrame(state);
+        }
+    }
+
+    String displayWarning() { return displayWarning; }
+
+    void appearance(boolean day, boolean hud) {
+        state.day = day;
+        state.hud = hud;
+        state.theme = ConsoleThemes.terminal(day);
+        state.generation++;
+        frame = new PanelFrame(state);
+        if (display != null) display.save(state);
+        event("display_settings", day ? "白色终端" : "黑色终端", false);
+    }
+
+    public void attachTools(UiEntryKey key, List<PlayerTool> actions) {
+        if (registry.entries(UiSlotKind.NAVIGATION).stream().noneMatch(r -> r.key().equals(key))) {
+            throw new IllegalArgumentException("Missing local navigation entry");
+        }
+        tools.put(key, Collections.unmodifiableList(new ArrayList<>(actions)));
+    }
+
+    List<PlayerTool> tools() {
+        Map<String, PlayerTool> unique = new LinkedHashMap<>();
+        for (UiSlotRegistration entry : registry.entries(UiSlotKind.NAVIGATION)) {
+            for (PlayerTool tool : tools.getOrDefault(entry.key(), Collections.emptyList())) unique.put(tool.id, tool);
+        }
+        return new ArrayList<>(unique.values());
+    }
+    Optional<BlockPos3> position() { return position.get(); }
+    DiagnosticsHealthSnapshot health() { return diagnostics.health(); }
+    Optional<String> logPath() { return diagnostics.activeLogDirectoryPath(); }
+    boolean stopped() { return stopped.getAsBoolean(); }
+    long nanos() { return nanos.getAsLong(); }
+
+    Optional<UiProgress> progress(TaskSnapshot task) {
+        if (state.session == null || stopped()) return Optional.empty();
+        for (UiSlotRegistration item : registry.entries(UiSlotKind.STATUS_HUD)) {
+            if (!item.key().pluginId().equals(task.pluginId()) || item.key().equals(selected)) continue;
+            List<ConsoleSlots.Entry> value = slots.snapshot(item.key());
+            if (!value.isEmpty()) {
+                Optional<UiProgress> result = value.get(0).panel.progress().filter(p -> p.task.equals(task.taskId()));
+                if (result.isPresent()) return result;
+            }
+        }
+        return Optional.empty();
+    }
+
+    void event(String control, String message, boolean warning) {
+        audit(control, message, Collections.emptyMap(), warning);
+    }
 
     public void bind(I18nService language, BooleanSupplier stopped) {
         this.language = Objects.requireNonNull(language);
@@ -106,7 +188,12 @@ public final class UiHost {
     PanelFrame model() { return frame; }
 
     void refresh() {
-        if (selected == null || state.session == null) return;
+        if (state.session == null) return;
+        if (selected == null || state.modal || stopped()) {
+            state.stopped = stopped();
+            frame = new PanelFrame(state);
+            return;
+        }
         long generation = state.generation;
         List<ConsoleSlots.Entry> entries = slots.snapshot(selected);
         // A view factory or panel callback can remove its own registration.
@@ -118,6 +205,27 @@ public final class UiHost {
 
     private boolean current(PanelFrame drawn) {
         return drawn != null && drawn.samePluginView(frame) && !stopped.getAsBoolean();
+    }
+
+    void modal(boolean value) {
+        if (value == state.modal) return;
+        state.modal = value;
+        state.generation++;
+        frame = new PanelFrame(state);
+    }
+
+    boolean command(PanelFrame drawn, String id, Map<String, String> arguments) {
+        boolean accepted = current(drawn)
+            && slots.activate(drawn.entry, id, arguments, nanos.getAsLong(), () -> current(drawn));
+        event(accepted ? "panel_command" : "rejected", accepted ? "已发送面板命令" : "控件无效或已过期", !accepted);
+        refresh();
+        return accepted;
+    }
+
+    boolean preference(String action) {
+        boolean accepted = applyPreference(action.split(":", -1));
+        event(accepted ? "display_settings" : "rejected", accepted ? "已调整界面" : "设置无效或已锁定", !accepted);
+        return accepted;
     }
 
     /** Only local widget IDs reach this router. A plugin command never acts on the host. */
@@ -142,6 +250,11 @@ public final class UiHost {
             String command = new ArrayList<>(drawn.entry.actions.keySet()).get(index);
             return slots.activate(drawn.entry, command, nanos.getAsLong(), () -> current(drawn));
         }
+        return applyPreference(args);
+    }
+
+    private boolean applyPreference(String[] args) {
+        PanelPreferences previous = state.layout;
         if (args.length == 2 && "detail".equals(args[0])) {
             int page = Integer.parseInt(args[1]);
             if (page < 0) return false;
@@ -163,6 +276,7 @@ public final class UiHost {
             if (ratio < 1 || ratio > 85) return false;
             state.layout = state.layout.resize(args[1], ratio);
         } else return false;
+        if (display != null && previous != state.layout) display.save(state);
         state.generation++;
         frame = new PanelFrame(state);
         return true;
@@ -200,6 +314,13 @@ public final class UiHost {
             Map<String, String> details = new LinkedHashMap<>(args);
             if (selected != null) details.put("entry", selected.toString());
             details.put("control", id);
+            if (state.session != null) {
+                try {
+                    position().ifPresent(pos -> details.put("playerPosition", pos.toString()));
+                } catch (RuntimeException | LinkageError unavailable) {
+                    details.put("positionUnavailable", unavailable.getClass().getSimpleName());
+                }
+            }
             diagnostics.record(DiagnosticsEvent.builder(UUID.randomUUID().toString(), "platform-ui",
                 DiagCategory.UI_ACTION, warning ? DiagSeverity.WARN : DiagSeverity.INFO)
                 .sequenceNumber(++sequence).epochMillis(System.currentTimeMillis())

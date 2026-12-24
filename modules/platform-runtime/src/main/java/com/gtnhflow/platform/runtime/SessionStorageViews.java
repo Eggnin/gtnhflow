@@ -1,8 +1,11 @@
 package com.gtnhflow.platform.runtime;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -47,6 +50,18 @@ public final class SessionStorageViews {
 
     public boolean contains(TargetRef ref) {
         return eligible(ref) && grants.getOrDefault(ref.position(), Collections.emptySet()).contains(ref);
+    }
+
+    /** Display the player's explicit grants, never an assertion about a live block or effective area policy. */
+    public List<TargetRef> grantedTargets() {
+        List<TargetRef> copy = new ArrayList<>();
+        for (Set<TargetRef> group : grants.values()) {
+            for (TargetRef ref : group) if (eligible(ref)) copy.add(ref);
+        }
+        copy.sort(Comparator.comparingInt((TargetRef ref) -> ref.position().x())
+            .thenComparingInt(ref -> ref.position().y()).thenComparingInt(ref -> ref.position().z())
+            .thenComparing(ref -> ref.endpointId().orElse("")).thenComparingLong(TargetRef::instanceVersion));
+        return Collections.unmodifiableList(copy);
     }
 
     /** Trusted player input only. This control is never passed to plugin contexts. */

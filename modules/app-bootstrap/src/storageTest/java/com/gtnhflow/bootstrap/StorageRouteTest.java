@@ -43,6 +43,7 @@ import com.gtnhflow.platform.mixins.ContainerWindowBridge;
 import com.gtnhflow.platform.motor.MotorPlayerController.SimulatedInput;
 import com.gtnhflow.platform.motor.container.WindowTransport;
 import com.gtnhflow.platform.perception.PhysicalBlockInfo;
+import com.gtnhflow.platform.ui.TerminalDriver;
 import com.gtnhflow.platform.ui.adapter.LocalStorageCommand;
 import com.gtnhflow.platform.ui.adapter.StorageCommandDriver;
 
@@ -103,6 +104,10 @@ final class StorageRouteTest {
                 Collections.emptyList())
             .get();
         plugin.submit(new StorageWithdrawalRequest(target, display.stamp(), ITEM, requested));
+        awaitOpening();
+    }
+
+    private void awaitOpening() {
         for (int i = 0; i < 120 && game.opens == 0 && !state().isTerminal(); i++) {
             tick();
             if (game.inputs.contains(SimulatedInput.MOVE_FORWARD)) game.playerX += 0.2;
@@ -268,6 +273,62 @@ final class StorageRouteTest {
             () -> plugin.submit(new StorageWithdrawalRequest(target, view.stamp(), ITEM, 16)));
         tick();
         assertEquals(0, game.opens);
+    }
+
+    @Test
+    void terminalSelectsOneSourceAndQuantityAndRunsThroughTheRealGates() {
+        StorageWiring.command(platform, game, clock, plugin);
+        try (TerminalDriver ui = new TerminalDriver(platform.ui, platform.controls(null))) {
+            assertTrue(ui.shows("暂无库存"));
+            ui.click("设备");
+            ui.click("连接仓储");
+            ui.pick();
+            assertFalse(
+                platform.runtime.storageViews()
+                    .withdrawalAllowed(target));
+            ui.click("确认授权");
+            assertTrue(
+                platform.runtime.storageViews()
+                    .withdrawalAllowed(target));
+            ui.click("返回");
+            platform.perception
+                .ingestHoloInventoryCache(
+                    DIM,
+                    CHEST,
+                    Collections.singletonList(SlotSnapshot.occupied(0, ITEM, 64)),
+                    Collections.emptyList())
+                .get();
+            ui.click("仓库");
+            ui.click(ITEM.toString());
+            ui.amount("16");
+            ui.doubleClick("取出");
+            assertTrue(ui.shows("本次  16 个"));
+            assertFalse(
+                plugin.latest()
+                    .isPresent());
+            ui.click("修改");
+            ui.click("取出");
+            assertTrue(ui.shows("本次  16 个"));
+            ui.click("确认取出");
+            platform.tick(false);
+            assertEquals(TaskState.QUEUED, state());
+            assertEquals(0, game.opens);
+            ui.click("任务");
+            ui.click("全部暂停");
+            assertEquals(TaskState.PAUSED, state());
+            ui.click("恢复任务");
+            assertEquals(TaskState.RUNNING, state());
+        }
+        awaitOpening();
+        contents();
+        tick();
+        cursor();
+        complete();
+        assertEquals(16, plugin.delivered());
+        assertEquals(
+            48,
+            game.slots.get(17)
+                .count());
     }
 
     @Test

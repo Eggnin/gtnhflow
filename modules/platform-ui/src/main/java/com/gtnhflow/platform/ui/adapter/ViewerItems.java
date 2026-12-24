@@ -28,6 +28,22 @@ final class ViewerItems implements ViewerSource {
             && (side != Source.BOOKMARKS || !NEIClientConfig.isBookmarkPanelHidden());
     }
 
+    /** Render the exact untagged registry variant, including multi-pass tints and native block models. */
+    static boolean icon(ItemKey key, int x, int y, int size) {
+        if (!NEIClientConfig.isLoaded() || key.equivalenceNbt().isPresent() || key.meta() >= Short.MAX_VALUE) return false;
+        Item item = (Item) Item.itemRegistry.getObject(key.registryName());
+        if (item == null || !key.registryName().equals(Item.itemRegistry.getNameForObject(item))) return false;
+        GL11.glPushMatrix();
+        try {
+            GL11.glTranslatef(x, y, 0);
+            GL11.glScalef(size / 16f, size / 16f, 1);
+            GuiContainerManager.drawItem(0, 0, new ItemStack(item, 1, key.meta()), false, "");
+            return true;
+        } finally {
+            GL11.glPopMatrix();
+        }
+    }
+
     private static List<ItemStack> catalog() {
         // A completed filter result may be waiting for the next native inventory window to refresh.
         ItemsPanelGrid grid = ItemPanels.itemPanel.getGrid();

@@ -27,9 +27,16 @@ final class PanelWidgets {
     private final List<Target> targets;
     private final int mouseX, mouseY;
     private final PanelRect clip;
+    private final PanelWidgets root;
     String hint = "";
 
     PanelWidgets(PanelCanvas canvas, UiThemeTokens theme, List<Target> targets, int mouseX, int mouseY) {
+        this(canvas, theme, targets, mouseX, mouseY, null);
+    }
+
+    private PanelWidgets(PanelCanvas canvas, UiThemeTokens theme, List<Target> targets, int mouseX, int mouseY,
+        PanelWidgets parent) {
+        root = parent == null ? this : parent.root;
         this.canvas = canvas;
         controls = new ControlPainter(canvas);
         clip = canvas instanceof PanelClip ? ((PanelClip) canvas).bounds : null;
@@ -41,9 +48,10 @@ final class PanelWidgets {
     }
 
     int color(String token) { return ConsoleThemes.resolve(theme, token); }
+    void tooltip(String value) { root.hint = plain(value); }
 
     PanelWidgets within(PanelRect region) {
-        return new PanelWidgets(new PanelClip(canvas, region), theme, targets, mouseX, mouseY);
+        return new PanelWidgets(new PanelClip(canvas, region), theme, targets, mouseX, mouseY, this);
     }
 
     boolean over(PanelRect r) {
@@ -128,7 +136,7 @@ final class PanelWidgets {
     private void text(PanelRect area, String value, String token, int align) {
         if (area.w <= 0 || line > area.h || value == null || value.isEmpty()) return;
         String shown = plain(value);
-        if (controls.label(area, shown, color(token), align) && over(area)) hint = shown;
+        if (controls.label(area, shown, color(token), align) && over(area)) root.hint = shown;
     }
 
     void button(PanelRect r, String title, String action) {
@@ -142,7 +150,7 @@ final class PanelWidgets {
             box(r, hot ? "high" : action == null ? "panel" : "tile", false);
             if (hot) border(r, "accent");
         });
-        if (clipped && over(r)) hint = caption;
+        if (clipped && over(r)) root.hint = caption;
         target(r, action);
     }
 

@@ -34,5 +34,6 @@ final class PanelClip implements PanelCanvas {
     }
 
     public int width(String value) { return root.width(value); }
+    public String itemLabel(ItemKey key) { return root.itemLabel(key); }
     public int lineHeight() { return root.lineHeight(); }
 }

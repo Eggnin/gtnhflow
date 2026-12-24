@@ -24,7 +24,9 @@ final class TestUiServices implements DiagnosticsSink, I18nService {
     public String translate(String key, Object... args) { return key; }
     public boolean hasKey(String key) { return true; }
     public void record(DiagnosticsEvent event) { events.add(event); }
-    public DiagnosticsHealthSnapshot health() { throw new AssertionError(); }
+    public DiagnosticsHealthSnapshot health() {
+        return new DiagnosticsHealthSnapshot(DiagnosticsHealthState.HEALTHY, 0, 200, 0, "");
+    }
     public void openWorldSession(SessionId s, DimensionId d, long t) { throw new AssertionError(); }
     public void closeWorldSession(SessionId s, String r, long t) { throw new AssertionError(); }
     public void openTaskArchive(TaskId k, SessionId s, String p, String name, long t) { throw new AssertionError(); }

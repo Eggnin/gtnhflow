@@ -29,14 +29,39 @@ public final class ConsoleThemes {
 
     private ConsoleThemes() {}
 
+    // Neutral terminal chrome. The two modes share geometry; slot recesses have their own contrast.
+    private static final UiThemeTokens WHITE = palette("terminal.day", 0,
+        0xc6c6c6, 0xc6c6c6, 0xc6c6c6, 0xb8b8b8, 0xd6d6d6, 0xd6e5f1, 0x686868,
+        0xbdbdbd, 0x171717, 0x262626, 0x393939, 0xc5c5c5, 0x22446b, 0x183855,
+        0xffffff, 0x12492b, 0x603000, 0x791623, 0x193d61, 0x555555, 0x000000);
+    private static final UiThemeTokens BLACK = palette("terminal.night", 0,
+        0x252525, 0x4a4948, 0x343332, 0x222222, 0x494847, 0x474c55, 0x626160,
+        0x363635, 0xffffff, 0xeeeeee, 0xd4d4d4, 0x303030, 0xffd15b, 0xffdf8d,
+        0x231d10, 0x9cedba, 0xffdf91, 0xffabab, 0xb4d8ff, 0x777675, 0x111111);
+
+    static UiThemeTokens terminal(boolean day) { return day ? WHITE : BLACK; }
+
     /** The inset display has its own contrast range, including on light frames. */
     static int resolve(UiThemeTokens theme, String token) {
         Integer override = theme.argbColors().get(token);
         if (override != null) return override;
-        boolean light = "alloy".equals(theme.themeId()) || "quartz".equals(theme.themeId());
+        boolean light = "alloy".equals(theme.themeId()) || "quartz".equals(theme.themeId())
+            || theme.themeId().endsWith(".day");
         switch (token) {
-            case "light": return light ? 0xfff2f2f2 : theme.colorOrDefault("edge", 0xff515864);
-            case "shade": return light ? 0xff737a92 : theme.colorOrDefault("rim", 0xff090c11);
+            case "light":
+                if (theme == WHITE || theme == BLACK) return light ? 0xffffffff : 0xff595857;
+                return light ? 0xfff2f2f2 : theme.colorOrDefault("edge", 0xff515864);
+            case "shade":
+                if (theme == WHITE || theme == BLACK) return light ? 0xff555555 : 0xff1d1d1d;
+                return light ? 0xff737a92 : theme.colorOrDefault("rim", 0xff090c11);
+            case "slot": return light ? 0xff8b8b8b : 0xff2c2c2c;
+            case "lip": return 0xff373737;
+            case "hover": return 0x68ffffff;
+            case "stroke": return light ? 0xff373737 : 0xffbcbcbc;
+            case "wire": return light ? 0xff575757 : 0xffcecece;
+            case "selected": return light ? 0xffb5d1f0 : 0xff4e493c;
+            case "countInk": return 0xffffffff;
+            case "countShadow": return 0xff222222;
             case "screen": return 0xff1a2430;
             case "mesh": return 0xff334455;
             case "plate": return 0xff303f50;
@@ -48,6 +73,8 @@ public final class ConsoleThemes {
             case "red": return 0xffb24645;
             case "white": return 0xfff8fcff;
             case "shadow": return 0x59000000;
+            case "veil": return 0x9c040b13;
+            case "scrim": return 0xcb040b13;
             default: return theme.colorOrDefault(token, 0xff808080);
         }
     }

@@ -70,13 +70,19 @@ final class GameCanvas implements PanelCanvas, AutoCloseable {
     public boolean item(ItemKey key, int x, int y, int size) {
         if (libraries == null) return false;
         flush();
-        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_COLOR_BUFFER_BIT);
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_COLOR_BUFFER_BIT
+            | GL11.GL_DEPTH_BUFFER_BIT | GL11.GL_LIGHTING_BIT);
         try {
             GL11.glColor4f(1f, 1f, 1f, 1f);
             return libraries.drawItem(key, x, y, size);
         } finally {
             GL11.glPopAttrib();
         }
+    }
+
+    @Override
+    public String itemLabel(ItemKey key) {
+        return libraries == null ? key.toString() : libraries.label(key);
     }
 
     @Override

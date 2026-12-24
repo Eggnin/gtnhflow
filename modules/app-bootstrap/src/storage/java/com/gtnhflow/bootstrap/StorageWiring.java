@@ -28,7 +28,7 @@ final class StorageWiring {
 
     static LocalStorageCommand command(ClientPlatform platform, WorldProbeAccess world, ClientPlatform.Clock clock,
         StoragePlugin plugin) {
-        return new LocalStorageCommand(
+        LocalStorageCommand local = new LocalStorageCommand(
             platform.runtime.readOnlyPerception(),
             world::crosshairBlockPosition,
             platform.perception::mayGrantLocalWithdrawal,
@@ -45,5 +45,7 @@ final class StorageWiring {
                 .cancelTask(id, "PLAYER_CANCELLED"),
             platform.capture::record,
             clock::clientTick);
+        platform.ui.attachTools(plugin.installTerminal(local::visitChoices), local.tools());
+        return local;
     }
 }

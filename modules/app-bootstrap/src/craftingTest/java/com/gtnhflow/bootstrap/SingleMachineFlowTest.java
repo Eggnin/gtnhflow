@@ -69,6 +69,7 @@ import com.gtnhflow.platform.perception.SpatialAccessPolicy;
 import com.gtnhflow.platform.perception.SpatialAccessRule;
 import com.gtnhflow.platform.perception.WorldPerceptionService;
 import com.gtnhflow.platform.runtime.PlatformRuntime;
+import com.gtnhflow.platform.ui.TerminalDriver;
 import com.gtnhflow.platform.ui.adapter.LocalWindowCommand;
 import com.gtnhflow.platform.ui.adapter.WindowCommandDriver;
 
@@ -790,6 +791,101 @@ final class SingleMachineFlowTest {
         assertEquals(TaskState.RECONCILING, state().state());
         assertEquals(1, client.sent.size());
         assertEquals(1, client.opens);
+    }
+
+    @Test
+    void liveCatalogSelectionShowsKnownDeficitAndMaximumWithoutDispatchingOrConsumingTheSample() {
+        client.inventory.set(9, SlotSnapshot.occupied(9, PRODUCT, 1));
+        List<SlotSnapshot> before = new ArrayList<>(client.inventory);
+        try (TerminalDriver ui = new TerminalDriver(platform.ui, platform.controls(null))) {
+            ui.selectRow("背包 · 第 10 格");
+            assertEquals(2, ui.maximum());
+            assertEquals(0, ui.missing());
+            ui.applyAmount("3");
+            assertEquals(2, ui.missing());
+            assertTrue(ui.shows("缺料明细"));
+            ui.click("仅缺料");
+            ui.click("全图");
+            ui.click("最大");
+            assertEquals(0, ui.missing());
+            ui.applyAmount("1");
+            ui.doubleClick("预览");
+            assertTrue(
+                runtime.taskKernel()
+                    .activeTasks()
+                    .isEmpty());
+            assertEquals(before, client.inventory);
+            assertEquals(0, client.opens);
+        }
+        assertFalse(command("start").contains("已排队"));
+    }
+
+    @Test
+    void renderedSelectionBindsOneDeviceAndConfirmsExactlyOneBatchBeforeDispatch() {
+        world.setSpatialAccessPolicy(SpatialAccessPolicy.empty());
+        try (TerminalDriver ui = new TerminalDriver(platform.ui, platform.controls(null))) {
+            ui.click("设备");
+            ui.click("绑定设备");
+            assertTrue(
+                runtime.storageViews()
+                    .grantedTargets()
+                    .isEmpty());
+            ui.pick();
+            assertTrue(
+                runtime.storageViews()
+                    .grantedTargets()
+                    .isEmpty());
+            ui.click("确认授权");
+            assertEquals(
+                1,
+                runtime.storageViews()
+                    .grantedTargets()
+                    .size());
+            ui.click("返回");
+            ui.click("合成终端");
+            ui.click("按整堆");
+            ui.selectRow("背包 · 第 15 格");
+            ui.click("预览");
+            assertTrue(ui.shows("test:plate"));
+            assertTrue(
+                runtime.taskKernel()
+                    .activeTasks()
+                    .isEmpty());
+            ui.click("确认开工");
+            task = plugin.latestOrder()
+                .get().task.taskId();
+            platform.tick(false);
+            assertEquals(TaskState.QUEUED, state().state());
+            assertEquals(0, client.opens);
+        }
+        tick();
+        arrive(POS);
+        batch(POS, 14, PRODUCT, 1);
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        assertEquals(
+            1,
+            plugin.latestOrder()
+                .get().received);
+        assertEquals(SlotSnapshot.occupied(7, RAW, 2), client.inventory.get(7));
+    }
+
+    @Test
+    void screenPreviewCannotStartAfterPlayerChangesTheReservedStack() {
+        try (TerminalDriver ui = new TerminalDriver(platform.ui, platform.controls(null))) {
+            ui.click("按整堆");
+            ui.selectRow("背包 · 第 15 格");
+            ui.click("预览");
+            client.inventory.set(14, SlotSnapshot.empty(14));
+            ui.click("确认开工");
+            assertTrue(ui.shows("已变化"));
+            assertTrue(
+                runtime.taskKernel()
+                    .activeTasks()
+                    .isEmpty());
+        }
+        tick();
+        assertEquals(0, client.opens);
     }
 
     @Test

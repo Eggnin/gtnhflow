@@ -3,6 +3,7 @@ package com.gtnhflow.platform.runtime;
 import static com.gtnhflow.platform.runtime.RuntimeTestHarness.OVERWORLD;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
@@ -18,6 +19,19 @@ final class SessionStorageViewsTest {
     private final BlockPos3 pos = new BlockPos3(1, 64, 1);
     private final ResourceKey key = new ResourceKey("block", OVERWORLD, "shared");
     private final TargetRef block = h.registerTarget(pos, 1L, key);
+
+    @Test
+    void grantListIsAnImmutableSessionSnapshotAndGivesNoPermission() {
+        views.change(block, true);
+        java.util.List<TargetRef> snapshot = views.grantedTargets();
+        assertTrue(snapshot.contains(block));
+        assertFalse(views.withdrawalAllowed(block));
+        assertFalse(views.windowAllowed(block));
+        assertThrows(UnsupportedOperationException.class, snapshot::clear);
+        h.startWorldSession(RuntimeTestHarness.DEFAULT_WORLD, OVERWORLD);
+        assertTrue(views.grantedTargets().isEmpty());
+        assertTrue(snapshot.contains(block));
+    }
 
     @Test
     void grantMatchesOnlyTheExactBlockInstance() {

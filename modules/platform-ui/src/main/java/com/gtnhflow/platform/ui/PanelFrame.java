@@ -16,6 +16,7 @@ final class PanelFrame {
     final long generation;
     final UiThemeTokens theme;
     final PanelPreferences layout;
+    final boolean day, hud;
 
     PanelFrame(State state) {
         session = state.session;
@@ -27,6 +28,8 @@ final class PanelFrame {
         generation = state.generation;
         theme = state.theme;
         layout = state.layout;
+        day = state.day;
+        hud = state.hud;
     }
 
     boolean acceptsItems() {
@@ -51,7 +54,9 @@ final class PanelFrame {
         int detailPage;
         boolean stopped, modal;
         long generation;
-        UiThemeTokens theme = ConsoleThemes.byId("alloy");
+        boolean day;
+        boolean hud = true;
+        UiThemeTokens theme = ConsoleThemes.terminal(day);
         PanelPreferences layout = PanelPreferences.DEFAULT;
     }
 }

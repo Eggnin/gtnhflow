@@ -35,7 +35,7 @@ final class CraftingWiring {
         platform.runtime.actionSupportPolicy()
             .registerPluginWhitelist(plugin.pluginId(), plugin::rejectionReason);
         platform.perception.bindWindowAccess(platform.runtime.storageViews()::windowAllowed);
-        return new LocalWindowCommand(
+        LocalWindowCommand local = new LocalWindowCommand(
             "flowcraft",
             platform.runtime.readOnlyPerception(),
             world::crosshairBlockPosition,
@@ -61,5 +61,8 @@ final class CraftingWiring {
             (ref, item, amount, slots) -> plugin
                 .previewSupplied(ref, Material.item(item), amount, slots, clock.monotonicNanos()),
             plugin::reservedBeforePickup);
+        platform.ui
+            .attachTools(plugin.installTerminal(local::pointed, inventory, clock::monotonicNanos), local.tools());
+        return local;
     }
 }
