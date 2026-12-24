@@ -3,7 +3,6 @@ package com.gtnhflow.platform.diagnostics;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 import com.gtnhflow.api.publicapi.id.SessionId;
@@ -17,11 +16,11 @@ import com.gtnhflow.api.publicapi.id.TargetRef;
 final class SnapshotThrottleTracker {
 
     private final long throttleWindowNanos;
-    private final Map<TargetKey, CachedTopologyEntry> recentTopologies;
+    private final Map<TargetRef, CachedTopologyEntry> recentTopologies;
 
     SnapshotThrottleTracker(long throttleWindowMs) {
         this.throttleWindowNanos = Math.max(0L, throttleWindowMs) * 1_000_000L;
-        this.recentTopologies = new HashMap<TargetKey, CachedTopologyEntry>();
+        this.recentTopologies = new HashMap<TargetRef, CachedTopologyEntry>();
     }
 
     static boolean isGateRejectTrigger(String triggerReason) {
@@ -42,8 +41,8 @@ final class SnapshotThrottleTracker {
         if (throttleWindowNanos == 0L || targetRef == null || !isGateRejectTrigger(triggerReason)) {
             return Optional.empty();
         }
-        TargetKey key = TargetKey.from(targetRef);
-        CachedTopologyEntry entry = recentTopologies.get(key);
+
+        CachedTopologyEntry entry = recentTopologies.get(targetRef);
         if (entry == null) {
             return Optional.empty();
         }
@@ -51,7 +50,7 @@ final class SnapshotThrottleTracker {
         if (elapsed >= 0L && elapsed <= throttleWindowNanos) {
             return Optional.of(entry.snapshotId);
         }
-        recentTopologies.remove(key);
+        recentTopologies.remove(targetRef);
         return Optional.empty();
     }
 
@@ -60,7 +59,7 @@ final class SnapshotThrottleTracker {
             return;
         }
         recentTopologies.put(
-            TargetKey.from(targetRef),
+            targetRef,
             new CachedTopologyEntry(snapshotId, capturedAtMonotonicNanos));
     }
 
@@ -68,7 +67,7 @@ final class SnapshotThrottleTracker {
         if (sessionId == null) {
             return;
         }
-        recentTopologies.entrySet().removeIf(entry -> entry.getKey().sessionId.equals(sessionId));
+        recentTopologies.entrySet().removeIf(entry -> entry.getKey().sessionId().equals(sessionId));
     }
 
     synchronized void clear() {
@@ -83,58 +82,6 @@ final class SnapshotThrottleTracker {
         private CachedTopologyEntry(String snapshotId, long capturedAtMonotonicNanos) {
             this.snapshotId = snapshotId;
             this.capturedAtMonotonicNanos = capturedAtMonotonicNanos;
-        }
-    }
-
-    private static final class TargetKey {
-
-        private final SessionId sessionId;
-        private final int dimensionId;
-        private final int x;
-        private final int y;
-        private final int z;
-        private final String endpointId;
-
-        private TargetKey(SessionId sessionId, int dimensionId, int x, int y, int z, String endpointId) {
-            this.sessionId = sessionId;
-            this.dimensionId = dimensionId;
-            this.x = x;
-            this.y = y;
-            this.z = z;
-            this.endpointId = endpointId;
-        }
-
-        private static TargetKey from(TargetRef ref) {
-            return new TargetKey(
-                ref.sessionId(),
-                ref.dimensionId().value(),
-                ref.position().x(),
-                ref.position().y(),
-                ref.position().z(),
-                ref.endpointId().orElse(""));
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            if (this == o) {
-                return true;
-            }
-            if (!(o instanceof TargetKey)) {
-                return false;
-            }
-            TargetKey other = (TargetKey) o;
-            return dimensionId == other.dimensionId
-                && x == other.x
-                && y == other.y
-                && z == other.z
-                && sessionId.equals(other.sessionId)
-                && endpointId.equals(other.endpointId);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(sessionId, Integer.valueOf(dimensionId), Integer.valueOf(x), Integer.valueOf(y),
-                Integer.valueOf(z), endpointId);
         }
     }
 }

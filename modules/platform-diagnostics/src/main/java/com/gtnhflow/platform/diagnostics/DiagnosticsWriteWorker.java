@@ -11,6 +11,7 @@ import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,8 @@ final class DiagnosticsWriteWorker {
     private final ArrayDeque<WriteCommand> queue = new ArrayDeque<WriteCommand>();
     // Admission-side membership only. Unknown/late task IDs always belong to the world.
     private final Set<TaskId> queuedOpenTasks = new HashSet<TaskId>();
+    // Bound to the close command at admission. Later releases cannot race finalization.
+    private final Set<TaskId> protectedOnClose = new HashSet<>();
     private SessionId queuedSession;
     private boolean probeQueued;
     private int pendingFlushes;
@@ -84,7 +87,8 @@ final class DiagnosticsWriteWorker {
     private long sessionSequence;
     private ArchiveMetadata activeWorldArchive;
     private final Map<TaskId, ArchiveMetadata> activeTaskArchives = new HashMap<TaskId, ArchiveMetadata>();
-    private final Set<TaskId> sealedTaskIds = new HashSet<TaskId>();
+    private final Map<TaskId, SealedTask> sealedTasks = new HashMap<>();
+    private final Map<SealedTask, Boolean> pendingProtectionWrites = new LinkedHashMap<>();
     private final Set<Path> incompleteProtectedDirs = new HashSet<Path>();
 
     private final Thread workerThread;
@@ -196,6 +200,26 @@ final class DiagnosticsWriteWorker {
             }
             boolean openWorld = command instanceof OpenWorldSessionCommand;
             boolean openTask = command instanceof OpenTaskArchiveCommand;
+            if (command instanceof TaskProtectionCommand) {
+                TaskProtectionCommand update = (TaskProtectionCommand) command;
+                if (!update.known || queuedOpenTasks.contains(update.taskId)) {
+                    if (update.protect) {
+                        if (!update.known && protectedOnClose.size() >= config.queueCapacityEvents()) return false;
+                        protectedOnClose.add(update.taskId);
+                    } else {
+                        protectedOnClose.remove(update.taskId);
+                    }
+                    return true;
+                }
+                if (controlBacklogFull()) {
+                    if (healthState == DiagnosticsHealthState.HEALTHY) {
+                        healthState = DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK;
+                        lastErrorSummary = "Diagnostics protection backlog full";
+                        alert = snapshotHealthLocked();
+                    }
+                    return false;
+                }
+            }
             if ((openWorld || openTask) && (deferredWorld != null || controlBacklogFull()
                 || (openTask && queuedOpenTasks.size() >= config.queueCapacityEvents()))) {
                 if (openWorld) {
@@ -207,6 +231,7 @@ final class DiagnosticsWriteWorker {
                     deferredWorld.missed = 0L;
                     queuedSession = deferredWorld.latest.sessionId;
                     queuedOpenTasks.clear();
+                    protectedOnClose.clear();
                 } else {
                     dropDataLocked(null); // The synthetic TASK_ARCHIVE_OPENED event is missing.
                 }
@@ -221,10 +246,13 @@ final class DiagnosticsWriteWorker {
             if (command instanceof OpenTaskArchiveCommand) {
                 queuedOpenTasks.add(((OpenTaskArchiveCommand) command).taskId);
             } else if (command instanceof CloseTaskArchiveCommand) {
-                if (!queuedOpenTasks.remove(((CloseTaskArchiveCommand) command).taskId)) {
+                CloseTaskArchiveCommand close = (CloseTaskArchiveCommand) command;
+                if (!queuedOpenTasks.remove(close.taskId)) {
                     return false;
                 }
+                close.unresolvedFault = protectedOnClose.remove(close.taskId);
             } else if (command instanceof OpenWorldSessionCommand) {
+                if (queuedSession != null) protectedOnClose.clear();
                 queuedSession = ((OpenWorldSessionCommand) command).sessionId;
                 queuedOpenTasks.clear();
             } else if (command instanceof CloseWorldSessionCommand) {
@@ -233,6 +261,7 @@ final class DiagnosticsWriteWorker {
                 }
                 queuedSession = null;
                 queuedOpenTasks.clear();
+                protectedOnClose.clear();
                 if (deferredWorld != null) {
                     deferredWorld.latest = null;
                     return false;
@@ -410,6 +439,8 @@ final class DiagnosticsWriteWorker {
                 handleOpenTaskArchive((OpenTaskArchiveCommand) cmd);
             } else if (cmd instanceof CloseTaskArchiveCommand) {
                 handleCloseTaskArchive((CloseTaskArchiveCommand) cmd);
+            } else if (cmd instanceof TaskProtectionCommand) {
+                handleTaskProtection((TaskProtectionCommand) cmd);
             } else if (cmd instanceof RecordEventCommand) {
                 handleRecordEvent((RecordEventCommand) cmd);
             } else if (cmd instanceof WriteSnapshotCommand) {
@@ -571,7 +602,7 @@ final class DiagnosticsWriteWorker {
     private void handleOpenTaskArchive(OpenTaskArchiveCommand cmd) throws IOException {
         Path resolvedDir = resolveUniqueFreshDirectory(cmd.plannedDirectory);
         directoryTracker.updateTaskDirectory(cmd.taskId, resolvedDir);
-        sealedTaskIds.remove(cmd.taskId);
+        sealedTasks.remove(cmd.taskId);
 
         ArchiveMetadata meta = new ArchiveMetadata(
             "TASK_ARCHIVE",
@@ -599,12 +630,45 @@ final class DiagnosticsWriteWorker {
     private void handleCloseTaskArchive(CloseTaskArchiveCommand cmd) throws IOException {
         writePendingGapRecoveryIfNeeded();
         ArchiveMetadata meta = activeTaskArchives.remove(cmd.taskId);
-        sealedTaskIds.add(cmd.taskId);
         if (meta == null) {
             return;
         }
-        finalizeArchive(meta, cmd.rootCauseCode, cmd.epochMillis, cmd.terminalState, cmd.rootCauseCode, cmd.summaryText);
+        sealedTasks.put(cmd.taskId, new SealedTask(meta, cmd.epochMillis, cmd.terminalState));
+        finalizeArchive(meta, cmd.rootCauseCode, cmd.epochMillis, cmd.terminalState, cmd.rootCauseCode,
+            cmd.summaryText, cmd.unresolvedFault);
         runRetentionSafely();
+    }
+
+    private void handleTaskProtection(TaskProtectionCommand cmd) throws IOException {
+        SealedTask task = sealedTasks.get(cmd.taskId);
+        if (task == null || task.keepForGaps) return;
+        pendingProtectionWrites.put(task, cmd.protect);
+        if (healthState != DiagnosticsHealthState.WRITE_FAILED) {
+            writePendingProtections();
+            if (!cmd.protect) runRetentionSafely();
+        }
+    }
+
+    private void writePendingProtections() throws IOException {
+        Iterator<Map.Entry<SealedTask, Boolean>> it = pendingProtectionWrites.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<SealedTask, Boolean> entry = it.next();
+            SealedTask task = entry.getKey();
+            Path status = task.directory.resolve(ArchiveRetentionManager.STATUS_FILE_NAME);
+            if (fileSystem.exists(status)) {
+                JsonObject marker = codec.parseJsonObjectOrNull(
+                    new String(fileSystem.readBytes(status), StandardCharsets.UTF_8));
+                if (task.matches(marker)) {
+                    if (marker.get("unresolvedFault").getAsBoolean() != entry.getValue()) {
+                        fileSystem.writeBytes(status, codec.withArchiveProtection(marker, entry.getValue()));
+                    }
+                } else {
+                    // A replaced or incomplete marker is never authority to alter or prune an archive.
+                    incompleteProtectedDirs.add(task.directory);
+                }
+            }
+            it.remove();
+        }
     }
 
     private void handleRecordEvent(RecordEventCommand cmd) throws IOException {
@@ -617,7 +681,7 @@ final class DiagnosticsWriteWorker {
             ArchiveMetadata activeTask = activeTaskArchives.get(taskId);
             if (activeTask != null) {
                 target = activeTask;
-            } else if (sealedTaskIds.contains(taskId)) {
+            } else if (sealedTasks.containsKey(taskId)) {
                 // Spec §1: late receipts for sealed tasks MUST NOT reopen or modify old task conclusions;
                 // route to active world session instead.
                 lateReceiptForSealedTask = true;
@@ -658,11 +722,18 @@ final class DiagnosticsWriteWorker {
         if (snapshot.taskId().isPresent()) {
             target = activeTaskArchives.get(snapshot.taskId().get());
         }
-        if (target == null) {
-            target = activeWorldArchive;
+        String session = snapshot.stamp().sessionId().value();
+        if (target != null && !session.equals(target.parentSessionId())) {
+            recordWriteLoss(cmd.gapSequenceNumber, null);
+            return;
         }
         if (target == null) {
-            return;
+            target = activeWorldArchive;
+            if (target == null || !session.equals(target.entityId())) {
+                // Never let a late supplement carry a previous world's field into this one.
+                recordWriteLoss(cmd.gapSequenceNumber, null);
+                return;
+            }
         }
 
         if (!ensureWritableOrRecordGap(cmd.gapSequenceNumber, target)) {
@@ -690,9 +761,15 @@ final class DiagnosticsWriteWorker {
             summary.append("`snapshots/").append(safeSnapshotName).append(".json.gz`")
                 .append("（触发：`").append(snapshot.triggerReason()).append("`")
                 .append("，耗时 `").append(String.format(java.util.Locale.ROOT, "%.2f", snapshot.captureDurationNanos() / 1_000_000.0)).append(" ms`");
-            if (cmd.effectiveDegradedSampling) {
-                summary.append("，已触发 5 ms 软预算降级采样");
+            if (cmd.softBudgetExceeded) summary.append("，超过采样软预算");
+            if (snapshot.metadata().containsKey("deferredPeripheralSlices")) {
+                summary.append("，外围待补采 ").append(snapshot.metadata().get("deferredPeripheralSlices"))
+                    .append(" 片，封存后按原快照号在本次世界记录中查找");
             }
+            if (snapshot.metadata().containsKey("pendingPrimarySnapshotId")) {
+                summary.append("，待补采，关联原快照 ").append(snapshot.metadata().get("pendingPrimarySnapshotId"));
+            }
+            if ("UNAVAILABLE".equals(snapshot.metadata().get("topologyState"))) summary.append("，未取得外围拓扑");
             if (cmd.topologyThrottled && cmd.effectiveReusedTopologyId != null && !cmd.effectiveReusedTopologyId.isEmpty()) {
                 summary.append("，复用拓扑 `").append(cmd.effectiveReusedTopologyId).append("`");
             }
@@ -793,14 +870,17 @@ final class DiagnosticsWriteWorker {
         if (probe == null && !activeTaskArchives.isEmpty()) {
             probe = activeTaskArchives.values().iterator().next();
         }
-        if (probe == null) {
+        if (probe == null && pendingProtectionWrites.isEmpty()) {
             // A directory that already exists is not evidence that a timeline can be written.
             return false;
         }
         try {
-            fileSystem.createDirectories(probe.directory().resolve(SNAPSHOTS_DIR));
-            writeOpenStatusMarker(probe);
-            openTimelineWriter(probe);
+            if (probe != null) {
+                fileSystem.createDirectories(probe.directory().resolve(SNAPSHOTS_DIR));
+                writeOpenStatusMarker(probe);
+                openTimelineWriter(probe);
+            }
+            writePendingProtections();
         } catch (IOException ioe) {
             onDiskWriteFailure(ioe, 0L, probe);
             return false;
@@ -897,6 +977,17 @@ final class DiagnosticsWriteWorker {
         TaskState terminalState,
         String rootCauseCode,
         String summaryText) {
+        finalizeArchive(meta, reason, closedAtEpochMillis, terminalState, rootCauseCode, summaryText, false);
+    }
+
+    private void finalizeArchive(
+        ArchiveMetadata meta,
+        String reason,
+        long closedAtEpochMillis,
+        TaskState terminalState,
+        String rootCauseCode,
+        String summaryText,
+        boolean taskProtected) {
         if (healthState == DiagnosticsHealthState.WRITE_FAILED) {
             closeWriterQuietly(meta);
             return;
@@ -930,8 +1021,7 @@ final class DiagnosticsWriteWorker {
                     meta.renderWorldObservations().getBytes(StandardCharsets.UTF_8));
             }
 
-            boolean unresolvedFault = directoryTracker.isUnresolvedFault(meta.entityId())
-                || (terminalState == TaskState.FAILED && hasGaps);
+            boolean unresolvedFault = taskProtected || (terminalState == TaskState.FAILED && hasGaps);
             String status = hasGaps ? "COMPLETE_WITH_GAPS" : "COMPLETE";
             String statusJson = codec.encodeArchiveStatus(
                 status,
@@ -1144,8 +1234,37 @@ final class DiagnosticsWriteWorker {
         void updateTaskDirectory(TaskId taskId, Path resolvedDir);
 
         Set<Path> exportingDirectories();
+    }
 
-        boolean isUnresolvedFault(String entityId);
+    // Keep only the exact marker identity. Never retain the task timeline or infer a path from an ID.
+    private static final class SealedTask {
+        final Path directory;
+        final String id;
+        final String session;
+        final long opened;
+        final long closed;
+        final boolean keepForGaps;
+
+        SealedTask(ArchiveMetadata meta, long closed, TaskState terminal) {
+            this.directory = meta.directory();
+            this.id = meta.entityId();
+            this.session = meta.parentSessionId();
+            this.opened = meta.openedAtEpochMillis();
+            this.closed = closed;
+            this.keepForGaps = terminal == TaskState.FAILED && meta.hasGaps();
+        }
+
+        boolean matches(JsonObject marker) {
+            if (marker == null || !marker.has("unresolvedFault") || !marker.get("unresolvedFault").isJsonPrimitive()
+                || !marker.getAsJsonPrimitive("unresolvedFault").isBoolean()) return false;
+            String status = jsonString(marker, "status", "");
+            return ("COMPLETE".equals(status) || "COMPLETE_WITH_GAPS".equals(status))
+                && "TASK_ARCHIVE".equals(jsonString(marker, "archiveType", ""))
+                && id.equals(jsonString(marker, "entityId", ""))
+                && session.equals(jsonString(marker, "parentSessionId", ""))
+                && opened == jsonLong(marker, "openedAtEpochMillis", ~opened)
+                && closed == jsonLong(marker, "closedAtEpochMillis", ~closed);
+        }
     }
 
     abstract static class WriteCommand {
@@ -1243,6 +1362,7 @@ final class DiagnosticsWriteWorker {
         final String rootCauseCode;
         final String summaryText;
         final long epochMillis;
+        boolean unresolvedFault;
 
         CloseTaskArchiveCommand(
             TaskId taskId,
@@ -1256,6 +1376,19 @@ final class DiagnosticsWriteWorker {
             this.rootCauseCode = rootCauseCode;
             this.summaryText = summaryText;
             this.epochMillis = epochMillis;
+        }
+    }
+
+    static final class TaskProtectionCommand extends WriteCommand {
+        final TaskId taskId;
+        final boolean protect;
+        final boolean known;
+
+        TaskProtectionCommand(TaskId taskId, boolean protect, boolean known) {
+            super(false, 0L);
+            this.taskId = taskId;
+            this.protect = protect;
+            this.known = known;
         }
     }
 

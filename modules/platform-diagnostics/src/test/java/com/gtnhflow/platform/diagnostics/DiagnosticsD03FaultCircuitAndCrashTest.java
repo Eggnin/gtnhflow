@@ -764,6 +764,109 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
         Assertions.assertFalse(sink.reserveBudget(new ActionId("after-close"), 1));
     }
 
+    @Test
+    void releaseOfSealedFaultRestoresRollingRetentionAfterTwentyTwoTasks() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_535_000_000L, 0L);
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+            SessionId session = new SessionId("shared-name");
+            TaskId protectedTask = new TaskId("shared-name");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            sink.openTaskArchive(protectedTask, session, "test", "original", clock.epochMillis());
+            sink.markTaskUnresolvedFault(protectedTask, true);
+            sink.closeTaskArchive(protectedTask, TaskState.CANCELLED, "STOPPED", "original", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3000));
+            Path original = Paths.get(sink.taskArchiveDirectoryPath(protectedTask).get());
+            Path world = Paths.get(sink.activeLogDirectoryPath().get());
+            Assertions.assertTrue(readStatus(original).get("unresolvedFault").getAsBoolean());
+            sink.closeWorldSession(session, "reconnect", clock.epochMillis());
+            SessionId next = new SessionId("next");
+            sink.openWorldSession(next, new DimensionId(0), clock.epochMillis());
+            for (int i = 0; i < 22; i++) {
+                TaskId later = new TaskId("later-" + i);
+                clock.advanceMillis(100);
+                sink.openTaskArchive(later, next, "test", "later", clock.epochMillis());
+                sink.closeTaskArchive(later, TaskState.SUCCEEDED, "", "", clock.epochMillis());
+            }
+            Assertions.assertTrue(sink.flush(5000));
+            Assertions.assertFalse(readStatus(world).get("unresolvedFault").getAsBoolean());
+            Assertions.assertTrue(Files.exists(original));
+            sink.markTaskUnresolvedFault(protectedTask, false);
+            Assertions.assertTrue(sink.flush(5000));
+            Assertions.assertFalse(Files.exists(original));
+            sink.markTaskUnresolvedFault(protectedTask, false);
+            Assertions.assertTrue(sink.flush(3000));
+            Assertions.assertFalse(Files.exists(original), "A late duplicate release must not recreate an archive");
+        }
+    }
+
+    @Test
+    void markerChangePreservesTimelineSummaryAndArchiveIdentityEvenWhenWritesFail() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_535_000_000L, 0L);
+        FaultInjectingFileSystem fs = new FaultInjectingFileSystem(new NioDiagnosticsFileSystem());
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), fs, clock, DiagnosticsHealthListener.noop())) {
+            SessionId session = new SessionId("original-world");
+            TaskId task = new TaskId("sealed");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            sink.openTaskArchive(task, session, "test", "original", clock.epochMillis());
+            sink.markTaskUnresolvedFault(task, true);
+            sink.markTaskUnresolvedFault(task, false);
+            sink.closeTaskArchive(task, TaskState.FAILED, "FAILED", "original", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3000));
+            Path dir = Paths.get(sink.taskArchiveDirectoryPath(task).get());
+            JsonObject initial = readStatus(dir);
+            Assertions.assertFalse(initial.get("unresolvedFault").getAsBoolean());
+            byte[] timeline = Files.readAllBytes(dir.resolve("timeline.jsonl"));
+            byte[] summary = Files.readAllBytes(dir.resolve("summary.md"));
+            sink.markTaskUnresolvedFault(task, true);
+            Assertions.assertTrue(sink.flush(3000));
+            Assertions.assertTrue(readStatus(dir).get("unresolvedFault").getAsBoolean());
+            fs.setFailWrites(true);
+            sink.markTaskUnresolvedFault(task, false);
+            Assertions.assertTrue(sink.flush(3000));
+            Assertions.assertEquals(DiagnosticsHealthState.WRITE_FAILED, sink.health().state());
+            Assertions.assertTrue(readStatus(dir).get("unresolvedFault").getAsBoolean());
+            fs.setFailWrites(false);
+            sink.requestRecoveryProbe();
+            Assertions.assertTrue(sink.flush(3000));
+            Assertions.assertTrue(sink.health().canAcceptNewActions());
+            Assertions.assertEquals(initial, readStatus(dir));
+            Assertions.assertArrayEquals(timeline, Files.readAllBytes(dir.resolve("timeline.jsonl")));
+            Assertions.assertArrayEquals(summary, Files.readAllBytes(dir.resolve("summary.md")));
+        }
+    }
+
+    @Test
+    void lateReleaseNeverUpdatesAReplacedOrInterruptedArchive() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_535_000_000L, 0L);
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+            SessionId session = new SessionId("origin");
+            TaskId first = new TaskId("sealed");
+            TaskId second = new TaskId("interrupted");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            sink.openTaskArchive(first, session, "test", "", clock.epochMillis());
+            sink.markTaskUnresolvedFault(first, true);
+            sink.closeTaskArchive(first, TaskState.CANCELLED, "STOP", "", clock.epochMillis());
+            sink.openTaskArchive(second, session, "test", "", clock.epochMillis());
+            sink.closeWorldSession(session, "end", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3000));
+            Path sealed = Paths.get(sink.taskArchiveDirectoryPath(first).get());
+            Path interrupted = Paths.get(sink.taskArchiveDirectoryPath(second).get());
+            JsonObject replaced = readStatus(sealed);
+            replaced.addProperty("parentSessionId", "replaced");
+            Files.write(sealed.resolve(ArchiveRetentionManager.STATUS_FILE_NAME),
+                replaced.toString().getBytes(StandardCharsets.UTF_8));
+            sink.markTaskUnresolvedFault(first, false);
+            sink.markTaskUnresolvedFault(second, false);
+            Assertions.assertTrue(sink.flush(3000));
+            Assertions.assertEquals(replaced, readStatus(sealed));
+            Assertions.assertEquals("INCOMPLETE", readStatus(interrupted).get("status").getAsString());
+            Assertions.assertTrue(readStatus(interrupted).get("unresolvedFault").getAsBoolean());
+        }
+    }
+
     private static DiagnosticsEvent sampleEvent(SessionId session, TaskId task, String id) {
         return DiagnosticsEvent.builder(id, "test", DiagCategory.PERCEPTION_EVENT, DiagSeverity.INFO)
             .sessionId(session).taskId(task).reasonCode("SAMPLE").build();

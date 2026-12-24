@@ -21,7 +21,13 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.EvidenceValue;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.NbtDigest;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
 import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
 import com.gtnhflow.api.publicapi.task.TaskState;
@@ -41,6 +47,31 @@ final class DiagnosticsU02PrivacyAndLayoutTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void snapshotsKeepItemAndFluidHashesWithoutCopyingArbitraryTagTextToDisk() throws Exception {
+        SessionId session = new SessionId("session");
+        SnapshotStamp stamp = DiagnosticsTestSupport.sampleStamp(session, 1L, 1L);
+        TargetRef target = DiagnosticsTestSupport.sampleTarget(session, 1, 64, 2);
+        ItemKey item = new ItemKey("test:item", 0, new NbtDigest("item-hash", "PRIVATE_ITEM_TEXT"));
+        FluidKey fluid = new FluidKey("test:fluid", new NbtDigest("fluid-hash", "PRIVATE_FLUID_TEXT"));
+        ContainerInventorySnapshot inventory = new ContainerInventorySnapshot(target, stamp, false,
+            Collections.singletonList(SlotSnapshot.occupied(0, item, 1)),
+            Collections.singletonList(FluidSlotSnapshot.occupied(0, fluid, 1, 8)));
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(DiagnosticsConfig.defaults(tempDir))) {
+            sink.openWorldSession(session, target.dimensionId(), 1000L);
+            sink.submitSnapshot(FieldSnapshotRequest.builder("field", stamp, "test")
+                .knownInventories(Collections.singletonList(inventory)).build());
+            Assertions.assertTrue(sink.flush(3000));
+            String json = DiagnosticsTestSupport.readGzipText(
+                Paths.get(sink.activeLogDirectoryPath().get()).resolve("snapshots/field.json.gz"));
+            Assertions.assertTrue(json.contains("item-hash"));
+            Assertions.assertTrue(json.contains("fluid-hash"));
+            Assertions.assertFalse(json.contains("canonicalPayload"));
+            Assertions.assertFalse(json.contains("PRIVATE_"));
+            Assertions.assertEquals("PRIVATE_ITEM_TEXT", item.equivalenceNbt().get().canonicalPayload());
+        }
+    }
 
     @Test
     void preservesAllDiagnosticFieldsAndRawCoordinatesVerbatimWhileSanitizingPaths() throws Exception {

@@ -62,7 +62,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
     private final AtomicInteger totalReservedEvents = new AtomicInteger(0);
     private final ConcurrentHashMap<ActionId, Integer> activeReservations = new ConcurrentHashMap<ActionId, Integer>();
     private final ConcurrentHashMap<TaskId, Path> taskArchivePaths = new ConcurrentHashMap<TaskId, Path>();
-    private final ConcurrentHashMap<String, Boolean> unresolvedFaultEntities = new ConcurrentHashMap<String, Boolean>();
     private final Set<Path> exportingDirs = Collections.newSetFromMap(new ConcurrentHashMap<Path, Boolean>());
 
     private volatile SessionId activeSessionId;
@@ -103,11 +102,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
             @Override
             public Set<Path> exportingDirectories() {
                 return new HashSet<Path>(exportingDirs);
-            }
-
-            @Override
-            public boolean isUnresolvedFault(String entityId) {
-                return Boolean.TRUE.equals(unresolvedFaultEntities.get(entityId));
             }
         };
 
@@ -285,7 +279,8 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
             totalReservedEvents.get() + 1);
 
         if (accepted && !topologyThrottled && snapshot.targetRef().isPresent() && snapshot.topology().isPresent()
-            && !snapshot.metadata().containsKey("supplementSliceIndex")) {
+            && !snapshot.topology().get().degradedPartial() && !snapshot.metadata().containsKey("deferredPeripheralSlices")
+            && "1".equals(snapshot.metadata().getOrDefault("supplementTotalSlices", "1"))) {
             throttleTracker.recordTopologyCapture(
                 snapshot.targetRef().get(), snapshot.snapshotId(), snapshot.stamp().capturedAtMonotonicNanos());
         }
@@ -383,12 +378,12 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
      * Marks a task archive as having an unresolved fault so rolling retention never prunes it
      * until resolved (specs/platform-diagnostics.md §1, D03).
      */
+    @Override
     public void markTaskUnresolvedFault(TaskId taskId, boolean unresolvedFault) {
         Objects.requireNonNull(taskId, "taskId");
-        if (unresolvedFault) {
-            unresolvedFaultEntities.put(taskId.value(), Boolean.TRUE);
-        } else {
-            unresolvedFaultEntities.remove(taskId.value());
+        if (!worker.enqueueControl(new DiagnosticsWriteWorker.TaskProtectionCommand(
+            taskId, unresolvedFault, taskArchivePaths.containsKey(taskId)))) {
+            throw new IllegalStateException("无法排入任务归档保护通知");
         }
     }
 
@@ -402,6 +397,10 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
 
     public DiagnosticsConfig config() {
         return config;
+    }
+
+    boolean ownsSession(SessionId sessionId) {
+        return sessionId.equals(activeSessionId);
     }
 
     /**

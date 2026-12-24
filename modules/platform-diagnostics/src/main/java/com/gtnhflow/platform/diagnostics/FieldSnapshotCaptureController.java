@@ -12,6 +12,9 @@ import java.util.Optional;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.diagnostics.FieldSnapshotRequest;
 import com.gtnhflow.api.publicapi.diagnostics.OpenWindowFieldState;
 import com.gtnhflow.api.publicapi.diagnostics.PlayerFieldState;
@@ -31,6 +34,21 @@ import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
  * zero synchronous disk IO on the client main thread).
  */
 public final class FieldSnapshotCaptureController {
+
+    private static final int MAX_PARTIAL_ATTEMPTS = 100;
+    private static final long MAX_SUPPLEMENT_AGE_NANOS = 5_000_000_000L;
+
+    /** Only source events trigger capture. A health notice must never trigger a recursive capture. */
+    public static boolean triggersCapture(DiagnosticsEvent event) {
+        Objects.requireNonNull(event, "event");
+        if ("platform-diagnostics".equals(event.moduleName())) return false;
+        if (event.category() == DiagCategory.GATE_REJECT || event.category() == DiagCategory.UNCAUGHT_ERROR) return true;
+        if (!"platform-runtime".equals(event.moduleName())) return false;
+        String reason = event.reasonCode();
+        if (event.category() == DiagCategory.ACTION_TRACE) return "ATOMIC_UNKNOWN".equals(reason);
+        return event.category() == DiagCategory.TASK_LIFECYCLE && ("TASK_SUBMITTED".equals(reason)
+            || "TASK_SUCCEEDED".equals(reason) || "TASK_FAILED".equals(reason) || "TASK_CANCELLED".equals(reason));
+    }
 
     private final BlackBoxDiagnosticsSink sink;
     private final DiagnosticsClock clock;
@@ -110,6 +128,26 @@ public final class FieldSnapshotCaptureController {
             return new CaptureResult(snapshotId, true, degraded, 0, duration);
         }
 
+        // A partial capture is not reusable evidence. Link each rejection's own core to the one
+        // pending supplement, including its failure/cancellation record if it never completes.
+        if (peripheralSliceCount == 1 && targetRef != null && triggerReason.startsWith("GATE_REJECT")) {
+            long window = Math.min(MAX_SUPPLEMENT_AGE_NANOS, sink.config().targetRejectThrottleMs() * 1_000_000L);
+            for (PendingSupplementJob pending : pendingSupplements) {
+                long age = startNanos - pending.supplementStartNanos;
+                if (age < 0 || age >= window || pending.totalSlices != 1 || !targetRef.equals(pending.targetRef)
+                    || !pending.triggerReason.startsWith("GATE_REJECT")) continue;
+                Map<String, String> linked = new LinkedHashMap<>();
+                linked.put("captureRadiusBlocks", Integer.toString(captureRadiusBlocks));
+                linked.put("topologyState", "PENDING");
+                linked.put("pendingPrimarySnapshotId", pending.primarySnapshotId);
+                linked.put("pendingTopologySnapshotId", pending.primarySnapshotId + "-supplement-0");
+                long duration = Math.max(0L, clock.monotonicNanos() - startNanos);
+                sink.submitSnapshot(buildRequest(snapshotId, stamp, triggerReason, taskId, targetRef, core, null,
+                    null, duration, true, null, null, linked));
+                return new CaptureResult(snapshotId, false, true, 0, duration);
+            }
+        }
+
         SparseTopologySnapshot inlineTopology = null;
         int deferredRemaining = 0;
         boolean degraded = false;
@@ -121,23 +159,28 @@ public final class FieldSnapshotCaptureController {
                 deferredRemaining = peripheralSliceCount;
                 scheduleSupplementJob(snapshotId, stamp, triggerReason, taskId, targetRef, 0, peripheralSliceCount,
                     peripheralSliceSupplier, afterCoreNanos);
-            } else if (peripheralSliceCount == 1) {
-                inlineTopology = peripheralSliceSupplier.apply(0);
-                long afterTopoNanos = clock.monotonicNanos();
-                if ((afterTopoNanos - startNanos) > softBudgetNanos) {
-                    degraded = true;
-                }
             } else {
                 // Capture slices until soft budget would be exceeded, then defer remaining slices
                 int captured = 0;
                 while (captured < peripheralSliceCount) {
                     SparseTopologySnapshot slice = peripheralSliceSupplier.apply(captured);
+                    if (!matches(stamp, slice)) {
+                        degraded = true;
+                        break;
+                    }
                     if (captured == 0) {
                         inlineTopology = slice;
-                    } else if (slice != null) {
+                    } else if (!slice.degradedPartial()) {
                         long now = clock.monotonicNanos();
                         submitSliceSnapshot(snapshotId, stamp, triggerReason, taskId, targetRef, captured,
                             peripheralSliceCount, slice, now - startNanos, startNanos, now, false);
+                    }
+                    if (slice.degradedPartial()) {
+                        degraded = true;
+                        deferredRemaining = peripheralSliceCount - captured;
+                        scheduleSupplementJob(snapshotId, stamp, triggerReason, taskId, targetRef, captured,
+                            peripheralSliceCount, peripheralSliceSupplier, startNanos);
+                        break;
                     }
                     captured++;
                     long now = clock.monotonicNanos();
@@ -159,6 +202,7 @@ public final class FieldSnapshotCaptureController {
 
         Map<String, String> meta = new LinkedHashMap<String, String>();
         meta.put("captureRadiusBlocks", Integer.toString(captureRadiusBlocks));
+        meta.put("topologyState", deferredRemaining > 0 ? "PENDING" : inlineTopology == null ? "UNAVAILABLE" : "COMPLETE");
         if (deferredRemaining > 0) {
             meta.put("deferredPeripheralSlices", Integer.toString(deferredRemaining));
         }
@@ -220,16 +264,50 @@ public final class FieldSnapshotCaptureController {
      * client frame, strictly respecting the 5 ms soft budget per frame.
      */
     public FrameWorkSummary tickPendingWork() {
+        return tickPendingWork(Long.MAX_VALUE);
+    }
+
+    /** Pass the client tick when capture and frame advancement run in the same event loop. */
+    public FrameWorkSummary tickPendingWork(long clientTick) {
         long frameStart = clock.monotonicNanos();
         int supplementSlicesProcessed = 0;
         int exportChunksProcessed = 0;
 
         while (!pendingSupplements.isEmpty()) {
             PendingSupplementJob job = pendingSupplements.get(0);
+            if (clientTick != Long.MAX_VALUE && clientTick <= job.lastAttemptTick) break;
+            if (!sink.ownsSession(job.stamp.sessionId())) {
+                pendingSupplements.remove(0);
+                continue;
+            }
             long sliceStart = clock.monotonicNanos();
-            SparseTopologySnapshot slice = job.sliceSupplier.apply(job.nextSliceIndex);
+            if (sliceStart - job.supplementStartNanos >= MAX_SUPPLEMENT_AGE_NANOS
+                || job.partialAttempts >= MAX_PARTIAL_ATTEMPTS) {
+                pendingSupplements.remove(0);
+                reportSupplement(job, "SNAPSHOT_SUPPLEMENT_TIMEOUT", "外围拓扑补采已超时");
+                continue;
+            }
+            SparseTopologySnapshot slice;
+            try {
+                slice = job.sliceSupplier.apply(job.nextSliceIndex);
+            } catch (RuntimeException | LinkageError failure) {
+                pendingSupplements.remove(job);
+                reportSupplement(job, "SNAPSHOT_SUPPLEMENT_FAILED", "外围拓扑补采异常 " + failure.getClass().getName());
+                break;
+            }
             long sliceEnd = clock.monotonicNanos();
-            if (slice != null) {
+            if (pendingSupplements.isEmpty() || pendingSupplements.get(0) != job) break;
+            if (!matches(job.stamp, slice)) {
+                pendingSupplements.remove(0);
+                reportSupplement(job, "SNAPSHOT_SUPPLEMENT_MISSING", "补采数据不可用或现场已变更");
+            } else if (slice.degradedPartial()) {
+                job.lastAttemptTick = clientTick;
+                job.partialAttempts++;
+                // Do not retry the same incomplete capture in this frame or starve other targets.
+                pendingSupplements.remove(0);
+                pendingSupplements.add(job);
+                break;
+            } else {
                 submitSliceSnapshot(
                     job.primarySnapshotId,
                     job.stamp,
@@ -243,11 +321,12 @@ public final class FieldSnapshotCaptureController {
                     job.supplementStartNanos,
                     sliceEnd,
                     true);
-            }
-            job.nextSliceIndex++;
-            supplementSlicesProcessed++;
-            if (job.nextSliceIndex >= job.totalSlices) {
-                pendingSupplements.remove(0);
+                job.nextSliceIndex++;
+                job.partialAttempts = 0;
+                supplementSlicesProcessed++;
+                if (job.nextSliceIndex >= job.totalSlices) {
+                    pendingSupplements.remove(0);
+                }
             }
             if ((clock.monotonicNanos() - frameStart) >= softBudgetNanos) {
                 break;
@@ -309,7 +388,11 @@ public final class FieldSnapshotCaptureController {
         if (invalidatedSessionId == null) {
             return;
         }
-        pendingSupplements.removeIf(job -> job.stamp.sessionId().equals(invalidatedSessionId));
+        pendingSupplements.removeIf(job -> {
+            if (!job.stamp.sessionId().equals(invalidatedSessionId)) return false;
+            reportSupplement(job, "SNAPSHOT_SUPPLEMENT_CANCELLED", "会话结束，已取消外围拓扑补采");
+            return true;
+        });
         if (activeChunkExport != null && activeChunkExport.stamp.sessionId().equals(invalidatedSessionId)) {
             if (activeChunkExport.protectedDir != null) {
                 sink.endArchiveExport(activeChunkExport.protectedDir);
@@ -320,6 +403,24 @@ public final class FieldSnapshotCaptureController {
 
     public boolean hasPendingSupplements() {
         return !pendingSupplements.isEmpty();
+    }
+
+    private static boolean matches(SnapshotStamp expected, SparseTopologySnapshot slice) {
+        return slice != null && expected.sessionId().equals(slice.stamp().sessionId())
+            && expected.dimensionId().equals(slice.stamp().dimensionId());
+    }
+
+    private void reportSupplement(PendingSupplementJob job, String code, String message) {
+        if (!sink.ownsSession(job.stamp.sessionId())) return;
+        Map<String, String> details = new LinkedHashMap<>();
+        details.put("primarySnapshotId", job.primarySnapshotId);
+        details.put("pendingSlices", Integer.toString(job.totalSlices - job.nextSliceIndex));
+        details.put("supplementStartNanos", Long.toString(job.supplementStartNanos));
+        sink.record(DiagnosticsEvent.builder("supplement-" + job.primarySnapshotId + "-" + code,
+            "platform-diagnostics", DiagCategory.DIAGNOSTICS_HEALTH, DiagSeverity.WARN)
+            .epochMillis(clock.epochMillis()).monotonicNanos(clock.monotonicNanos())
+            .clientTick(job.stamp.clientTick()).sessionId(job.stamp.sessionId()).dimensionId(job.stamp.dimensionId())
+            .taskId(job.taskId).reasonCode(code).message(message).details(details).build());
     }
 
     public boolean isChunkExportInProgress() {
@@ -365,6 +466,7 @@ public final class FieldSnapshotCaptureController {
         meta.put("primarySnapshotId", primarySnapshotId);
         meta.put("supplementSliceIndex", Integer.toString(sliceIndex));
         meta.put("supplementTotalSlices", Integer.toString(totalSlices));
+        meta.put("topologyState", "COMPLETE");
 
         FieldSnapshotRequest.Builder builder = FieldSnapshotRequest.builder(
             primarySnapshotId + "-supplement-" + sliceIndex,
@@ -543,6 +645,8 @@ public final class FieldSnapshotCaptureController {
         private final int totalSlices;
         private final IntFunction<SparseTopologySnapshot> sliceSupplier;
         private final long supplementStartNanos;
+        private long lastAttemptTick;
+        private int partialAttempts;
 
         private PendingSupplementJob(
             String primarySnapshotId,
@@ -563,6 +667,7 @@ public final class FieldSnapshotCaptureController {
             this.totalSlices = totalSlices;
             this.sliceSupplier = sliceSupplier;
             this.supplementStartNanos = supplementStartNanos;
+            this.lastAttemptTick = stamp.clientTick();
         }
     }
 

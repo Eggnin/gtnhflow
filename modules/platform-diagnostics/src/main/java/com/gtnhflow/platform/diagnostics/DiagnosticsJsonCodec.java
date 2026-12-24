@@ -36,8 +36,8 @@ import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
  * archive integrity markers. Uses Gson's explicit tree API for full JDK 8–25 and Gson 2.2.4+
  * compatibility with zero reflection into JDK internals.
  *
- * <p>All reported diagnostic fields and raw coordinates are serialized verbatim to local disk
- * without redacting or mutating payload keys/values.
+ * <p>Coordinates remain exact. Equivalence tags may contain arbitrary player text, so only their
+ * canonical hash is recorded. The original immutable keys stay intact for in-memory comparisons.
  */
 final class DiagnosticsJsonCodec {
 
@@ -236,6 +236,11 @@ final class DiagnosticsJsonCodec {
         }
     }
 
+    byte[] withArchiveProtection(JsonObject status, boolean unresolved) {
+        status.addProperty("unresolvedFault", unresolved);
+        return prettyGson.toJson(status).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private JsonObject encodeStamp(SnapshotStamp stamp) {
         JsonObject obj = new JsonObject();
         obj.addProperty("sessionId", stamp.sessionId().value());
@@ -359,7 +364,6 @@ final class DiagnosticsJsonCodec {
     private JsonObject encodeNbtDigest(NbtDigest nbt) {
         JsonObject obj = new JsonObject();
         obj.addProperty("canonicalHash", nbt.canonicalHash());
-        obj.addProperty("canonicalPayload", nbt.canonicalPayload());
         return obj;
     }
 

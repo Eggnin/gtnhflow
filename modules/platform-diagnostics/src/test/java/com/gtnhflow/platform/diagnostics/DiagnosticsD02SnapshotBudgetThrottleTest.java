@@ -27,6 +27,7 @@ import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
+import com.gtnhflow.api.publicapi.task.TaskState;
 
 /**
  * Acceptance tests for D02:
@@ -274,6 +275,137 @@ final class DiagnosticsD02SnapshotBudgetThrottleTest {
                 JsonObject chunkJson = DiagnosticsTestSupport.readGzipJson(chunkFile);
                 Assertions.assertEquals("MANUAL_FULL_CHUNK_EXPORT", chunkJson.get("triggerReason").getAsString());
                 Assertions.assertTrue(chunkJson.has("topology"));
+            }
+        }
+    }
+
+    @Test
+    void partialSliceRetriesOnLaterTicksAndLinksToSealedTaskWithinSameWorldOnly() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1000L, 1L);
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+            SessionId session = new SessionId("world");
+            TaskId task = new TaskId("task");
+            TargetRef target = DiagnosticsTestSupport.sampleTarget(session, 1, 2, 3);
+            SnapshotStamp stamp = DiagnosticsTestSupport.sampleStamp(session, 1L, 100L);
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            sink.openTaskArchive(task, session, "test", "field", clock.epochMillis());
+            FieldSnapshotCaptureController controller = new FieldSnapshotCaptureController(sink, clock);
+            AtomicInteger calls = new AtomicInteger();
+            FieldSnapshotCaptureController.CaptureResult result = controller.captureField("origin", stamp, "GATE_REJECT",
+                task, target, () -> new FieldSnapshotCaptureController.CoreFieldEvidence(null, null, null, null),
+                1, index -> {
+                    Assertions.assertEquals(0, index);
+                    if (calls.incrementAndGet() < 3) {
+                        return new SparseTopologySnapshot(stamp, target.position(), target.position(), null, null, true);
+                    }
+                    return DiagnosticsTestSupport.sampleTopology(stamp, 3);
+                });
+            Assertions.assertTrue(result.degradedSampling());
+            Assertions.assertEquals(1, result.deferredPeripheralSlices());
+            controller.tickPendingWork(100);
+            Assertions.assertEquals(1, calls.get());
+            controller.tickPendingWork(101);
+            controller.tickPendingWork(101);
+            Assertions.assertEquals(2, calls.get());
+            Assertions.assertFalse(sink.reusableTopologySnapshotId(target, "GATE_REJECT", 1L).isPresent());
+            sink.closeTaskArchive(task, TaskState.CANCELLED, "stop", "", clock.epochMillis());
+            controller.tickPendingWork(102);
+            Assertions.assertFalse(controller.hasPendingSupplements());
+            Assertions.assertEquals(3, calls.get());
+            Assertions.assertTrue(sink.flush(3000));
+            Path world = Paths.get(sink.activeLogDirectoryPath().get());
+            Path archive = Paths.get(sink.taskArchiveDirectoryPath(task).get());
+            Path part = Paths.get("snapshots/origin-supplement-0.json.gz");
+            Assertions.assertFalse(Files.exists(archive.resolve(part)));
+            JsonObject json = DiagnosticsTestSupport.readGzipJson(world.resolve(part));
+            Assertions.assertEquals("origin", json.getAsJsonObject("metadata").get("primarySnapshotId").getAsString());
+            Assertions.assertEquals("task", json.get("taskId").getAsString());
+            Assertions.assertEquals("origin-supplement-0", sink.reusableTopologySnapshotId(target, "GATE_REJECT", 2L).get());
+            TargetRef replaced = new TargetRef(session, target.dimensionId(), target.position(), "side:north",
+                2L, target.resourceKey());
+            Assertions.assertFalse(sink.reusableTopologySnapshotId(replaced, "GATE_REJECT", 2L).isPresent());
+            sink.openWorldSession(new SessionId("next"), new DimensionId(0), clock.epochMillis());
+            sink.submitSnapshot(FieldSnapshotRequest.builder("late", stamp, "DEFERRED_SUPPLEMENT").taskId(task).build());
+            Assertions.assertTrue(sink.flush(3000));
+            Assertions.assertFalse(Files.exists(Paths.get(sink.activeLogDirectoryPath().get()).resolve("snapshots/late.json.gz")));
+        }
+    }
+
+    @Test
+    void deferredCoreBudgetMissingTimeoutAndCancellationNeverSpinOrReenterCapture() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1000L, 1L);
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+            SessionId session = new SessionId("world");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            FieldSnapshotCaptureController controller = new FieldSnapshotCaptureController(sink, clock);
+            AtomicInteger calls = new AtomicInteger();
+            for (int i = 0; i < 3; i++) {
+                SnapshotStamp stamp = DiagnosticsTestSupport.sampleStamp(session, clock.monotonicNanos(), i);
+                controller.captureField("sample-" + i, stamp, "TASK_FAILED", null, null, () -> {
+                    clock.advanceMillis(6);
+                    return new FieldSnapshotCaptureController.CoreFieldEvidence(null, null, null, null);
+                }, 1, index -> {
+                    calls.incrementAndGet();
+                    return null;
+                });
+                controller.tickPendingWork(i);
+                if (i == 1) clock.advanceMillis(6000);
+                if (i == 2) controller.cancelSessionWork(session);
+                controller.tickPendingWork(i + 1);
+                Assertions.assertFalse(controller.hasPendingSupplements());
+            }
+            Assertions.assertEquals(1, calls.get());
+            Assertions.assertTrue(sink.flush(3000));
+            String timeline = DiagnosticsTestSupport.readUtf8(Paths.get(sink.activeLogDirectoryPath().get()).resolve("timeline.jsonl"));
+            Assertions.assertTrue(timeline.contains("SNAPSHOT_SUPPLEMENT_MISSING"));
+            Assertions.assertTrue(timeline.contains("SNAPSHOT_SUPPLEMENT_TIMEOUT"));
+            Assertions.assertTrue(timeline.contains("SNAPSHOT_SUPPLEMENT_CANCELLED"));
+            Assertions.assertFalse(FieldSnapshotCaptureController.triggersCapture(DiagnosticsEvent.builder(
+                "self", "platform-diagnostics", DiagCategory.UNCAUGHT_ERROR, DiagSeverity.ERROR).build()));
+            Assertions.assertTrue(FieldSnapshotCaptureController.triggersCapture(DiagnosticsEvent.builder(
+                "no-task", "platform-runtime", DiagCategory.GATE_REJECT, DiagSeverity.WARN).build()));
+        }
+    }
+
+    @Test
+    void tenSameTickRejectsKeepAllCoresButShareOnePendingTopology() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1000L, 1L);
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+            SessionId session = new SessionId("world");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            FieldSnapshotCaptureController controller = new FieldSnapshotCaptureController(sink, clock);
+            TargetRef ref = DiagnosticsTestSupport.sampleTarget(session, 1, 2, 3);
+            SnapshotStamp stamp = DiagnosticsTestSupport.sampleStamp(session, 1L, 1L);
+            AtomicInteger scans = new AtomicInteger();
+            AtomicInteger cores = new AtomicInteger();
+            for (int i = 0; i < 10; i++) {
+                controller.captureField("reject-" + i, stamp, "GATE_REJECT:G06", null, ref, () ->
+                    new FieldSnapshotCaptureController.CoreFieldEvidence(
+                        DiagnosticsTestSupport.samplePlayerState(cores.incrementAndGet(), 4, 3), null, null, null),
+                    1, index -> scans.incrementAndGet() == 1
+                        ? new SparseTopologySnapshot(stamp, ref.position(), ref.position(), null, null, true)
+                        : DiagnosticsTestSupport.sampleTopology(stamp, 10));
+            }
+            Assertions.assertEquals(10, cores.get());
+            Assertions.assertEquals(1, scans.get());
+            Assertions.assertFalse(sink.reusableTopologySnapshotId(ref, "GATE_REJECT", 2L).isPresent());
+            controller.tickPendingWork(2);
+            Assertions.assertFalse(controller.hasPendingSupplements());
+            Assertions.assertEquals(2, scans.get());
+            Assertions.assertTrue(sink.flush(3000));
+            Path dir = Paths.get(sink.activeLogDirectoryPath().get()).resolve("snapshots");
+            Assertions.assertTrue(Files.exists(dir.resolve("reject-0-supplement-0.json.gz")));
+            for (int i = 1; i < 10; i++) {
+                JsonObject snap = DiagnosticsTestSupport.readGzipJson(dir.resolve("reject-" + i + ".json.gz"));
+                Assertions.assertTrue(snap.has("playerState"));
+                Assertions.assertFalse(snap.has("reusedTopologySnapshotId"));
+                Assertions.assertEquals("PENDING", snap.getAsJsonObject("metadata").get("topologyState").getAsString());
+                Assertions.assertEquals("reject-0-supplement-0",
+                    snap.getAsJsonObject("metadata").get("pendingTopologySnapshotId").getAsString());
+                Assertions.assertFalse(Files.exists(dir.resolve("reject-" + i + "-supplement-0.json.gz")));
             }
         }
     }
