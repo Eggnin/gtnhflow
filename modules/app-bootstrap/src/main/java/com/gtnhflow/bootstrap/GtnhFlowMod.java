@@ -9,11 +9,7 @@ import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 
 /**
- * Minimal assembly entry point for GTNH Flow ({@code @Mod("gtnhflow")}).
- *
- * <p>
- * Stage 1 skeleton only: holds Forge lifecycle callbacks without business logic,
- * scheduling decisions, rendering, or any static global service locator.
+ * Common Forge entry point. Client-only linkage stays behind the physical-side check.
  */
 @Mod(
     modid = GtnhFlowMod.MOD_ID,
@@ -30,7 +26,7 @@ public final class GtnhFlowMod {
 
     @Mod.EventHandler
     public void onPreInit(FMLPreInitializationEvent event) {
-        LOG.info("GTNH Flow {} pre-initialization (skeleton bootstrap, zero plugins wired).", Tags.VERSION);
+        LOG.info("GTNH Flow {} pre-initialization.", Tags.VERSION);
     }
 
     @Mod.EventHandler
@@ -40,6 +36,10 @@ public final class GtnhFlowMod {
 
     @Mod.EventHandler
     public void onPostInit(FMLPostInitializationEvent event) {
-        LOG.info("GTNH Flow {} post-initialization complete.", Tags.VERSION);
+        if (event.getSide()
+            .isClient()) {
+            ClientEvents.install();
+            LOG.info("GTNH Flow {} client lifecycle installed with no registered plugins.", Tags.VERSION);
+        }
     }
 }

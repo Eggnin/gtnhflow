@@ -115,6 +115,14 @@ dependencies {
 // Merge all enabled subproject classes & resources (including platform-mixins refmap and mixin JSONs)
 // into :app-bootstrap's dev jar prior to RFG's reobfJar task.
 tasks.named<Jar>("jar") {
+    // UniMixins must discover the early loader before Forge instantiates the regular @Mod.
+    // The component manifests below are deliberately excluded from the merged archive.
+    manifest {
+        attributes(
+            "FMLCorePlugin" to "com.gtnhflow.platform.mixins.GtnhFlowEarlyMixinLoader",
+            "FMLCorePluginContainsFMLMod" to "true",
+        )
+    }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     val archiveOps = project.serviceOf<ArchiveOperations>()
     val bundleElements = bundleModules.elements

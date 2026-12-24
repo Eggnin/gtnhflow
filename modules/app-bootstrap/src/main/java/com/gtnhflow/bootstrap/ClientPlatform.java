@@ -1,0 +1,241 @@
+package com.gtnhflow.bootstrap;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.function.LongSupplier;
+
+import com.gtnhflow.api.internal.hook.ContainerHookDecision;
+import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.ContainerWindowHook;
+import com.gtnhflow.api.internal.hook.MixinHookBinding;
+import com.gtnhflow.api.internal.permit.ControlLease;
+import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.WorldKey;
+import com.gtnhflow.api.publicapi.service.ConfigScope;
+import com.gtnhflow.api.publicapi.service.ConfigService;
+import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
+import com.gtnhflow.api.publicapi.service.I18nService;
+import com.gtnhflow.api.publicapi.ui.UiEntryKey;
+import com.gtnhflow.api.publicapi.ui.UiKit;
+import com.gtnhflow.api.publicapi.ui.UiSlotKind;
+import com.gtnhflow.api.publicapi.ui.UiSlotRegistration;
+import com.gtnhflow.api.publicapi.ui.UiSlotRegistry;
+import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
+import com.gtnhflow.platform.diagnostics.DiagnosticsClock;
+import com.gtnhflow.platform.mixins.PlatformMixinHookBinding;
+import com.gtnhflow.platform.motor.MotorClock;
+import com.gtnhflow.platform.motor.MotorPlayerController;
+import com.gtnhflow.platform.motor.PlatformMotorService;
+import com.gtnhflow.platform.perception.PerceptionClock;
+import com.gtnhflow.platform.perception.PerceptionConfig;
+import com.gtnhflow.platform.perception.WorldPerceptionService;
+import com.gtnhflow.platform.perception.WorldProbeAccess;
+import com.gtnhflow.platform.runtime.PlatformRuntime;
+import com.gtnhflow.platform.runtime.RuntimeClock;
+import com.gtnhflow.platform.runtime.RuntimeConfig;
+
+/** One client process, with fresh world-scoped bindings on each join or player change. */
+final class ClientPlatform {
+
+    final PlatformRuntime runtime;
+    final WorldPerceptionService perception;
+    final PlatformMotorService motor;
+    private final MixinHookBinding hooks;
+    private final Clock clock;
+
+    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player, DiagnosticsSink diagnostics) {
+        this.clock = clock;
+        hooks = new PlatformMixinHookBinding(diagnostics::record);
+        perception = new WorldPerceptionService(
+            PerceptionConfig.defaults(),
+            clock,
+            world,
+            new PolicySource(),
+            diagnostics);
+        // These callbacks are invoked only after construction. Only the kernel can issue permits.
+        // No extra protocol adapter is enabled without its own verified receipt path.
+        motor = new PlatformMotorService(clock, player, diagnostics, this::renewLease, Collections.emptyList());
+        UnavailableUi ui = new UnavailableUi();
+        runtime = new PlatformRuntime(
+            clock,
+            RuntimeConfig.defaults(),
+            perception,
+            motor,
+            perception,
+            diagnostics,
+            ui,
+            ui,
+            null);
+        runtime.sessionManager()
+            .addListener(motor);
+        // The probe port already receives world starts. The listener also handles a final disconnect.
+        runtime.sessionManager()
+            .addListener(perception);
+    }
+
+    void join(WorldKey profile, DimensionId dimension, String reason) {
+        hooks.unbindAll();
+        runtime.sessionManager()
+            .transitionSession(profile, dimension, reason);
+        perception.reloadSpatialPolicyFromConfig(profile);
+        hooks.bindTelemetryHook(perception);
+        hooks.bindContainerHook(new WindowEvents());
+    }
+
+    void leave(String reason) {
+        hooks.unbindAll();
+        runtime.sessionManager()
+            .endSession(reason);
+    }
+
+    void tick() {
+        clock.tick++;
+        runtime.onClientTick();
+        invalidateUnboundWindow();
+    }
+
+    private void invalidateUnboundWindow() {
+        if (!motor.activeContainerSession()
+            .isPresent()) {
+            perception.notifyWindowInvalidated();
+        }
+    }
+
+    void emergencyStop() {
+        if (!runtime.taskKernel()
+            .isEmergencyStopped()) {
+            runtime.taskKernel()
+                .triggerEmergencyStop("EMERGENCY_STOPPED");
+            perception.notifyWindowInvalidated();
+        }
+    }
+
+    void manualInput(boolean held) {
+        if (!held) {
+            // Only the separate, explicit player confirmation path may reset an emergency stop.
+            runtime.runtimeTaskKernel()
+                .clearPlayerTakeover();
+        } else if (!runtime.runtimeTaskKernel()
+            .isPlayerTakeoverActive()) {
+                runtime.runtimeTaskKernel()
+                    .triggerPlayerTakeover("PLAYER_TAKEOVER");
+                perception.notifyWindowInvalidated();
+            }
+    }
+
+    private LeaseRenewalStatus renewLease(ControlLease lease, long now) {
+        return runtime.permitIssuer()
+            .renewLease(lease, now);
+    }
+
+    private final class WindowEvents implements ContainerWindowHook {
+
+        @Override
+        public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
+            perception.notifyWindowInvalidated();
+            return motor.onWindowOpen(event);
+        }
+
+        @Override
+        public void onWindowClosed(int windowId, long now) {
+            perception.notifyWindowInvalidated();
+            motor.onWindowClosed(windowId, now);
+        }
+
+        @Override
+        public void onTransactionConfirmed(int windowId, short actionNumber, boolean accepted, long now) {
+            try {
+                motor.onTransactionConfirmed(windowId, actionNumber, accepted, now);
+            } finally {
+                // Receipt validation itself can expire the attempt and release the window before the next tick.
+                invalidateUnboundWindow();
+            }
+        }
+    }
+
+    /** The runtime creates the authoritative config service after the probe port is constructed. */
+    private final class PolicySource implements ConfigService {
+
+        @Override
+        public ConfigSnapshot read(ConfigScope scope, WorldKey profile, String namespace) {
+            return runtime.configService()
+                .read(scope, profile, namespace);
+        }
+
+        @Override
+        public int currentFormatVersion(String namespace) {
+            return runtime.configService()
+                .currentFormatVersion(namespace);
+        }
+
+        @Override
+        public void write(ConfigSnapshot snapshot) {
+            throw new UnsupportedOperationException("Spatial policy access is read-only");
+        }
+    }
+
+    /** No UI module is mounted in this stage. Registration must never silently succeed. */
+    private final class UnavailableUi implements UiSlotRegistry, UiKit {
+
+        @Override
+        public void register(UiSlotRegistration registration) {
+            throw new UnsupportedOperationException("UI host unavailable");
+        }
+
+        @Override
+        public boolean unregister(UiEntryKey key) {
+            return false;
+        }
+
+        @Override
+        public void unregisterAllForPlugin(String pluginId) {
+            // No views or subscriptions exist without a host.
+        }
+
+        @Override
+        public List<UiSlotRegistration> entries(UiSlotKind slotKind) {
+            return Collections.emptyList();
+        }
+
+        @Override
+        public UiThemeTokens themeTokens() {
+            throw new UnsupportedOperationException("UI host unavailable");
+        }
+
+        @Override
+        public I18nService i18n() {
+            return runtime.i18nService();
+        }
+    }
+
+    static final class Clock implements RuntimeClock, PerceptionClock, MotorClock, DiagnosticsClock {
+
+        private final LongSupplier nanos;
+        private long tick;
+
+        Clock() {
+            this(System::nanoTime);
+        }
+
+        Clock(LongSupplier nanos) {
+            this.nanos = nanos;
+        }
+
+        @Override
+        public long clientTick() {
+            return tick;
+        }
+
+        @Override
+        public long monotonicNanos() {
+            return nanos.getAsLong();
+        }
+
+        @Override
+        public long epochMillis() {
+            return System.currentTimeMillis();
+        }
+    }
+}
