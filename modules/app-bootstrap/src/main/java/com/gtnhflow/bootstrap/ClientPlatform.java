@@ -8,11 +8,13 @@ import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
 import com.gtnhflow.api.internal.hook.MixinHookBinding;
+import com.gtnhflow.api.internal.hook.WindowItemCounts;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.service.ConfigScope;
 import com.gtnhflow.api.publicapi.service.ConfigService;
 import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
@@ -131,6 +133,32 @@ final class ClientPlatform {
     }
 
     private final class WindowEvents implements ContainerWindowHook {
+
+        @Override
+        public void onBlockUseObserved(BlockPos3 position, int face, long now) {
+            motor.onBlockUseObserved(position, face, now);
+        }
+
+        @Override
+        public void onWindowIdObserved(int windowId, int windowType, int containerSlots, long now) {
+            motor.onWindowIdObserved(windowId, windowType, containerSlots, now);
+        }
+
+        @Override
+        public void onWindowItemsObserved(int windowId, WindowItemCounts counts, long now) {
+            motor.onWindowItemsObserved(windowId, counts, now);
+        }
+
+        @Override
+        public void onSlotUpdateObserved(int windowId, int slotIndex, int count, long now) {
+            motor.onSlotUpdateObserved(windowId, slotIndex, count, now);
+        }
+
+        @Override
+        public void onWindowClickObserved(int windowId, int slotIndex, int button, int mode, short actionNumber,
+            long now) {
+            motor.onWindowClickObserved(windowId, slotIndex, button, mode, actionNumber, now);
+        }
 
         @Override
         public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {

@@ -11,6 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -28,7 +30,15 @@ import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.inventory.Slot;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.play.client.C01PacketChatMessage;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
+import net.minecraft.network.play.client.C0EPacketClickWindow;
+import net.minecraft.network.play.server.S2DPacketOpenWindow;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
+import net.minecraft.network.play.server.S30PacketWindowItems;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 
 import org.junit.jupiter.api.AfterEach;
@@ -251,6 +261,271 @@ final class Stage2PlatformIntegrationTest {
                     .rootDirectory()
                     .resolve("world-sessions"))
                 .size());
+    }
+
+    @Test
+    void manualChestPacketsOnlyProduceWorldObservations() throws IOException {
+        session.observe(world, player, 0, () -> PROFILE);
+        Path directory = Paths.get(
+            diagnostics.activeLogDirectoryPath()
+                .get());
+        TargetRef chest = target(CHEST);
+        ContainerWindowBridge.onOutgoingPacket(new C01PacketChatMessage("PRIVATE_CHAT_729"), now);
+        ContainerWindowBridge.onOutgoingPacket(
+            new C08PacketPlayerBlockPlacement(CHEST.x(), CHEST.y(), CHEST.z(), 4, null, 0, 0.5f, 0.5f),
+            now);
+        // Vanilla displays the GUI before assigning the server ID. Neither callback supplies a verified target.
+        ContainerWindowBridge.onScreenChange(null, game.chest, game.chest, null, now);
+        game.openChest(7, 3);
+        ContainerWindowBridge.onOpenWindow(new S2DPacketOpenWindow(7, 0, "PRIVATE_TITLE_729", 27, true), now);
+        ItemStack stack = game.chest.getSlot(3)
+            .getStack();
+        stack.stackSize = 6;
+        NBTTagCompound tag = new NBTTagCompound();
+        tag.setString("secret", "PRIVATE_NBT_729");
+        stack.setTagCompound(tag);
+        ContainerWindowBridge.onWindowItems(new S30PacketWindowItems(7, game.chest.getInventory()), now);
+        assertUnverified(chest);
+        stack.stackSize = 4;
+        ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(7, 3, stack), now);
+        ContainerWindowBridge.onOutgoingPacket(new C0EPacketClickWindow(7, 3, 0, 0, stack, (short) 23), now);
+        ContainerWindowBridge.onSetSlot(new S2FPacketSetSlot(-1, -1, stack), now);
+        assertUnverified(chest);
+        receipt((short) 23, true);
+        assertUnverified(chest);
+        ContainerWindowBridge.onPlayerCloseScreen(game.chest, now);
+        ticks(1);
+        assertNoAutomaticInteraction();
+        session.disconnect();
+        assertTrue(diagnostics.flush(3000));
+
+        List<JsonObject> events = observations(directory);
+        assertEquals(8, events.size(), events.toString());
+        JsonObject use = observation(events.get(0), "C08", "BLOCK_USE_OBSERVED", "0");
+        assertFalse(use.has("windowId"));
+        assertFields(use, "x", "2", "y", "64", "z", "0", "face", "4");
+        JsonObject open = observation(events.get(1), "S2D", "WINDOW_OPEN_OBSERVED", "1");
+        assertFields(open, "windowType", "0", "containerSlots", "27");
+        JsonObject items = observation(events.get(2), "S30", "WINDOW_ITEMS_OBSERVED", "1");
+        assertFields(
+            items,
+            "slotCount",
+            "63",
+            "occupiedSlots",
+            "1",
+            "emptySlots",
+            "62",
+            "unknownSlots",
+            "0",
+            "truncated",
+            "false");
+        assertEquals(
+            "6",
+            items.get("counts")
+                .getAsString()
+                .split(",")[3]);
+        assertFields(
+            observation(events.get(3), "S2F", "SLOT_UPDATE_OBSERVED", "1"),
+            "slotIndex",
+            "3",
+            "count",
+            "4",
+            "cursor",
+            "false");
+        assertFields(
+            observation(events.get(4), "C0E", "WINDOW_CLICK_OBSERVED", "1"),
+            "slotIndex",
+            "3",
+            "button",
+            "0",
+            "mode",
+            "0",
+            "actionNumber",
+            "23");
+        assertFields(
+            observation(events.get(5), "S2F", "SLOT_UPDATE_OBSERVED", "1"),
+            "slotIndex",
+            "-1",
+            "count",
+            "4",
+            "cursor",
+            "true");
+        assertFields(
+            observation(events.get(6), "S32", "TRANSACTION_OBSERVED", "1"),
+            "actionNumber",
+            "23",
+            "accepted",
+            "true",
+            "matched",
+            "true");
+        observation(events.get(7), "CLOSE", "WINDOW_CLOSE_OBSERVED", "1");
+        for (int i = 1; i < events.size(); i++) {
+            assertFields(
+                events.get(i)
+                    .getAsJsonObject("details"),
+                "windowId",
+                i == 5 ? "-1" : "7");
+        }
+
+        String report = new String(Files.readAllBytes(directory.resolve("observation.md")), StandardCharsets.UTF_8);
+        assertFalse(report.contains("PRIVATE_"));
+        assertTrue(report.contains("开窗（S2D）：1 次"), report);
+        assertTrue(report.contains("同轮初始同步（S30）：1 次"), report);
+        assertTrue(report.contains("光标更新（S2F）：1 次"), report);
+        assertTrue(report.contains("同轮匹配且接受（S32）：1 次"), report);
+        assertTrue(report.contains("日志缺口：未观察到"), report);
+        assertTrue(report.contains("无法确认具体箱子"), report);
+    }
+
+    @Test
+    void identicalManualChestsReusingWindowIdNeverEstablishOwnership() throws IOException {
+        session.observe(world, player, 0, () -> PROFILE);
+        Path directory = Paths.get(
+            diagnostics.activeLogDirectoryPath()
+                .get());
+        ItemStack contents = new ItemStack(new Item(), 6);
+        ContainerChest first = displayManualChest(CHEST, contents);
+        ContainerWindowBridge.onOutgoingPacket(new C0EPacketClickWindow(7, 3, 0, 0, contents, (short) 23), now);
+        assertUnverified(target(CHEST));
+        ContainerWindowBridge.onPlayerCloseScreen(first, now);
+        ticks(1);
+        ContainerChest second = displayManualChest(OTHER, contents);
+        ContainerWindowBridge.onConfirmTransaction(new S32PacketConfirmTransaction(7, (short) 23, true), now);
+        assertUnverified(target(CHEST));
+        assertUnverified(target(OTHER));
+        ContainerWindowBridge.onPlayerCloseScreen(second, now);
+        assertNoAutomaticInteraction();
+        session.disconnect();
+        assertTrue(diagnostics.flush(3000));
+
+        List<JsonObject> events = observations(directory);
+        assertEquals(10, events.size(), events.toString());
+        assertFields(observation(events.get(0), "C08", "BLOCK_USE_OBSERVED", "0"), "x", "2", "z", "0");
+        assertFields(observation(events.get(5), "C08", "BLOCK_USE_OBSERVED", "0"), "x", "0", "z", "2");
+        assertFields(observation(events.get(1), "S2D", "WINDOW_OPEN_OBSERVED", "1"), "windowId", "7");
+        assertFields(observation(events.get(6), "S2D", "WINDOW_OPEN_OBSERVED", "2"), "windowId", "7");
+        assertEquals(
+            observation(events.get(2), "S30", "WINDOW_ITEMS_OBSERVED", "1").get("counts"),
+            observation(events.get(7), "S30", "WINDOW_ITEMS_OBSERVED", "2").get("counts"));
+        assertFields(observation(events.get(8), "S32", "TRANSACTION_OBSERVED", "2"), "matched", "false");
+    }
+
+    private ContainerChest displayManualChest(BlockPos3 position, ItemStack contents) {
+        ContainerWindowBridge.onOutgoingPacket(
+            new C08PacketPlayerBlockPlacement(position.x(), position.y(), position.z(), 1, null, 0.5f, 1, 0.5f),
+            now);
+        InventoryBasic inventory = new InventoryBasic("PRIVATE_TITLE_729", true, 27);
+        inventory.setInventorySlotContents(3, contents.copy());
+        ContainerChest container = new ContainerChest(game.backpack, inventory);
+        ContainerWindowBridge.onScreenChange(null, container, container, null, now);
+        container.windowId = 7;
+        ContainerWindowBridge.onOpenWindow(new S2DPacketOpenWindow(7, 0, inventory.getInventoryName(), 27, true), now);
+        ContainerWindowBridge.onWindowItems(new S30PacketWindowItems(7, container.getInventory()), now);
+        assertUnverified(target(position));
+        return container;
+    }
+
+    @Test
+    void worldChangeForgetsPendingManualClickAndDisconnectUnbindsBridge() throws IOException {
+        session.observe(world, player, 0, () -> PROFILE);
+        Path first = Paths.get(
+            diagnostics.activeLogDirectoryPath()
+                .get());
+        S2DPacketOpenWindow open = new S2DPacketOpenWindow(7, 0, "PRIVATE_TITLE_729", 27, true);
+        C0EPacketClickWindow click = new C0EPacketClickWindow(7, 3, 0, 0, null, (short) 23);
+        S32PacketConfirmTransaction late = new S32PacketConfirmTransaction(7, (short) 23, true);
+        ContainerWindowBridge.onOpenWindow(open, now);
+        ContainerWindowBridge.onOutgoingPacket(click, now);
+        session.observe(new Object(), player, 0, () -> PROFILE);
+        Path second = Paths.get(
+            diagnostics.activeLogDirectoryPath()
+                .get());
+        assertNotEquals(first, second);
+        ContainerWindowBridge.onConfirmTransaction(late, now);
+        ContainerWindowBridge.onOpenWindow(open, now);
+        ContainerWindowBridge.onConfirmTransaction(late, now);
+        session.disconnect();
+        assertFalse(MixinHookGateway.hasContainerHook());
+        ContainerWindowBridge.onOpenWindow(open, now);
+        ContainerWindowBridge.onOutgoingPacket(click, now);
+        ContainerWindowBridge.onConfirmTransaction(late, now);
+        assertFalse(MixinHookGateway.hasContainerHook());
+        assertTrue(diagnostics.flush(3000));
+        assertEquals(2, observations(first).size());
+        List<JsonObject> events = observations(second);
+        assertEquals(3, events.size(), events.toString());
+        assertFields(observation(events.get(0), "S32", "TRANSACTION_OBSERVED", "0"), "matched", "false");
+        observation(events.get(1), "S2D", "WINDOW_OPEN_OBSERVED", "1");
+        assertFields(observation(events.get(2), "S32", "TRANSACTION_OBSERVED", "1"), "matched", "false");
+        assertNoAutomaticInteraction();
+    }
+
+    private void assertUnverified(TargetRef chest) {
+        assertFalse(
+            platform.motor.activeContainerSession()
+                .isPresent());
+        assertFalse(
+            platform.perception.latestInventory(chest, TelemetrySource.CONTAINER_SYNC)
+                .isPresent());
+        assertTrue(
+            platform.perception.knownInventories(OVERWORLD)
+                .isEmpty());
+        assertNoAutomaticInteraction();
+    }
+
+    private void assertNoAutomaticInteraction() {
+        assertEquals(0, game.opens);
+        assertTrue(game.clicks.isEmpty());
+        assertEquals(0, game.closes);
+        assertTrue(game.inputs.isEmpty());
+        assertTrue(
+            kernel.activeTasks()
+                .isEmpty());
+        assertTrue(
+            kernel.unresolvedRestrictions()
+                .isEmpty());
+        assertEquals(
+            0,
+            platform.runtime.resourceLockManager()
+                .activeLockCount());
+    }
+
+    private static List<JsonObject> observations(Path directory) throws IOException {
+        List<JsonObject> timeline = Stage1IntegrationTestHarness.readJsonLines(directory.resolve("timeline.jsonl"));
+        assertFalse(
+            timeline.toString()
+                .contains("PRIVATE_"));
+        for (JsonObject event : timeline) {
+            assertFalse(event.has("taskId"), event.toString());
+            assertFalse(event.has("actionId"), event.toString());
+        }
+        return timeline.stream()
+            .filter(
+                event -> event.has("details") && event.getAsJsonObject("details")
+                    .has("packet"))
+            .filter(
+                event -> "CONTAINER_OP".equals(
+                    event.get("category")
+                        .getAsString()))
+            .collect(Collectors.toList());
+    }
+
+    private static JsonObject observation(JsonObject event, String packet, String reason, String round) {
+        assertFields(event, "moduleName", "platform-motor", "reasonCode", reason);
+        JsonObject details = event.getAsJsonObject("details");
+        assertFields(details, "packet", packet, "observationRound", round);
+        return details;
+    }
+
+    private static void assertFields(JsonObject object, String... pairs) {
+        for (int i = 0; i < pairs.length; i += 2) {
+            assertTrue(object.has(pairs[i]), pairs[i] + " in " + object);
+            assertEquals(
+                pairs[i + 1],
+                object.get(pairs[i])
+                    .getAsString(),
+                pairs[i]);
+        }
     }
 
     @Test
