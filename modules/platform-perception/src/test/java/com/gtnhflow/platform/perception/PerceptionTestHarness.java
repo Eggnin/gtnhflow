@@ -42,6 +42,13 @@ final class PerceptionTestHarness {
 
     private PerceptionTestHarness() {}
 
+    static void allowView(WorldPerceptionService service) {
+        service.setSpatialAccessPolicy(new SpatialAccessPolicy(Collections.singletonList(
+            SpatialAccessRule.allowRegion("view", OVERWORLD, new BlockPos3(-1000, 0, -1000),
+                new BlockPos3(1000, 255, 1000),
+                Collections.singleton(com.gtnhflow.api.publicapi.action.AccessCapability.VIEW)))));
+    }
+
     static final class MutableClock implements PerceptionClock {
 
         long monotonicNanos = 10_000_000_000L;

@@ -38,6 +38,11 @@ public final class SpatialAccessEvaluator {
         SpatialAccessPolicy policy,
         TargetRef targetRef,
         AccessCapability capability) {
+        return evaluate(policy, targetRef, capability, pos -> false);
+    }
+
+    SpatialAccessDecision evaluate(SpatialAccessPolicy policy, TargetRef targetRef, AccessCapability capability,
+        java.util.function.Predicate<BlockPos3> temporaryView) {
         Objects.requireNonNull(targetRef, "targetRef");
         Objects.requireNonNull(capability, "capability");
 
@@ -68,6 +73,11 @@ public final class SpatialAccessEvaluator {
                 cell,
                 endpointId,
                 capability);
+            if (capability == AccessCapability.VIEW && endpointId == null
+                && "DEFAULT_DENY".equals(cellDecision.reasonCode()) && temporaryView.test(cell)) {
+                grantingSources.add("session-view");
+                continue;
+            }
             if (!cellDecision.allowed()) {
                 if (multiBlockFootprint && !cell.equals(targetRef.position())) {
                     return new SpatialAccessDecision(

@@ -29,6 +29,7 @@ import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.perception.SpatialAccessDecision;
@@ -65,6 +66,46 @@ public final class WorldPerceptionService
     private SpatialAccessPolicy activeSpatialPolicy = SpatialAccessPolicy.empty();
     private final java.util.Set<String> reportedAdapters = new java.util.HashSet<String>();
     private long eventSequence;
+    private java.util.function.Predicate<TargetRef> temporaryView = ref -> false;
+    private java.util.function.Predicate<BlockPos3> hasViewPosition = pos -> false;
+    private java.util.function.BiConsumer<TargetRef, Boolean> changeView;
+
+    /** Host-only wiring. Neither the mutation callback nor the grant set is in WorldPerception. */
+    public void bindStorageViews(java.util.function.Predicate<TargetRef> contains,
+        java.util.function.BiConsumer<TargetRef, Boolean> change, java.util.function.Predicate<BlockPos3> hasPosition) {
+        temporaryView = Objects.requireNonNull(contains);
+        changeView = Objects.requireNonNull(change);
+        hasViewPosition = Objects.requireNonNull(hasPosition);
+    }
+
+    public String changeStorageView(TargetRef ref, boolean allow) {
+        if (changeView == null || ref == null || ref.endpointId().isPresent()
+            || !resolveTarget(ref.dimensionId(), ref.position(), null).filter(ref::equals).isPresent()) {
+            return "目标已变化或卸载，请重新选择";
+        }
+        if (!allow) {
+            changeView.accept(ref, false);
+            return canView(ref) ? "已撤销临时查看，原有区域授权仍有效" : "已撤销本次查看";
+        }
+        PhysicalBlockInfo info = worldAccess.inspectBlock(ref.dimensionId(), ref.position()).orElse(null);
+        if (info == null) return "目标未加载";
+        switch (info.category()) {
+            case NORMAL_CHEST:
+            case TRAPPED_CHEST:
+            case DIRECT_STORAGE:
+            case LOCAL_CHEST:
+                break;
+            case AE2_TERMINAL:
+                return "终端未提供可核实的网络库存，暂不能查看";
+            default:
+                return "未识别独立存储或缺少安全的只读接口";
+        }
+        SpatialAccessDecision decision = spatialAccessEvaluator.evaluate(activeSpatialPolicy, ref,
+            AccessCapability.VIEW, cell -> true);
+        if (!decision.allowed()) return "查看受区域或目标规则限制";
+        changeView.accept(ref, true);
+        return canView(ref) ? "本次已允许查看，等待客户端同步" : "已授权此半箱，请另选另一半授权";
+    }
 
     public WorldPerceptionService(
         PerceptionConfig config,
@@ -146,12 +187,31 @@ public final class WorldPerceptionService
     public Optional<ContainerInventorySnapshot> latestInventory(
         TargetRef targetRef,
         TelemetrySource minimumTrustSource) {
-        return evidenceStore.latestInventory(targetRef, minimumTrustSource);
+        return canView(targetRef) ? evidenceStore.latestInventory(targetRef, minimumTrustSource)
+            .filter(snapshot -> canView(snapshot.targetRef())) : Optional.empty();
+    }
+
+    /** Reject ungranted coordinates before resolving and tracking a live tile. */
+    public boolean maySampleInventory(DimensionId dimension, BlockPos3 pos, String endpoint) {
+        if (endpoint == null && hasViewPosition.test(pos)) {
+            return resolveTarget(dimension, pos, null).filter(this::canView).isPresent();
+        }
+        for (SpatialAccessRule rule : activeSpatialPolicy.rules()) {
+            if (rule.effect() == SpatialAccessRule.RuleEffect.ALLOW && rule.matches(dimension, pos, endpoint)
+                && rule.capabilities().contains(AccessCapability.VIEW)) {
+                return resolveTarget(dimension, pos, endpoint).filter(this::canView).isPresent();
+            }
+        }
+        return false;
+    }
+
+    private boolean canView(TargetRef target) {
+        return evaluateSpatialAccess(target, AccessCapability.VIEW).allowed();
     }
 
     @Override
     public List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId) {
-        return evidenceStore.knownInventories(dimensionId);
+        return evidenceStore.knownInventories(dimensionId, this::canView);
     }
 
     @Override
@@ -181,7 +241,10 @@ public final class WorldPerceptionService
         if (!targetRef.sessionId().equals(currentSessionId()) || !targetRef.dimensionId().equals(currentDimensionId())) {
             return new SpatialAccessDecision(capability, false, "SESSION_STALE", "session");
         }
-        return spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability);
+        return spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability, cell ->
+            hasViewPosition.test(cell) && resolveTarget(targetRef.dimensionId(), cell, null)
+                .filter(live -> !cell.equals(targetRef.position()) || live.equals(targetRef))
+                .filter(temporaryView).isPresent());
     }
 
     @Override
@@ -215,6 +278,7 @@ public final class WorldPerceptionService
     public void onClientTick(long nowMonotonicNanos) {
         probeController.onClientTick(nowMonotonicNanos);
         if (currentSessionId() != null) {
+            worldAccess.syncClientVisibleInventories(this);
             for (String id : worldAccess.adapterIds()) {
                 if (!worldAccess.isAdapterAvailable(id) && reportedAdapters.add(id)) {
                     reportAdapterDegradation(id, "ADAPTER_UNAVAILABLE",
@@ -345,6 +409,7 @@ public final class WorldPerceptionService
         evidenceStore.recordClientWorldTelemetry(snapshot);
     }
 
+    @Override
     public ConservativeStockSummary summarizeConservativeStock(
         DimensionId dimensionId,
         TelemetrySource minimumTrustSource,
@@ -353,7 +418,7 @@ public final class WorldPerceptionService
             dimensionId,
             minimumTrustSource,
             maxFreshnessMs,
-            clock.monotonicNanos());
+            clock.monotonicNanos(), this::canView);
     }
 
     public void notifyBlockChanged(DimensionId dimensionId, BlockPos3 position) {

@@ -15,6 +15,7 @@ import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 
@@ -40,6 +41,7 @@ final class PerceptionP01EvidenceCacheTest {
 
         SessionId session = new SessionId("sess-p01-1");
         perception.onSessionStarted(session, PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        PerceptionTestHarness.allowView(perception);
 
         BlockPos3 chestPos = new BlockPos3(4, 64, 4);
         world.putBlock(
@@ -135,6 +137,7 @@ final class PerceptionP01EvidenceCacheTest {
 
         SessionId session1 = new SessionId("sess-p01-fresh-1");
         perception.onSessionStarted(session1, PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        PerceptionTestHarness.allowView(perception);
 
         BlockPos3 pos = new BlockPos3(6, 64, 6);
         world.putBlock(
@@ -219,6 +222,7 @@ final class PerceptionP01EvidenceCacheTest {
 
         perception.onSessionInvalidated(session1, "WORLD_SWITCH", clock.epochMillis());
         perception.onSessionStarted(new SessionId("sess-p01-fresh-2"), PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        PerceptionTestHarness.allowView(perception);
         Assertions.assertTrue(perception.knownInventories(PerceptionTestHarness.OVERWORLD).isEmpty());
         Assertions.assertFalse(perception.latestInventory(refV2Reloaded, TelemetrySource.HOLO_CACHE).isPresent());
     }
@@ -236,6 +240,7 @@ final class PerceptionP01EvidenceCacheTest {
 
         SessionId session = new SessionId("sess-p01-shared");
         perception.onSessionStarted(session, PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        PerceptionTestHarness.allowView(perception);
 
         BlockPos3 gtChestPos = new BlockPos3(2, 64, 2);
         BlockPos3 ae2Term1Pos = new BlockPos3(5, 64, 2);
@@ -321,6 +326,7 @@ final class PerceptionP01EvidenceCacheTest {
             null);
 
         perception.onSessionStarted(new SessionId("sess-p01-indep"), PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        PerceptionTestHarness.allowView(perception);
 
         BlockPos3 halfA = new BlockPos3(0, 64, 0);
         BlockPos3 halfB = new BlockPos3(1, 64, 0);

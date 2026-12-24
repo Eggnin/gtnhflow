@@ -51,11 +51,12 @@ public final class HoloInventoryAdapter {
      * Reads all cached display entries currently held by HoloInventory for {@code dimensionId} on
      * the client main thread.
      */
-    public List<HoloEntry> readDimensionDisplayCache(DimensionId dimensionId) {
+    public List<HoloEntry> readDimensionDisplayCache(
+        DimensionId dimensionId, java.util.function.Predicate<BlockPos3> visible) {
         if (!isAvailable() || dimensionId == null) {
             return Collections.emptyList();
         }
-        return bridge.read(live -> live.readForDimension(dimensionId.value(), keyAdapter), Collections.emptyList());
+        return bridge.read(live -> live.readForDimension(dimensionId.value(), keyAdapter, visible), Collections.emptyList());
     }
 
     public static final class HoloEntry {
@@ -107,7 +108,8 @@ public final class HoloInventoryAdapter {
         }
 
         @SuppressWarnings("unchecked")
-        private List<HoloEntry> readForDimension(int dimId, Mc1710ItemKeyAdapter keyAdapter) {
+        private List<HoloEntry> readForDimension(
+            int dimId, Mc1710ItemKeyAdapter keyAdapter, java.util.function.Predicate<BlockPos3> visible) {
             List<HoloEntry> out = new ArrayList<HoloEntry>();
             Map<Coord, NamedData<ItemStack[]>> invMap;
             Map<Coord, List<FluidTankInfo>> fluidMap;
@@ -127,7 +129,7 @@ public final class HoloInventoryAdapter {
                 }
                 NamedData<ItemStack[]> named = invMap.get(coord);
                 List<FluidTankInfo> tanks = fluidMap.get(coord);
-                boolean newItems = named != null && named.data != null && lastItems.put(coord, named) != named;
+                boolean newItems = named != null && lastItems.put(coord, named) != named;
                 boolean newFluids = tanks != null && lastFluids.put(coord, tanks) != tanks;
                 if (!newItems && !newFluids) {
                     continue;
@@ -136,7 +138,11 @@ public final class HoloInventoryAdapter {
                     (int) Math.floor(coord.x),
                     (int) Math.floor(coord.y),
                     (int) Math.floor(coord.z));
-                List<SlotSnapshot> items = newItems ? convertStacks(named.data, keyAdapter) : Collections.emptyList();
+                // Remember denied values by identity only. A grant must not revive an old cache entry.
+                if (!visible.test(pos)) {
+                    continue;
+                }
+                List<SlotSnapshot> items = newItems && named.data != null ? convertStacks(named.data, keyAdapter) : Collections.emptyList();
                 List<FluidSlotSnapshot> fluids = newFluids ? convertFluids(tanks, keyAdapter) : Collections.emptyList();
                 out.add(new HoloEntry(pos, items, fluids));
             }
@@ -172,7 +178,8 @@ public final class HoloInventoryAdapter {
             List<FluidSlotSnapshot> out = new ArrayList<FluidSlotSnapshot>(tanks.size());
             for (int i = 0; i < tanks.size(); i++) {
                 FluidTankInfo info = tanks.get(i);
-                if (info == null) {
+                if (info == null || info.capacity < 0 || (info.fluid != null
+                    && (info.fluid.getFluid() == null || info.fluid.amount < 0))) {
                     out.add(FluidSlotSnapshot.unknown(i));
                     continue;
                 }

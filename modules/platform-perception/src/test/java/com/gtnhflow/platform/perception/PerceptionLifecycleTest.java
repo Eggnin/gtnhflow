@@ -33,6 +33,9 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.EvidenceState;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
@@ -55,6 +58,7 @@ final class PerceptionLifecycleTest {
     @BeforeEach
     void start() {
         service.onSessionStarted(session, OVERWORLD, clock.epochMillis());
+        PerceptionTestHarness.allowView(service);
         service.setCompletionListener(completions::add);
         world.crosshairPos = new BlockPos3(0, 63, 1);
         put(pos, 1L);
@@ -532,5 +536,63 @@ final class PerceptionLifecycleTest {
         assertTrue(first.degradedPartial());
         assertTrue(complete.stamp().version() > first.stamp().version());
         assertEquals(first.stamp().capturedAtMonotonicNanos(), complete.stamp().capturedAtMonotonicNanos());
+    }
+
+    @Test
+    void temporaryViewRequiresBothLiveHalvesAndCannotOverrideADeny() {
+        service.setSpatialAccessPolicy(SpatialAccessPolicy.empty());
+        java.util.Set<TargetRef> grants = new java.util.HashSet<>();
+        service.bindStorageViews(grants::contains, (ref, allow) -> {
+            if (allow) grants.add(ref);
+            else grants.remove(ref);
+        }, cell -> grants.stream().anyMatch(ref -> ref.position().equals(cell)));
+        BlockPos3 right = new BlockPos3(5, 64, 2);
+        put(right, 2L);
+        TargetRef leftRef = resolve(pos);
+        TargetRef rightRef = resolve(right);
+        service.changeStorageView(leftRef, true);
+        assertFalse(service.maySampleInventory(OVERWORLD, pos, null));
+        service.changeStorageView(rightRef, true);
+        assertTrue(service.maySampleInventory(OVERWORLD, pos, null));
+        assertFalse(service.maySampleInventory(OVERWORLD, pos, "cover"));
+        ItemKey item = new ItemKey("test:key", 1);
+        service.ingestHoloInventoryCache(OVERWORLD, pos, Collections.singletonList(SlotSnapshot.occupied(0, item, 4)),
+            Collections.emptyList());
+        assertEquals(4, service.summarizeConservativeStock(OVERWORLD, TelemetrySource.HOLO_CACHE, 100).safeItemCount(item));
+        service.setSpatialAccessPolicy(new SpatialAccessPolicy(Collections.singletonList(new SpatialAccessRule(
+            "protected", OVERWORLD, SpatialAccessRule.RuleEffect.DENY, right, right, null, EnumSet.of(AccessCapability.VIEW)))));
+        assertFalse(service.maySampleInventory(OVERWORLD, pos, null));
+        assertTrue(service.knownInventories(OVERWORLD).isEmpty());
+        assertEquals(0, service.summarizeConservativeStock(OVERWORLD, TelemetrySource.HOLO_CACHE, 100).safeItemCount(item));
+        service.setSpatialAccessPolicy(SpatialAccessPolicy.empty());
+        put(right, 3L);
+        assertFalse(service.maySampleInventory(OVERWORLD, pos, null));
+        service.changeStorageView(rightRef, true);
+        assertFalse(service.maySampleInventory(OVERWORLD, right, null));
+    }
+
+    @Test
+    void unchangedPollDoesNotRefreshAgeAndUnknownProxiesNeverSumItemsOrFluidCapacity() {
+        ItemKey item = new ItemKey("test:key", 2);
+        FluidKey water = new FluidKey("water");
+        for (int x : new int[]{7, 9}) {
+            BlockPos3 proxy = new BlockPos3(x, 64, 2);
+            world.putBlock(OVERWORLD, PhysicalBlockInfo.builder(proxy).instanceToken(x)
+                .category(PhysicalBlockInfo.ContainerCategory.OTHER_CONTAINER).build());
+            service.ingestClientWorldInventory(OVERWORLD, proxy, null,
+                Collections.singletonList(SlotSnapshot.occupied(0, item, x)),
+                Collections.singletonList(FluidSlotSnapshot.occupied(0, water, x, 1000)));
+        }
+        ConservativeStockSummary stock =
+            service.summarizeConservativeStock(OVERWORLD, TelemetrySource.CLIENT_WORLD, 100);
+        assertEquals(9, stock.safeItemCount(item));
+        assertEquals(9, stock.safeFluidAmountMb(water));
+        assertTrue(stock.unprovenOverlapItems().contains(item));
+        assertTrue(stock.unprovenOverlapFluids().contains(water));
+        clock.advanceMs(200);
+        service.ingestClientWorldInventory(OVERWORLD, new BlockPos3(9, 64, 2), null,
+            Collections.singletonList(SlotSnapshot.occupied(0, item, 9)),
+            Collections.singletonList(FluidSlotSnapshot.occupied(0, water, 9, 1000)));
+        assertEquals(0, service.summarizeConservativeStock(OVERWORLD, TelemetrySource.CLIENT_WORLD, 100).safeItemCount(item));
     }
 }

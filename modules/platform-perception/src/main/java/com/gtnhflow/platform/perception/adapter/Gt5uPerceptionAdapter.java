@@ -100,11 +100,12 @@ public final class Gt5uPerceptionAdapter {
     /**
      * Reads client-synced {@code CoverChest} item holders mounted on the faces of a GT tile entity.
      */
-    public Map<Integer, List<SlotSnapshot>> readItemHolderCovers(TileEntity te) {
+    public Map<Integer, List<SlotSnapshot>> readItemHolderCovers(
+        TileEntity te, java.util.function.IntPredicate visible) {
         if (!isAvailable() || te == null) {
             return Collections.emptyMap();
         }
-        return bridge.read(live -> live.readCoverChests(te, keyAdapter), Collections.emptyMap());
+        return bridge.read(live -> live.readCoverChests(te, keyAdapter, visible), Collections.emptyMap());
     }
 
     public static final class DirectStorageRead {
@@ -245,7 +246,7 @@ public final class Gt5uPerceptionAdapter {
 
         private Map<Integer, List<SlotSnapshot>> readCoverChests(
             TileEntity te,
-            Mc1710ItemKeyAdapter keyAdapter) {
+            Mc1710ItemKeyAdapter keyAdapter, java.util.function.IntPredicate visible) {
             if (!(te instanceof ICoverable)) {
                 return Collections.emptyMap();
             }
@@ -253,7 +254,7 @@ public final class Gt5uPerceptionAdapter {
             Map<Integer, List<SlotSnapshot>> result = new LinkedHashMap<Integer, List<SlotSnapshot>>();
             for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
                 Cover cover = coverable.getCoverAtSide(side);
-                if (!(cover instanceof CoverChest)) {
+                if (!(cover instanceof CoverChest) || !visible.test(side.ordinal())) {
                     continue;
                 }
                 CoverChest holder = (CoverChest) cover;

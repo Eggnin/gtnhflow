@@ -172,6 +172,7 @@ public final class PhysicalContainerResolver {
             case GT_SINGLEBLOCK:
             case GT_MULTIBLOCK:
                 return "machine";
+            case LOCAL_CHEST:
             case OTHER_CONTAINER:
                 return "container";
             default:

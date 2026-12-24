@@ -50,6 +50,7 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     private final Gt5uPerceptionAdapter gt5uAdapter;
     private final StorageDrawersAndJabbaAdapter storageDrawersAndJabbaAdapter;
     private final Ae2PerceptionAdapter ae2Adapter;
+    private final StandaloneTankAdapter tanks;
 
     private final Map<String, Supplier<PerceptionAdapterStatus>> adapterStatuses = new LinkedHashMap<>();
 
@@ -69,6 +70,7 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         registerStatus(storageDrawersAndJabbaAdapter::drawersStatus);
         registerStatus(storageDrawersAndJabbaAdapter::jabbaStatus);
         registerStatus(ae2Adapter::status);
+        tanks = new StandaloneTankAdapter(this::registerStatus);
     }
 
     private void registerStatus(Supplier<PerceptionAdapterStatus> status) {
@@ -262,11 +264,16 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         return status.available() ? Optional.<String>empty() : Optional.of(status.reasonCode() + ": " + status.detail());
     }
 
+    private int tileOffset;
+    private int displayPollTicks;
+    private com.gtnhflow.api.publicapi.id.SessionId sampledSession;
+
     /**
      * Synchronizes passive client-visible HoloInventory display cache and direct client-synced
      * containers (GT digital chests/tanks, StorageDrawers, JABBA barrels) into
      * {@link WorldPerceptionService} on the client main thread.
      */
+    @Override
     public void syncClientVisibleInventories(WorldPerceptionService perceptionService) {
         Objects.requireNonNull(perceptionService, "perceptionService");
         DimensionId dim = perceptionService.currentDimensionId();
@@ -276,8 +283,24 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         }
 
         // 1. Ingest HoloInventory display-only cache (always slotOrderTrusted = false).
-        if (holoInventoryAdapter.isAvailable()) {
-            List<HoloInventoryAdapter.HoloEntry> entries = holoInventoryAdapter.readDimensionDisplayCache(dim);
+        boolean baseline = !perceptionService.currentSessionId().equals(sampledSession);
+        if (baseline) {
+            sampledSession = perceptionService.currentSessionId();
+            tileOffset = 0;
+            displayPollTicks = 0;
+        }
+        if (displayPollTicks-- <= 0 && holoInventoryAdapter.isAvailable()) {
+            displayPollTicks = 9;
+            List<HoloInventoryAdapter.HoloEntry> entries = holoInventoryAdapter.readDimensionDisplayCache(dim, pos -> {
+                if (baseline || !perceptionService.maySampleInventory(dim, pos, null)) {
+                    return false;
+                }
+                // Display caches cannot establish ownership of a private or remote backing inventory.
+                Block block = world.getBlock(pos.x(), pos.y(), pos.z());
+                TileEntity tile = world.getTileEntity(pos.x(), pos.y(), pos.z());
+                return tile != null && !tile.isInvalid() && (block == Blocks.chest || block == Blocks.trapped_chest
+                    || isIronChest(tile));
+            });
             for (HoloInventoryAdapter.HoloEntry entry : entries) {
                 if (isChunkLoaded(dim, entry.position().x(), entry.position().z())) {
                     perceptionService.ingestHoloInventoryCache(
@@ -295,8 +318,12 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         if (loadedTiles == null) {
             return;
         }
-        for (int i = 0; i < loadedTiles.size(); i++) {
-            Object raw = loadedTiles.get(i);
+        int budget = Math.min(32, loadedTiles.size());
+        for (int i = 0; i < budget; i++) {
+            if (tileOffset >= loadedTiles.size()) {
+                tileOffset = 0;
+            }
+            Object raw = loadedTiles.get(tileOffset++);
             if (!(raw instanceof TileEntity)) {
                 continue;
             }
@@ -305,10 +332,18 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
                 continue;
             }
             BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
-            if (!isChunkLoaded(dim, pos.x(), pos.z())) {
+            if (!isChunkLoaded(dim, pos.x(), pos.z()) || world.getTileEntity(pos.x(), pos.y(), pos.z()) != te) {
+                continue;
+            }
+            if (!perceptionService.maySampleInventory(dim, pos, null)) {
                 continue;
             }
 
+            if (tanks.supports(te)) {
+                perceptionService.ingestClientWorldInventory(dim, pos, null, java.util.Collections.emptyList(),
+                    java.util.Collections.singletonList(tanks.read(te, itemKeyAdapter)));
+                continue;
+            }
             Optional<Gt5uPerceptionAdapter.DirectStorageRead> gtDirect = gt5uAdapter.readDirectStorage(te);
             if (gtDirect.isPresent()) {
                 perceptionService.ingestClientWorldInventory(
@@ -331,7 +366,8 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
                 continue;
             }
 
-            Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(te);
+            Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(
+                te, side -> perceptionService.maySampleInventory(dim, pos, "gt_cover_side_" + side));
             for (Map.Entry<Integer, List<SlotSnapshot>> coverEntry : coverChests.entrySet()) {
                 perceptionService.ingestClientWorldInventory(
                     dim,
@@ -362,13 +398,20 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         if (gtCategory.isPresent()) {
             return gtCategory.get();
         }
-        if (storageDrawersAndJabbaAdapter.isDirectStorageTile(te)) {
+        if (tanks.supports(te) || storageDrawersAndJabbaAdapter.isDirectStorageTile(te)) {
             return PhysicalBlockInfo.ContainerCategory.DIRECT_STORAGE;
+        }
+        if (isIronChest(te)) {
+            return PhysicalBlockInfo.ContainerCategory.LOCAL_CHEST;
         }
         if (te instanceof IInventory) {
             return PhysicalBlockInfo.ContainerCategory.OTHER_CONTAINER;
         }
         return PhysicalBlockInfo.ContainerCategory.NONE;
+    }
+
+    private static boolean isIronChest(TileEntity tile) {
+        return LocalStorageTypes.ironChest(tile.getClass().getName());
     }
 
     private long computeInstanceToken(Block block, int meta, TileEntity te) {

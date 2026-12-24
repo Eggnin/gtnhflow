@@ -16,6 +16,7 @@ public final class PhysicalBlockInfo {
         NONE,
         NORMAL_CHEST,
         TRAPPED_CHEST,
+        LOCAL_CHEST,
         DIRECT_STORAGE,
         AE2_TERMINAL,
         GT_SINGLEBLOCK,

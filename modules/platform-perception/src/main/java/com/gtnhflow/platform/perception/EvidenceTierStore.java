@@ -24,6 +24,7 @@ import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
 
@@ -410,12 +411,14 @@ public final class EvidenceTierStore {
      *   <li>Unproven AE2 terminals stay distinct. Only the stock summary combines their item-wise maxima.</li>
      * </ul>
      */
-    public List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId) {
+    public List<ContainerInventorySnapshot> knownInventories(
+        DimensionId dimensionId, Predicate<TargetRef> visible) {
         Objects.requireNonNull(dimensionId, "dimensionId");
         if (!active(dimensionId)) {
             return Collections.emptyList();
         }
-        List<StoredInventory> deduped = collectDeduplicatedValidInventories(dimensionId, snapshot -> true);
+        List<StoredInventory> deduped = collectDeduplicatedValidInventories(
+            dimensionId, snapshot -> visible.test(snapshot.targetRef()));
         List<ContainerInventorySnapshot> out = new ArrayList<ContainerInventorySnapshot>(deduped.size());
         for (StoredInventory entry : deduped) {
             out.add(entry.snapshot);
@@ -436,7 +439,7 @@ public final class EvidenceTierStore {
         DimensionId dimensionId,
         TelemetrySource minimumTrustSource,
         long maxFreshnessMs,
-        long nowMonotonicNanos) {
+        long nowMonotonicNanos, Predicate<TargetRef> visible) {
         Objects.requireNonNull(dimensionId, "dimensionId");
         Objects.requireNonNull(minimumTrustSource, "minimumTrustSource");
         if (!active(dimensionId)) {
@@ -451,7 +454,8 @@ public final class EvidenceTierStore {
 
         // An expired higher-trust view must not hide a fresh estimate when estimates are allowed.
         List<StoredInventory> eligible = collectDeduplicatedValidInventories(dimensionId, snapshot ->
-            meetsMinimumInventoryTrust(snapshot.stamp().telemetrySource(), minimumTrustSource)
+            visible.test(snapshot.targetRef())
+                && meetsMinimumInventoryTrust(snapshot.stamp().telemetrySource(), minimumTrustSource)
                 && (minimumTrustSource != TelemetrySource.CONTAINER_SYNC || snapshot.slotOrderTrusted())
                 && (maxFreshnessMs <= 0L || snapshot.stamp().freshnessMs(nowMonotonicNanos) <= maxFreshnessMs));
 
@@ -485,35 +489,21 @@ public final class EvidenceTierStore {
         Map<FluidKey, Long> networkFluids = new LinkedHashMap<FluidKey, Long>();
         Set<ResourceKey> countedResources = new LinkedHashSet<ResourceKey>();
 
-        boolean hasUnprovenOverlapWithNetwork = false;
-        boolean hasAnyAe2Terminal = false;
-        boolean hasAnyLocalContainer = false;
-
+        Set<ItemKey> overlapItems = new LinkedHashSet<ItemKey>();
+        Set<FluidKey> overlapFluids = new LinkedHashSet<FluidKey>();
         for (StoredInventory source : finalSources) {
             countedResources.add(source.physical.resourceKey());
             PhysicalBlockInfo.ContainerCategory cat = source.physical.blockInfo().category();
-            boolean isAe2 = cat == PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL;
-            if (isAe2) {
-                hasAnyAe2Terminal = true;
-                // Client-side AE2 terminals may mirror local chests/GT chests via ME Storage Buses
-                // unless disjointness is positively proven; mark unproven overlap conservatively.
-                if (!source.physical.networkIndependenceProven() || hasAnyLocalContainer) {
-                    hasUnprovenOverlapWithNetwork = true;
-                }
-                accumulateItems(source.snapshot, networkItems, false);
-                accumulateFluids(source.snapshot, networkFluids, false);
-            } else {
-                hasAnyLocalContainer = true;
-                if (source.physical.blockInfo().adjacentSharedNetworkBus() || hasAnyAe2Terminal) {
-                    hasUnprovenOverlapWithNetwork = true;
-                }
-                accumulateItems(source.snapshot, localItems, true);
-                accumulateFluids(source.snapshot, localFluids, true);
-            }
+            boolean independent = cat == PhysicalBlockInfo.ContainerCategory.NORMAL_CHEST
+                || cat == PhysicalBlockInfo.ContainerCategory.TRAPPED_CHEST
+                || cat == PhysicalBlockInfo.ContainerCategory.LOCAL_CHEST
+                || cat == PhysicalBlockInfo.ContainerCategory.DIRECT_STORAGE;
+            // An arbitrary handler can be a proxy. Keep one per-key maximum across unproven views.
+            accumulateItems(source.snapshot, independent ? localItems : networkItems, independent, overlapItems);
+            accumulateFluids(source.snapshot, independent ? localFluids : networkFluids, independent, overlapFluids);
         }
 
         Map<ItemKey, Long> safeItems = new LinkedHashMap<ItemKey, Long>();
-        Set<ItemKey> overlapItems = new LinkedHashSet<ItemKey>();
         Set<ItemKey> allItemKeys = new LinkedHashSet<ItemKey>();
         allItemKeys.addAll(localItems.keySet());
         allItemKeys.addAll(networkItems.keySet());
@@ -521,7 +511,7 @@ public final class EvidenceTierStore {
         for (ItemKey item : allItemKeys) {
             long local = localItems.containsKey(item) ? localItems.get(item).longValue() : 0L;
             long net = networkItems.containsKey(item) ? networkItems.get(item).longValue() : 0L;
-            if (local > 0L && net > 0L && hasUnprovenOverlapWithNetwork) {
+            if (local > 0L && net > 0L) {
                 // Unproven independence: NEVER blindly add local + AE2 network counts!
                 safeItems.put(item, Long.valueOf(Math.max(local, net)));
                 overlapItems.add(item);
@@ -531,7 +521,6 @@ public final class EvidenceTierStore {
         }
 
         Map<FluidKey, Long> safeFluids = new LinkedHashMap<FluidKey, Long>();
-        Set<FluidKey> overlapFluids = new LinkedHashSet<FluidKey>();
         Set<FluidKey> allFluidKeys = new LinkedHashSet<FluidKey>();
         allFluidKeys.addAll(localFluids.keySet());
         allFluidKeys.addAll(networkFluids.keySet());
@@ -539,7 +528,7 @@ public final class EvidenceTierStore {
         for (FluidKey fluid : allFluidKeys) {
             long local = localFluids.containsKey(fluid) ? localFluids.get(fluid).longValue() : 0L;
             long net = networkFluids.containsKey(fluid) ? networkFluids.get(fluid).longValue() : 0L;
-            if (local > 0L && net > 0L && hasUnprovenOverlapWithNetwork) {
+            if (local > 0L && net > 0L) {
                 safeFluids.put(fluid, Long.valueOf(Math.max(local, net)));
                 overlapFluids.add(fluid);
             } else {
@@ -682,6 +671,14 @@ public final class EvidenceTierStore {
             endpointId,
             instanceVersion,
             resolved.resourceKey());
+        // Re-reading the same client fields is not a new sync. Retain the original stamp and selection.
+        if (source == TelemetrySource.CLIENT_WORLD) {
+            StoredInventory previous = targetBucket.get(new CoordKey(targetRef));
+            if (previous != null && previous.snapshot.targetRef().equals(targetRef)
+                && previous.snapshot.itemSlots().equals(itemSlots) && previous.snapshot.fluidSlots().equals(fluidSlots)) {
+                return Optional.of(previous.snapshot);
+            }
+        }
         SnapshotStamp stamp = new SnapshotStamp(
             activeSessionId,
             dimensionId,
@@ -865,7 +862,7 @@ public final class EvidenceTierStore {
     private static void accumulateItems(
         ContainerInventorySnapshot snapshot,
         Map<ItemKey, Long> accumulator,
-        boolean sumAcrossSources) {
+        boolean sumAcrossSources, Set<ItemKey> overlaps) {
         Map<ItemKey, Long> perSnapshot = new LinkedHashMap<ItemKey, Long>();
         for (SlotSnapshot slot : snapshot.itemSlots()) {
             if (slot.presence() == SlotPresence.OCCUPIED && slot.itemKey().isPresent() && slot.count() > 0L) {
@@ -878,6 +875,7 @@ public final class EvidenceTierStore {
             ItemKey key = entry.getKey();
             long snapCount = entry.getValue().longValue();
             long existing = accumulator.containsKey(key) ? accumulator.get(key).longValue() : 0L;
+            if (!sumAcrossSources && existing > 0L) overlaps.add(key);
             long merged = sumAcrossSources ? safeAdd(existing, snapCount) : Math.max(existing, snapCount);
             accumulator.put(key, Long.valueOf(merged));
         }
@@ -886,7 +884,7 @@ public final class EvidenceTierStore {
     private static void accumulateFluids(
         ContainerInventorySnapshot snapshot,
         Map<FluidKey, Long> accumulator,
-        boolean sumAcrossSources) {
+        boolean sumAcrossSources, Set<FluidKey> overlaps) {
         Map<FluidKey, Long> perSnapshot = new LinkedHashMap<FluidKey, Long>();
         for (FluidSlotSnapshot slot : snapshot.fluidSlots()) {
             if (slot.presence() == SlotPresence.OCCUPIED && slot.fluidKey().isPresent() && slot.amountMb() > 0L) {
@@ -899,6 +897,7 @@ public final class EvidenceTierStore {
             FluidKey key = entry.getKey();
             long snapAmt = entry.getValue().longValue();
             long existing = accumulator.containsKey(key) ? accumulator.get(key).longValue() : 0L;
+            if (!sumAcrossSources && existing > 0L) overlaps.add(key);
             long merged = sumAcrossSources ? safeAdd(existing, snapAmt) : Math.max(existing, snapAmt);
             accumulator.put(key, Long.valueOf(merged));
         }
