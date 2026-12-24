@@ -4,15 +4,23 @@
 
 ## 2026-12-24 验证记录
 
-验证版本为 `main` 上的 `20216bd`。使用 GTNH 2.9.2 对应的 MC 1.7.10、Forge 10.13.4.1614 依赖和 Gradle 9.7.1，未启动游戏。下列通过数统计自动测试，不能用于判定实机准出。
+Java 验证版本为 `main` 上的 `5cc76f5`。使用 GTNH 2.9.2 对应的 MC 1.7.10、Forge 10.13.4.1614 依赖和 Gradle 9.7.1，未启动游戏。下列通过数统计自动测试，不能用于判定实机准出。
 
 | 检查范围 | 结果 | 复核位置 |
 | --- | --- | --- |
-| 默认装配 | 通过，240/240 | `gradlew.bat --offline verifyModuleBoundaries check --rerun-tasks` |
-| 零插件装配 | 通过，240/240 | 同上，增加 `-PgtnhflowEnableCraftingPlugin=false` |
-| 各配置中的测试分布 | API 12，运行时 62，感知 35，动作 43，Mixin 28，诊断 21，装配 39 | 各 Gradle 子项目下的 `build/test-results/test/TEST-*.xml`，后一次运行会覆盖前一次报告 |
-| B01、B02 与联调 | 通过，装配 39 项内含 B01 12 项、B02 4 项、阶段 1 联调 4 项、阶段 2 联调 19 项 | `modules/app-bootstrap/build/reports/tests/test/index.html` |
-| 离线界面 | 通过，Node.js 24.22.1 下 8/8。浏览器布局未复测 | [原型回归说明](ui-prototype/README.md) |
+| 默认装配 | 通过，259/259 | `gradlew.bat --offline verifyModuleBoundaries check --rerun-tasks` |
+| 零插件装配 | 通过，259/259 | 同上，增加 `-PgtnhflowEnableCraftingPlugin=false` |
+| 各配置中的测试分布 | API 12，运行时 62，感知 37，动作 55，Mixin 28，诊断 21，装配 44 | 各 Gradle 子项目下的 `build/test-results/test/TEST-*.xml`，后一次运行会覆盖前一次报告 |
+| B01、B02 与联调 | 通过，装配 44 项内含 B01 12 项、B02 4 项、阶段 1 联调 4 项、阶段 2 联调 24 项 | `modules/app-bootstrap/build/reports/tests/test/index.html` |
+| 离线界面 | 上轮 `20216bd` 下 Node.js 24.22.1 测试 8/8 通过。本轮未改或复测界面 | [原型回归说明](ui-prototype/README.md) |
+
+### 不启动游戏能测到哪里
+
+日常改动先跑对应模块。涉及取物、移动或目标变化时，可单独执行 `gradlew.bat --offline :app-bootstrap:test --tests "*Stage2PlatformIntegrationTest"`。检查失败时先看对应测试的报告。
+
+- **使用原版代码**　创建单箱、双箱和玩家背包，核对主背包全部 36 格。单箱用原版快速转移方法把一件测试物品从末格移入快捷栏，并使用原版交易号。
+- **使用模拟数据**　测试自己提供地形、目标身份、玩家状态和服务器答复。错误交易号不会推进任务，只有匹配的确认才能结算一次。这不能验证真实服务器打开的是哪只箱子。
+- **仍需进游戏**　先用独立测试存档观察整合包加载、玩家手动开箱时收到的消息、物品同步先后顺序和机器信息。确认归属证据后再验收自动取物、实际走位和人工接管。
 
 ### 阶段 2 实机准入
 
