@@ -1,18 +1,26 @@
 # GTNH Flow 架构与阶段验收清单（ACCEPTANCE）
 
-> **当前状态**　阶段 2 联调中。[更新记录](CHANGELOG.md)按提交批次区分编译、字节码检查、离线模拟和实机结果。下表列的是验收标准。执行时分别标注 `通过 / 失败 / 未执行 / 受阻`、提交号、目标环境版本与日志路径。
+> **当前状态**　阶段 2 实机待验收。按项目所有者本次要求，已先行接入阶段 3 的[游戏内控制台](in-game-ui.md)。原版窗口身份限制和实机准出条件不变。[更新记录](CHANGELOG.md)按提交批次区分编译、字节码检查、离线模拟和实机结果。
 
 ## 2026-12-24 验证记录
 
-Java 验证版本为 `main` 上的 `bf86767`。使用 GTNH 2.9.2 对应的 MC 1.7.10、Forge 10.13.4.1614 依赖和 Gradle 9.7.1，未启动游戏。下列通过数统计自动测试，不能用于判定实机准出。
+Java 验证版本为 `main` 上的 `46a6c21`。使用 GTNH 2.9.2 对应的 MC 1.7.10、Forge 10.13.4.1614 依赖和 Gradle 9.7.1，未启动游戏。下列通过数统计自动测试，不能用于判定实机准出。
 
 | 检查范围 | 结果 | 复核位置 |
 | --- | --- | --- |
-| 默认装配 | 通过，282/282 | `gradlew.bat --offline verifyModuleBoundaries check --rerun-tasks` |
-| 零插件装配 | 通过，282/282 | 同上，增加 `-PgtnhflowEnableCraftingPlugin=false` |
-| 各配置中的测试分布 | API 14，运行时 63，感知 40，动作 60，Mixin 33，诊断 25，装配 47 | 各 Gradle 子项目下的 `build/test-results/test/TEST-*.xml`，后一次运行会覆盖前一次报告 |
-| B01、B02 与联调 | 通过，装配 47 项内含 B01 12 项、B02 4 项、阶段 1 联调 4 项、阶段 2 联调 27 项 | `modules/app-bootstrap/build/reports/tests/test/index.html` |
-| 离线界面 | 上轮 `20216bd` 下 Node.js 24.22.1 测试 8/8 通过。本轮未改或复测界面 | [原型回归说明](ui-prototype/README.md) |
+| 默认装配 | 通过，329/329 | `gradlew.bat --offline verifyModuleBoundaries check --rerun-tasks` |
+| 零插件装配 | 通过，329/329 | 同上，增加 `-PgtnhflowEnableCraftingPlugin=false` |
+| 各配置中的测试分布 | API 17，运行时 70，感知 40，动作 60，Mixin 33，诊断 25，界面 27，装配 57 | 各 Gradle 子项目下的 `build/test-results/test/TEST-*.xml`，后一次运行会覆盖前一次报告 |
+| B01、B02 与联调 | 通过，装配 57 项内含 B01 12 项、B02 4 项、阶段 1 和 2 联调 31 项、控制台入口与联调 10 项 | `modules/app-bootstrap/build/reports/tests/test/index.html` |
+| 游戏内控制台离线验证 | 通过，320 × 240、640 × 360、854 × 480 各 13 张测试图。实机未执行 | `modules/platform-ui/build/reports/ui-preview/` |
+| 浏览器原型 | 上轮 `20216bd` 下 Node.js 24.22.1 测试 8/8 通过。本轮未改或复测浏览器原型 | [原型回归说明](ui-prototype/README.md) |
+
+### 控制台实机复核
+
+1. 进入独立存档，通过控制设置中的 GTNH Flow 按键和 `/gtnhflow` 分别打开控制台。复测已占用按键、打开其他界面、重设按键及切换世界。确认不会覆盖其他模组的窗口。
+2. 切换 GUI 缩放、地图高度、主题和状态提示。核对实际方块位置、中文显示和点击范围。空世界、没有插件和没有任务时不应出现测试数据。
+3. 触发急停并尝试返回、复位，确认不自动重启任务。核对待确认资源时测试弹窗超时和跨维度拒绝。控制台打开时禁止新派发，已有回执和超时仍应处理。
+4. 打开本地日志目录，核对实际系统文件管理器与 `UI_ACTION` 记录。离线测试已覆盖路径校验、目录联接越界拒绝和失败提示，未调用真实桌面打开成功路径。
 
 ### 不启动游戏能测到哪里
 
