@@ -11,5 +11,7 @@ public enum BlockTopologyState {
     SOLID,
     PASSABLE_NON_AIR,
     INTERACTABLE,
-    UNLOADED
+    UNLOADED,
+    /** Outside the published bounds. The load state and block type are both unknown. */
+    OUT_OF_BOUNDS
 }

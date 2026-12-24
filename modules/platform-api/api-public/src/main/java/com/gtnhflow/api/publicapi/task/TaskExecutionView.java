@@ -16,6 +16,7 @@ public interface TaskExecutionView {
 
     TaskGeneration generation();
 
+    /** Same read-only capability boundary as {@link FlowPluginContext#worldPerception()}. */
     WorldPerception perception();
 
     Optional<ActionOutcome> lastOutcome();

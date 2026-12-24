@@ -50,6 +50,9 @@ public final class ControlLease {
                 "ControlLease requires a CONTINUOUS_LEASE ActionKind, got " + actionKind);
         }
         this.targetRef = Objects.requireNonNull(targetRef, "targetRef");
+        if (!sessionId.equals(targetRef.sessionId())) {
+            throw new IllegalArgumentException("Lease target belongs to a different session");
+        }
         if (maxDurationTicks < 1) {
             throw new IllegalArgumentException("maxDurationTicks must be >= 1, got " + maxDurationTicks);
         }

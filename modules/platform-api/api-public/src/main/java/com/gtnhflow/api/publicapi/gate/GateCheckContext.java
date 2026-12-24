@@ -10,6 +10,7 @@ public interface GateCheckContext {
 
     ActionRequest request();
 
+    /** Query-only view, with no session callbacks or active probe capabilities, including in previews. */
     WorldPerception perception();
 
     boolean isPreviewOnly();

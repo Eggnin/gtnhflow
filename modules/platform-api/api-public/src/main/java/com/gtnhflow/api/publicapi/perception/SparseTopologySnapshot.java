@@ -33,6 +33,9 @@ public final class SparseTopologySnapshot {
         this.stamp = Objects.requireNonNull(stamp, "stamp");
         this.minBound = Objects.requireNonNull(minBound, "minBound");
         this.maxBound = Objects.requireNonNull(maxBound, "maxBound");
+        if (minBound.x() > maxBound.x() || minBound.y() > maxBound.y() || minBound.z() > maxBound.z()) {
+            throw new IllegalArgumentException("Inverted topology bounds");
+        }
         this.nonAirCells = copyCells(nonAirCells);
         this.unloadedBoundaryCells = copyBoundary(unloadedBoundaryCells);
         this.degradedPartial = degradedPartial;
@@ -62,8 +65,19 @@ public final class SparseTopologySnapshot {
         return degradedPartial;
     }
 
-    public BlockTopologyState stateAt(BlockPos3 pos) {
+    /** The published box is inclusive, even for a partial capture covering only its center. */
+    public boolean contains(BlockPos3 pos) {
         Objects.requireNonNull(pos, "pos");
+        return pos.x() >= minBound.x() && pos.x() <= maxBound.x()
+            && pos.y() >= minBound.y() && pos.y() <= maxBound.y()
+            && pos.z() >= minBound.z() && pos.z() <= maxBound.z();
+    }
+
+    /** Only an absent cell inside the published, loaded volume is known to be air. */
+    public BlockTopologyState stateAt(BlockPos3 pos) {
+        if (!contains(pos)) {
+            return BlockTopologyState.OUT_OF_BOUNDS;
+        }
         if (unloadedBoundaryCells.contains(pos)) {
             return BlockTopologyState.UNLOADED;
         }

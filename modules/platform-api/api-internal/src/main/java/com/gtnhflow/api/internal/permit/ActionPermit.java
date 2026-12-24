@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.action.ExecutionMode;
 import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.ContainerSessionId;
@@ -32,9 +33,11 @@ public final class ActionPermit {
     private final TargetRef targetRef;
     private final ContainerSessionId containerSessionId;
     private final Map<String, String> boundParameters;
+    private final AtomicResourceScope resourceScope;
     private final long issuedAtMonotonicNanos;
     private final long expiresAtMonotonicNanos;
 
+    /** Compatibility constructor. An absent resource scope supplies no evidence of an empty effect set. */
     public ActionPermit(
         String permitToken,
         ActionId actionId,
@@ -47,6 +50,45 @@ public final class ActionPermit {
         Map<String, String> boundParameters,
         long issuedAtMonotonicNanos,
         long expiresAtMonotonicNanos) {
+        this(permitToken, actionId, sessionId, taskId, generation, actionKind, targetRef, containerSessionId,
+            boundParameters, issuedAtMonotonicNanos, expiresAtMonotonicNanos, null);
+    }
+
+    /** Bind G07 to the exact request, the verified G03 locks and the protocol's possible effects. */
+    public ActionPermit(
+        String permitToken,
+        ActionRequest request,
+        AtomicResourceScope resourceScope,
+        long issuedAtMonotonicNanos,
+        long expiresAtMonotonicNanos) {
+        this(permitToken, request.actionId(), request.targetRef().sessionId(), request.taskId(), request.generation(),
+            request.actionKind(), request.targetRef(), request.containerSessionId().orElse(null), request.parameters(),
+            issuedAtMonotonicNanos, expiresAtMonotonicNanos, Objects.requireNonNull(resourceScope, "resourceScope"));
+        if (!resourceScope.lockBindings().keySet().containsAll(request.requiredResources())) {
+            throw new IllegalArgumentException("The lock group must cover every requested resource");
+        }
+        boolean readOnly = actionKind == ActionKind.ACTIVE_PROBE;
+        if (readOnly != resourceScope.possibleEffects().isEmpty()) {
+            throw new IllegalArgumentException("Only read-only probes have an empty effect set");
+        }
+        if (request.deadlineMonotonicNanos() > 0L && expiresAtMonotonicNanos > request.deadlineMonotonicNanos()) {
+            throw new IllegalArgumentException("Permit exceeds the request deadline");
+        }
+    }
+
+    private ActionPermit(
+        String permitToken,
+        ActionId actionId,
+        SessionId sessionId,
+        TaskId taskId,
+        TaskGeneration generation,
+        ActionKind actionKind,
+        TargetRef targetRef,
+        ContainerSessionId containerSessionId,
+        Map<String, String> boundParameters,
+        long issuedAtMonotonicNanos,
+        long expiresAtMonotonicNanos,
+        AtomicResourceScope resourceScope) {
         this.permitToken = requireNonBlank(permitToken, "permitToken");
         this.actionId = Objects.requireNonNull(actionId, "actionId");
         this.sessionId = Objects.requireNonNull(sessionId, "sessionId");
@@ -58,6 +100,14 @@ public final class ActionPermit {
                 "ActionPermit requires an ATOMIC_PERMIT ActionKind, got " + actionKind);
         }
         this.targetRef = Objects.requireNonNull(targetRef, "targetRef");
+        if (!sessionId.equals(targetRef.sessionId())) {
+            throw new IllegalArgumentException("Permit target belongs to a different session");
+        }
+        if (containerSessionId != null && (!taskId.equals(containerSessionId.taskId())
+            || !targetRef.equals(containerSessionId.targetRef()) || containerSessionId.windowId() <= 0)) {
+            throw new IllegalArgumentException("Permit window must match the task and target");
+        }
+        this.resourceScope = resourceScope;
         this.containerSessionId = containerSessionId;
         this.boundParameters = copyMap(boundParameters);
         if (expiresAtMonotonicNanos < issuedAtMonotonicNanos) {
@@ -101,6 +151,11 @@ public final class ActionPermit {
 
     public Map<String, String> boundParameters() {
         return boundParameters;
+    }
+
+    /** Immutable facts may be kept for reconciliation after the permit itself has been consumed. */
+    public Optional<AtomicResourceScope> resourceScope() {
+        return Optional.ofNullable(resourceScope);
     }
 
     public long issuedAtMonotonicNanos() {
@@ -156,6 +211,7 @@ public final class ActionPermit {
             && actionKind == other.actionKind
             && targetRef.equals(other.targetRef)
             && Objects.equals(containerSessionId, other.containerSessionId)
+            && Objects.equals(resourceScope, other.resourceScope)
             && boundParameters.equals(other.boundParameters);
     }
 
@@ -170,6 +226,7 @@ public final class ActionPermit {
             actionKind,
             targetRef,
             containerSessionId,
+            resourceScope,
             boundParameters,
             issuedAtMonotonicNanos,
             expiresAtMonotonicNanos);

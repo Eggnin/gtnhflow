@@ -93,6 +93,10 @@ public final class MotorExecutionReport {
         return afterSlots;
     }
 
+    /**
+     * Physical resources identified by the motor. With UNKNOWN, omission alone cannot rule out
+     * an effect on another resource in the permit's possible effect set.
+     */
     public Set<ResourceKey> affectedResources() {
         return affectedResources;
     }

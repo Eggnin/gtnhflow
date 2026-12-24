@@ -11,6 +11,15 @@ public interface PermitIssuer {
 
     ActionPermit issueAtomicPermit(ActionRequest request, long nowMonotonicNanos);
 
+    /**
+     * Use the actual lock bindings and verified protocol scope. The issuer must register this
+     * exact permit for single use. Never fall back to issuing an unscoped permit on failure.
+     */
+    default ActionPermit issueAtomicPermit(
+        ActionRequest request, AtomicResourceScope resources, long nowMonotonicNanos) {
+        throw new UnsupportedOperationException("Issuer does not support scoped atomic permits");
+    }
+
     ControlLease issueControlLease(
         ActionRequest request,
         int maxDurationTicks,

@@ -12,11 +12,14 @@ import com.gtnhflow.api.publicapi.task.TaskState;
  * Two-tier asynchronous black-box diagnostics sink contract implemented by
  * {@code platform-diagnostics} (specs/platform-diagnostics.md).
  *
+ * <p>Archive lifecycle and reservations belong to the host. Supply plugins with a separate
+ * {@link DiagnosticsReporter} object, never this sink cast to its parent interface.
+ *
  * <p>Implementations MUST NEVER perform synchronous disk IO or compression on the client main
  * thread, MUST NOT collect credentials or chat content, and MUST NEVER block emergency stop or
  * input release on failure.
  */
-public interface DiagnosticsSink {
+public interface DiagnosticsSink extends DiagnosticsReporter {
 
     void openWorldSession(SessionId sessionId, DimensionId dimensionId, long epochMillis);
 
@@ -24,14 +27,21 @@ public interface DiagnosticsSink {
 
     void openTaskArchive(TaskId taskId, SessionId sessionId, String pluginId, String title, long epochMillis);
 
+    /**
+     * Protect the archive before closing a task with unresolved effects. Only the last verified
+     * or explicitly acknowledged resolution may lift that protection, including after sealing.
+     * Implementations without retention support must report this to the host.
+     */
+    default void markTaskUnresolvedFault(TaskId taskId, boolean unresolvedFault) {
+        throw new UnsupportedOperationException("Task archive protection is unavailable");
+    }
+
     void closeTaskArchive(
         TaskId taskId,
         TaskState terminalState,
         String rootCauseCode,
         String summaryText,
         long epochMillis);
-
-    void record(DiagnosticsEvent event);
 
     void submitSnapshot(FieldSnapshotRequest snapshot);
 
