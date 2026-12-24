@@ -75,11 +75,21 @@ final class ArchitectureBoundaryB01Test {
 
     @Test
     void negativePlatformBusinessVocabularyFails() {
-        JavaClasses bad = new ClassFileImporter().importClasses(ForbiddenApiViolations.RecipeBusinessLeak.class);
+        JavaClasses badClass = new ClassFileImporter().importClasses(ForbiddenApiViolations.RecipeBusinessLeak.class);
+        JavaClasses badMethod = new ClassFileImporter().importClasses(ForbiddenApiViolations.BusinessMethodLeak.class);
+        JavaClasses badEnum = new ClassFileImporter().importClasses(ForbiddenApiViolations.BusinessEnumLeak.class);
         Assertions.assertThrows(
             AssertionError.class,
             () -> FIXTURE_RULES.platformAndApiMustBeFreeOfBusinessVocabulary()
-                .check(bad));
+                .check(badClass));
+        Assertions.assertThrows(
+            AssertionError.class,
+            () -> FIXTURE_RULES.platformAndApiMustBeFreeOfBusinessVocabulary()
+                .check(badMethod));
+        Assertions.assertThrows(
+            AssertionError.class,
+            () -> FIXTURE_RULES.platformAndApiMustBeFreeOfBusinessVocabulary()
+                .check(badEnum));
     }
 
     @Test
@@ -170,11 +180,18 @@ final class ArchitectureBoundaryB01Test {
 
     @Test
     void negativeMutableGlobalServiceLocatorFails() {
-        JavaClasses bad = new ClassFileImporter().importClasses(ForbiddenRuntimeViolations.MutableGlobalLocator.class);
+        JavaClasses badMutable = new ClassFileImporter()
+            .importClasses(ForbiddenRuntimeViolations.MutableGlobalLocator.class);
+        JavaClasses badAtomicFinal = new ClassFileImporter()
+            .importClasses(ForbiddenRuntimeViolations.AtomicFinalGlobalLocator.class);
         Assertions.assertThrows(
             AssertionError.class,
             () -> FIXTURE_RULES.noStaticMutableGlobalServiceLocators()
-                .check(bad));
+                .check(badMutable));
+        Assertions.assertThrows(
+            AssertionError.class,
+            () -> FIXTURE_RULES.noStaticMutableGlobalServiceLocators()
+                .check(badAtomicFinal));
     }
 
     @Test

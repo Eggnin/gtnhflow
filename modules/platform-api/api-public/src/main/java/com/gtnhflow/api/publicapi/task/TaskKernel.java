@@ -31,6 +31,12 @@ public interface TaskKernel {
 
     boolean isEmergencyStopped();
 
+    /**
+     * Explicitly clears the emergency-stop latch after player acknowledgement. Previously revoked
+     * tasks remain stopped and MUST NOT auto-resume (ARCHITECTURE_RULES.md §6.1).
+     */
+    boolean resetEmergencyStop(String confirmationNote);
+
     List<UnresolvedRestriction> unresolvedRestrictions();
 
     boolean reconcileAndClearRestriction(ResourceKey resourceKey, String confirmationNote);

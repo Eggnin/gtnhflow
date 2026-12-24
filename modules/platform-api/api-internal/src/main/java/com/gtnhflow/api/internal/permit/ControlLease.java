@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.action.ExecutionMode;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
@@ -44,6 +45,10 @@ public final class ControlLease {
         this.taskId = Objects.requireNonNull(taskId, "taskId");
         this.generation = Objects.requireNonNull(generation, "generation");
         this.actionKind = Objects.requireNonNull(actionKind, "actionKind");
+        if (actionKind.requiredExecutionMode() != ExecutionMode.CONTINUOUS_LEASE) {
+            throw new IllegalArgumentException(
+                "ControlLease requires a CONTINUOUS_LEASE ActionKind, got " + actionKind);
+        }
         this.targetRef = Objects.requireNonNull(targetRef, "targetRef");
         if (maxDurationTicks < 1) {
             throw new IllegalArgumentException("maxDurationTicks must be >= 1, got " + maxDurationTicks);

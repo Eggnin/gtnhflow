@@ -1,6 +1,7 @@
 package com.gtnhflow.api.publicapi;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -12,10 +13,14 @@ import org.junit.jupiter.api.Test;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
+import com.gtnhflow.api.publicapi.action.EvidenceRequirement;
 import com.gtnhflow.api.publicapi.action.ExecutionMode;
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.FieldSnapshotRequest;
+import com.gtnhflow.api.publicapi.diagnostics.OpenWindowFieldState;
+import com.gtnhflow.api.publicapi.diagnostics.PlayerFieldState;
 import com.gtnhflow.api.publicapi.gate.CostComponent;
 import com.gtnhflow.api.publicapi.gate.CostVector;
 import com.gtnhflow.api.publicapi.gate.GateDecision;
@@ -24,6 +29,7 @@ import com.gtnhflow.api.publicapi.gate.GateId;
 import com.gtnhflow.api.publicapi.gate.GateReason;
 import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
@@ -89,21 +95,29 @@ final class PlatformApiPublicContractTest {
     }
 
     @Test
-    void actionRequestDefensivelyCopiesMutableInputsAndIncludesTargetResource() {
+    void actionRequestValidatesModeEvidenceAndDefensivelyCopiesInputs() {
         SessionId session = new SessionId("sess-1");
         DimensionId dim = new DimensionId(0);
         ResourceKey targetRes = new ResourceKey("container", dim, "10,64,20");
         ResourceKey extraRes = new ResourceKey("container", dim, "11,64,20");
         TargetRef target = new TargetRef(session, dim, new BlockPos3(10, 64, 20), "main", 1L, targetRes);
+        TaskId taskId = new TaskId("task-1");
+        ContainerSessionId containerSession = new ContainerSessionId(taskId, target, 4, 1L);
 
         Set<ResourceKey> mutableResources = new HashSet<ResourceKey>();
         mutableResources.add(extraRes);
         Map<String, String> mutableParams = new HashMap<String, String>();
         mutableParams.put("slot", "0");
 
+        EvidenceRequirement reqEvidence = new EvidenceRequirement(
+            Collections.singleton("allowedToWork"),
+            3000L,
+            TelemetrySource.CONTAINER_SYNC,
+            true);
+
         ActionRequest req = new ActionRequest(
             new ActionId("act-1"),
-            new TaskId("task-1"),
+            taskId,
             TaskGeneration.INITIAL,
             new StepId("step-1"),
             "test-plugin",
@@ -111,6 +125,8 @@ final class PlatformApiPublicContractTest {
             ExecutionMode.ATOMIC_PERMIT,
             target,
             AccessCapability.EXTRACT,
+            containerSession,
+            reqEvidence,
             mutableResources,
             mutableParams,
             1_000_000L);
@@ -120,10 +136,100 @@ final class PlatformApiPublicContractTest {
 
         Assertions.assertTrue(req.requiredResources().contains(targetRes));
         Assertions.assertTrue(req.requiredResources().contains(extraRes));
+        Assertions.assertEquals(containerSession, req.containerSessionId().get());
+        Assertions.assertEquals(reqEvidence, req.evidenceRequirement());
         Assertions.assertEquals("0", req.parameters().get("slot"));
         Assertions.assertThrows(
             UnsupportedOperationException.class,
             () -> req.parameters().put("hack", "true"));
+
+        // Mismatched ActionKind vs ExecutionMode must fail
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new ActionRequest(
+                new ActionId("act-bad-mode"),
+                taskId,
+                TaskGeneration.INITIAL,
+                new StepId("step-1"),
+                "test-plugin",
+                ActionKind.OPEN_CONTAINER,
+                ExecutionMode.CONTINUOUS_LEASE,
+                target,
+                AccessCapability.OPEN,
+                null,
+                EvidenceRequirement.NONE,
+                null,
+                null,
+                1_000_000L));
+
+        // ACTIVE_PROBE must never allow recursive auto-refresh probes (A05)
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new ActionRequest(
+                new ActionId("act-bad-probe"),
+                taskId,
+                TaskGeneration.INITIAL,
+                new StepId("step-1"),
+                "test-plugin",
+                ActionKind.ACTIVE_PROBE,
+                ExecutionMode.ATOMIC_PERMIT,
+                target,
+                AccessCapability.VIEW,
+                null,
+                reqEvidence,
+                null,
+                null,
+                1_000_000L));
+    }
+
+    @Test
+    void fieldSnapshotRequestSupportsStructuredPlayerWindowAndDeferredSupplement() {
+        SessionId session = new SessionId("sess-1");
+        DimensionId dim = new DimensionId(0);
+        BlockPos3 pos = new BlockPos3(10, 64, 20);
+        SnapshotStamp stamp = new SnapshotStamp(session, dim, TelemetrySource.CLIENT_WORLD, 1000L, 10L, 1L);
+        TargetRef target = new TargetRef(session, dim, pos, null, 1L, new ResourceKey("block", dim, "10,64,20"));
+        ContainerSessionId winSession = new ContainerSessionId(new TaskId("task-1"), target, 3, 1L);
+
+        PlayerFieldState playerState = new PlayerFieldState(
+            dim,
+            pos,
+            10.5,
+            64.0,
+            20.5,
+            90.0f,
+            0.0f,
+            0,
+            Collections.singletonList(SlotSnapshot.empty(0)),
+            Collections.singletonList(SlotSnapshot.empty(0)),
+            SlotSnapshot.empty(0));
+
+        OpenWindowFieldState windowState = new OpenWindowFieldState(
+            winSession,
+            3,
+            "net.minecraft.inventory.ContainerChest",
+            Collections.singletonList(SlotSnapshot.empty(0)));
+
+        FieldSnapshotRequest snapshot = FieldSnapshotRequest.builder("snap-1", stamp, "GATE_REJECT")
+            .taskId(new TaskId("task-1"))
+            .targetRef(target)
+            .playerState(playerState)
+            .openWindowState(windowState)
+            .captureDurationNanos(6_000_000L)
+            .degradedSampling(true)
+            .deferredSupplementWindow(6_000_000L, 12_000_000L)
+            .build();
+
+        Assertions.assertTrue(snapshot.playerState().isPresent());
+        Assertions.assertTrue(snapshot.openWindowState().isPresent());
+        Assertions.assertTrue(snapshot.degradedSampling());
+        Assertions.assertEquals(Long.valueOf(12_000_000L), snapshot.deferredSupplementEndNanos().get());
+
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> FieldSnapshotRequest.builder("snap-bad", stamp, "GATE_REJECT")
+                .deferredSupplementWindow(20L, 10L)
+                .build());
     }
 
     @Test

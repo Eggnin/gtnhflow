@@ -5,14 +5,16 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.StepId;
+import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
-import com.gtnhflow.api.publicapi.id.TargetRef;
 
 /**
  * Deeply immutable action intent submitted to {@code TaskKernel} for evaluation through G01-G07.
@@ -28,6 +30,8 @@ public final class ActionRequest {
     private final ExecutionMode executionMode;
     private final TargetRef targetRef;
     private final AccessCapability requiredCapability;
+    private final ContainerSessionId containerSessionId;
+    private final EvidenceRequirement evidenceRequirement;
     private final Set<ResourceKey> requiredResources;
     private final Map<String, String> parameters;
     private final long deadlineMonotonicNanos;
@@ -42,6 +46,8 @@ public final class ActionRequest {
         ExecutionMode executionMode,
         TargetRef targetRef,
         AccessCapability requiredCapability,
+        ContainerSessionId containerSessionId,
+        EvidenceRequirement evidenceRequirement,
         Set<ResourceKey> requiredResources,
         Map<String, String> parameters,
         long deadlineMonotonicNanos) {
@@ -52,8 +58,18 @@ public final class ActionRequest {
         this.pluginId = requireNonBlank(pluginId, "pluginId");
         this.actionKind = Objects.requireNonNull(actionKind, "actionKind");
         this.executionMode = Objects.requireNonNull(executionMode, "executionMode");
+        if (actionKind.requiredExecutionMode() != executionMode) {
+            throw new IllegalArgumentException(
+                "ActionKind " + actionKind + " requires " + actionKind.requiredExecutionMode()
+                    + ", got " + executionMode);
+        }
         this.targetRef = Objects.requireNonNull(targetRef, "targetRef");
         this.requiredCapability = Objects.requireNonNull(requiredCapability, "requiredCapability");
+        this.containerSessionId = containerSessionId;
+        this.evidenceRequirement = evidenceRequirement == null ? EvidenceRequirement.NONE : evidenceRequirement;
+        if (actionKind == ActionKind.ACTIVE_PROBE && this.evidenceRequirement.allowAutoRefreshProbe()) {
+            throw new IllegalArgumentException("ACTIVE_PROBE requests must never allow recursive auto-refresh probes");
+        }
         this.requiredResources = copyResourceSet(requiredResources, targetRef.resourceKey());
         this.parameters = copyStringMap(parameters);
         this.deadlineMonotonicNanos = deadlineMonotonicNanos;
@@ -93,6 +109,14 @@ public final class ActionRequest {
 
     public AccessCapability requiredCapability() {
         return requiredCapability;
+    }
+
+    public Optional<ContainerSessionId> containerSessionId() {
+        return Optional.ofNullable(containerSessionId);
+    }
+
+    public EvidenceRequirement evidenceRequirement() {
+        return evidenceRequirement;
     }
 
     public Set<ResourceKey> requiredResources() {
@@ -159,6 +183,8 @@ public final class ActionRequest {
             && executionMode == other.executionMode
             && targetRef.equals(other.targetRef)
             && requiredCapability == other.requiredCapability
+            && Objects.equals(containerSessionId, other.containerSessionId)
+            && evidenceRequirement.equals(other.evidenceRequirement)
             && requiredResources.equals(other.requiredResources)
             && parameters.equals(other.parameters);
     }
@@ -175,6 +201,8 @@ public final class ActionRequest {
             executionMode,
             targetRef,
             requiredCapability,
+            containerSessionId,
+            evidenceRequirement,
             requiredResources,
             parameters,
             deadlineMonotonicNanos);

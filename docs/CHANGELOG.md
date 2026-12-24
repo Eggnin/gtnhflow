@@ -32,6 +32,27 @@
 
 ## 更新记录
 
+## [2026-12-24] 补齐 `platform-api` 四处异步/诊断/模式契约缺口并收紧 `B01` 架构规则
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：`platform-api`（`api-public` / `api-internal`）、`app-bootstrap`（`B01` 测试）、`docs`（`CHANGELOG.md`）
+- **变更类型**：`规格变更`、`新建模块`
+- **变更摘要**：
+  - **补齐 `MotorService` 异步回执与连续租约上报通道**（`platform-api-internal`）：新增 `ControlLeaseState`、`ControlLeaseReport`（含起终点、最近点、高度差与 6 面实测遮挡）、`MotorReportListener`（`onAtomicExecutionReport` / `onControlLeaseReport`）；在 `MotorService` 增加 `setReportListener`、`onClientTick` 并将 `startOrContinueLease` 返回即时 `ControlLeaseReport`。
+  - **补齐 `ActiveProbePort` 异步完成/超时唤醒通道**（`platform-api-internal`）：新增 `ProbeCompletionState`、`ProbeCompletionEvent`、`ProbeCompletionListener`；扩展 `ProbeQuotaDecision` 显式区分 `adapterAvailable` 与 `passiveCrosshairMatch`；在 `ActiveProbePort` 增加 `setCompletionListener` 与 `onClientTick`。
+  - **补齐 `DiagnosticsSink` 两级归档生命周期、本地日志目录查询与结构化现场快照**（`platform-api-public`）：将 `SessionLifecycleListener` 从 `api-internal` 迁至 `api-public`（`com.gtnhflow.api.publicapi.service`）供 `platform-diagnostics` 等全员统一监听；为 `DiagnosticsSink` 增加 `openWorldSession`/`closeWorldSession`、`openTaskArchive`/`closeTaskArchive`、`activeLogDirectoryPath`/`taskArchiveDirectoryPath`（纯 `String`，保持零 IO）；新增 `PlayerFieldState` 与 `OpenWindowFieldState` 并将 `FieldSnapshotRequest` 升级为带结构化背包/装备/光标/窗口/目标遥测/已知库存及分帧补采时间窗的 `Builder` 模型。
+  - **补齐 `TaskKernel` 急停复位与 `ActionRequest`/`ActionPermit`/`ControlLease` 一致性约束**：在 `TaskKernel` 新增 `resetEmergencyStop(confirmationNote)`；为 `ActionKind` 绑定规范 `requiredExecutionMode()` 并在 `ActionRequest`/`ActionPermit`/`ControlLease` 构造期强制校验；在 `ActionRequest` 与 `ActionPermit` 新增显式可选 `ContainerSessionId`，并在 `ActionRequest` 新增 `EvidenceRequirement`（强制拦截 `ACTIVE_PROBE` 允许递归自动补查）。
+  - **收紧 `B01` 字节码架构测试（P2）**：`ArchitectureRulesSuite` 的 `noStaticMutableGlobalServiceLocators` 同步拦截 `static final AtomicReference/Collection/Map/ThreadLocal` 等可变静态容器；`platformAndApiMustBeFreeOfBusinessVocabulary` 扩展扫描字段、枚举常量与方法名，并补齐对应反例单测。
+- **前置门禁链排查结论**：不适用（阶段 1 契约层定型补齐，未进入具体模块实现）。
+- **清理/删除的旧代码或死逻辑**：删除迁往 `api-public` 后的旧 `api-internal/.../lifecycle/SessionLifecycleListener.java`，保持单一事实源。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，严格维持 `api-public` 零依赖/零 IO/零业务词与 `api-internal` 隔离
+  - [x] 未触碰并行开发中的 `docs/ui-prototype/` 目录
+  - [x] 全部跨模块异步回调、归档边界与结构化证据契约已定型，可供各模块独立并行开发
+- **验证结果**：
+  - **编译与字节码测试（`B01` 通过）**：`GRADLE_USER_HOME=D:\Antigravity\cache\gradle .\gradlew.bat verifyModuleBoundaries check` 全量通过（10 模块物理依赖精确校验与无环检查、`:app-bootstrap:spotlessCheck`、`checkWildcardImportsMain/Test` 全绿）。
+  - **JUnit 5 共 22/22 通过（0 失败 / 0 错误 / 0 跳过）**：`PlatformApiPublicContractTest` 7/7、`PlatformApiInternalContractTest` 3/3、`ArchitectureBoundaryB01Test` 12/12；零插件编译 `-PgtnhflowEnableCraftingPlugin=false :app-bootstrap:compileJava` 通过。
+  - **模拟单测 / GTNH 2.9 实机结果**：未执行（契约层定型，未打正式包、未部署）。
+
 ## [2026-12-24] 搭建 GTNH 2.9.2 多模块 RFG 工程骨架、`platform-api` 纯契约层与 `B01` 架构测试
 - **提交 / 分支**：`main` / 待提交
 - **涉及模块**：根目录构建文件、`platform-api`（`api-public` / `api-internal`）、`app-bootstrap`、其余 7 个模块的空壳 `build.gradle.kts`、`docs`（`CHANGELOG.md`）

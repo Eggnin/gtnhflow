@@ -4,9 +4,12 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.action.ExecutionMode;
 import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
@@ -27,6 +30,7 @@ public final class ActionPermit {
     private final TaskGeneration generation;
     private final ActionKind actionKind;
     private final TargetRef targetRef;
+    private final ContainerSessionId containerSessionId;
     private final Map<String, String> boundParameters;
     private final long issuedAtMonotonicNanos;
     private final long expiresAtMonotonicNanos;
@@ -39,6 +43,7 @@ public final class ActionPermit {
         TaskGeneration generation,
         ActionKind actionKind,
         TargetRef targetRef,
+        ContainerSessionId containerSessionId,
         Map<String, String> boundParameters,
         long issuedAtMonotonicNanos,
         long expiresAtMonotonicNanos) {
@@ -48,7 +53,12 @@ public final class ActionPermit {
         this.taskId = Objects.requireNonNull(taskId, "taskId");
         this.generation = Objects.requireNonNull(generation, "generation");
         this.actionKind = Objects.requireNonNull(actionKind, "actionKind");
+        if (actionKind.requiredExecutionMode() != ExecutionMode.ATOMIC_PERMIT) {
+            throw new IllegalArgumentException(
+                "ActionPermit requires an ATOMIC_PERMIT ActionKind, got " + actionKind);
+        }
         this.targetRef = Objects.requireNonNull(targetRef, "targetRef");
+        this.containerSessionId = containerSessionId;
         this.boundParameters = copyMap(boundParameters);
         if (expiresAtMonotonicNanos < issuedAtMonotonicNanos) {
             throw new IllegalArgumentException("Permit expiry cannot precede issuance");
@@ -83,6 +93,10 @@ public final class ActionPermit {
 
     public TargetRef targetRef() {
         return targetRef;
+    }
+
+    public Optional<ContainerSessionId> containerSessionId() {
+        return Optional.ofNullable(containerSessionId);
     }
 
     public Map<String, String> boundParameters() {
@@ -141,6 +155,7 @@ public final class ActionPermit {
             && generation.equals(other.generation)
             && actionKind == other.actionKind
             && targetRef.equals(other.targetRef)
+            && Objects.equals(containerSessionId, other.containerSessionId)
             && boundParameters.equals(other.boundParameters);
     }
 
@@ -154,6 +169,7 @@ public final class ActionPermit {
             generation,
             actionKind,
             targetRef,
+            containerSessionId,
             boundParameters,
             issuedAtMonotonicNanos,
             expiresAtMonotonicNanos);

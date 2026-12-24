@@ -25,4 +25,13 @@ public final class ForbiddenApiViolations {
 
     public static final class RecipeBusinessLeak {
     }
+
+    public static final class BusinessMethodLeak {
+
+        void startCraftingOrder() {}
+    }
+
+    public enum BusinessEnumLeak {
+        CRAFT_ITEM
+    }
 }

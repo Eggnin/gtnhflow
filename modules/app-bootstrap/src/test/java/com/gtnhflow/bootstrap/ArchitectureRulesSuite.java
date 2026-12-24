@@ -10,6 +10,7 @@ import java.util.Map;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaField;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.domain.JavaModifier;
 import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
@@ -40,6 +41,19 @@ final class ArchitectureRulesSuite {
 
     private static final List<String> FORBIDDEN_PLATFORM_BUSINESS_TOKENS = Collections
         .unmodifiableList(Arrays.asList("recipe", "craft", "ingredient", "orevein", "mining", "farming", "beekeeping"));
+
+    private static final List<String> FORBIDDEN_STATIC_MUTABLE_HOLDER_PREFIXES = Collections
+        .unmodifiableList(Arrays.asList("java.util.concurrent.atomic.", "java.lang.ThreadLocal"));
+
+    private static final List<String> FORBIDDEN_STATIC_MUTABLE_COLLECTION_TYPES = Collections.unmodifiableList(
+        Arrays.asList(
+            "java.util.Collection",
+            "java.util.List",
+            "java.util.Set",
+            "java.util.Map",
+            "java.util.Queue",
+            "java.util.Deque",
+            "java.util.concurrent.ConcurrentMap"));
 
     private final String root;
 
@@ -160,21 +174,22 @@ final class ArchitectureRulesSuite {
     }
 
     ArchRule platformAndApiMustBeFreeOfBusinessVocabulary() {
-        ArchCondition<JavaClass> haveNoBusinessName = new ArchCondition<JavaClass>(
-            "not use domain-specific business vocabulary in platform/api class names") {
+        ArchCondition<JavaClass> haveNoBusinessVocabulary = new ArchCondition<JavaClass>(
+            "not use domain-specific business vocabulary in platform/api classes, fields, enum constants, or methods") {
 
             @Override
             public void check(JavaClass item, ConditionEvents events) {
-                String lower = item.getSimpleName()
-                    .toLowerCase(Locale.ROOT);
-                for (String token : FORBIDDEN_PLATFORM_BUSINESS_TOKENS) {
-                    if (lower.contains(token)) {
-                        events.add(
-                            SimpleConditionEvent.violated(
-                                item,
-                                item.getName() + " violates base-layer business neutrality (matched token '"
-                                    + token
-                                    + "')"));
+                checkToken(item, "class " + item.getName(), item.getSimpleName(), events);
+                for (JavaField field : item.getFields()) {
+                    if (!field.getModifiers()
+                        .contains(JavaModifier.SYNTHETIC)) {
+                        checkToken(item, "field " + field.getFullName(), field.getName(), events);
+                    }
+                }
+                for (JavaMethod method : item.getMethods()) {
+                    if (!method.getModifiers()
+                        .contains(JavaModifier.SYNTHETIC)) {
+                        checkToken(item, "method " + method.getFullName(), method.getName(), events);
                     }
                 }
             }
@@ -183,7 +198,7 @@ final class ArchitectureRulesSuite {
         return ArchRuleDefinition.classes()
             .that()
             .resideInAnyPackage(root + ".api..", root + ".platform..")
-            .should(haveNoBusinessName)
+            .should(haveNoBusinessVocabulary)
             .allowEmptyShould(true)
             .because("ARCHITECTURE_RULES.md §1.1 forbids business domain contamination in platform-* and platform-api");
     }
@@ -196,18 +211,43 @@ final class ArchitectureRulesSuite {
             .and()
             .areStatic()
             .and()
-            .areNotFinal()
-            .and()
             .doNotHaveModifier(JavaModifier.SYNTHETIC)
-            .should(new ArchCondition<JavaField>("not exist as mutable static state or global service locator") {
+            .should(new ArchCondition<JavaField>("not hold mutable static state or global service locators") {
 
                 @Override
                 public void check(JavaField field, ConditionEvents events) {
-                    events.add(
-                        SimpleConditionEvent.violated(
-                            field,
-                            field.getFullName()
-                                + " is a mutable static field (potential global service locator or shared mutable state)"));
+                    if (!field.getModifiers()
+                        .contains(JavaModifier.FINAL)) {
+                        events.add(
+                            SimpleConditionEvent.violated(
+                                field,
+                                field.getFullName()
+                                    + " is a non-final static field (potential global service locator or shared mutable state)"));
+                        return;
+                    }
+                    String rawTypeName = field.getRawType()
+                        .getName();
+                    for (String prefix : FORBIDDEN_STATIC_MUTABLE_HOLDER_PREFIXES) {
+                        if (rawTypeName.startsWith(prefix)) {
+                            events.add(
+                                SimpleConditionEvent.violated(
+                                    field,
+                                    field.getFullName() + " is a static final mutable holder (" + rawTypeName + ")"));
+                            return;
+                        }
+                    }
+                    for (String collectionType : FORBIDDEN_STATIC_MUTABLE_COLLECTION_TYPES) {
+                        if (field.getRawType()
+                            .isAssignableTo(collectionType)) {
+                            events.add(
+                                SimpleConditionEvent.violated(
+                                    field,
+                                    field.getFullName() + " is a static collection/map holder ("
+                                        + rawTypeName
+                                        + ") that may act as a global registry or shared mutable state"));
+                            return;
+                        }
+                    }
                 }
             })
             .allowEmptyShould(true)
@@ -236,6 +276,18 @@ final class ArchitectureRulesSuite {
         platformAndApiMustBeFreeOfBusinessVocabulary().check(classes);
         noStaticMutableGlobalServiceLocators().check(classes);
         moduleSlicesMustBeFreeOfCycles().check(classes);
+    }
+
+    private static void checkToken(JavaClass owner, String targetLabel, String identifier, ConditionEvents events) {
+        String lower = identifier.toLowerCase(Locale.ROOT);
+        for (String token : FORBIDDEN_PLATFORM_BUSINESS_TOKENS) {
+            if (lower.contains(token)) {
+                events.add(
+                    SimpleConditionEvent.violated(
+                        owner,
+                        targetLabel + " violates base-layer business neutrality (matched token '" + token + "')"));
+            }
+        }
     }
 
     private static String[] concat(String[]... arrays) {
