@@ -197,6 +197,19 @@ final class NativeBlockTransfers implements BlockTransferTransport {
                     && s.count() > 0)) {
             return "未找到目标物品";
         }
+        // Repeat the check after the Forge event as well. Vanilla can ignore damage for items without subtypes.
+        int protectedCount = "true".equals(params.get("restrictMerges")) ? 36 : 9;
+        for (int i = 0; i < protectedCount; i++) {
+            ItemStack stack = player.inventory.getStackInSlot(i);
+            if (stack == null || !stack.isStackable() || stack.stackSize >= Math.min(64, stack.getMaxStackSize())) continue;
+            ItemKey other = keys.apply(stack).orElse(null);
+            if (other == null) return "无法核实已有物品";
+            if (other.registryName().equals(item.registryName()) && other.equivalenceNbt().equals(item.equivalenceNbt())
+                && (!stack.getHasSubtypes() || other.meta() == item.meta())
+                && (!item.equals(other) || !Integer.toString(stack.stackSize).equals(params.get("mergeBefore." + i)))) {
+                return "取物可能合入未授权的第 " + (i + 1) + " 格";
+            }
+        }
         // addItemStackToInventory can put the first delivered item in the selected hotbar slot.
         ItemStack hand = player.getHeldItem();
         if (hand != null && (!"true".equals(params.get("continuedExtraction")) || !keys.apply(hand)

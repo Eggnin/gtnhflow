@@ -8,5 +8,6 @@ public enum AccessCapability {
     OPEN,
     EXTRACT,
     INSERT,
-    INTERACT
+    INTERACT,
+    SELECT_HOTBAR
 }

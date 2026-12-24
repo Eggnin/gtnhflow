@@ -4,6 +4,7 @@ import java.util.Optional;
 
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.perception.CarrierFill;
 import com.gtnhflow.api.publicapi.perception.StoragePort;
@@ -26,6 +27,7 @@ public interface WorldProbeAccess {
     }
 
     default long heldTerminalToken() { return 0L; }
+    default Optional<HotbarState> hotbar() { return Optional.empty(); }
     default int cursorStackLimit(com.gtnhflow.api.publicapi.model.ItemKey key) { return 0; }
     default Optional<CarrierFill> selectedCarrier(FluidKey fluid) { return Optional.empty(); }
     default Optional<CarrierFill> carrierAt(FluidKey fluid,int slot) {

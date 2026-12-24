@@ -286,6 +286,7 @@ public final class LocalStorageCommand extends CommandBase {
                     .orElse("");
                 if (reason.contains("UNVERIFIED_PROTOCOL_PATH")) return "无法核实来源或窗口归属，已停止。请检查手持物和箱子是否空闲";
                 if (reason.contains("INVENTORY_FULL")) return "背包没有可用空间，已停止";
+                if (reason.contains("PROTECTED_STACK")) return "取物可能改变快捷栏已有物品，已停止";
                 if (reason.contains("WINDOW_CHANGED")) return "当前窗口已变化，已停止";
                 return "已停止 " + reason;
             default:

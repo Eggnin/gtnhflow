@@ -323,6 +323,41 @@ final class ExpandedStorageRouteTest {
     }
 
     @Test
+    void ordinaryDrawerWithdrawalWillNotTopUpExistingHotbarContents() {
+        game.inventory.set(4, SlotSnapshot.occupied(4, ITEM, 7));
+        request(Kind.DRAWER, 1);
+        ticks(12);
+        assertEquals(TaskState.FAILED, state());
+        assertEquals(0, game.sends);
+        assertEquals(SlotSnapshot.occupied(4, ITEM, 7), game.inventory.get(4));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Kind.class, names = { "CHEST", "HANDHELD", "TERMINAL" })
+    void itemDeliveriesNeverUseHotbarSpaceOrMergeIntoExistingStacks(Kind kind) {
+        game.inventory.set(3, SlotSnapshot.occupied(3, ITEM, 7));
+        List<SlotSnapshot> original = new ArrayList<>(game.inventory.subList(0, 9));
+        request(kind, 2);
+        if (kind == Kind.CHEST) game.slots.set(17, SlotSnapshot.occupied(17, ITEM, 2));
+        open();
+        complete();
+        assertEquals(original, game.inventory.subList(0, 9));
+        assertEquals(SlotSnapshot.occupied(9, ITEM, 2), game.inventory.get(9));
+    }
+
+    @Test
+    void fullMainInventoryWithEmptyHotbarDoesNotInitiatePickup() {
+        for (int i = 9; i < 36; i++) game.inventory.set(i, SlotSnapshot.occupied(i, ITEM, 64));
+        request(Kind.CHEST, 1);
+        game.slots.set(17, SlotSnapshot.occupied(17, ITEM, 1));
+        open();
+        ticks(3);
+        assertEquals(TaskState.FAILED, state());
+        assertTrue(game.clicks.isEmpty());
+        assertEquals(0, game.sends);
+    }
+
+    @Test
     void fullBackpackSyncCanProveDirectDeliveryButNotATruncatedOne() {
         request(Kind.DRAWER, 1);
         ticks(6);

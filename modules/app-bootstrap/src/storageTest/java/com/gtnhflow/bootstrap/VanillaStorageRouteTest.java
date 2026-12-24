@@ -193,6 +193,11 @@ final class VanillaStorageRouteTest {
         assertEquals(Collections.singletonList(game.sourceSlot), game.clicks);
         assertEquals(0, plugin.delivered());
         ContainerWindowBridge.onConfirmTransaction(new S32PacketConfirmTransaction(7, game.transaction, true), now);
+        tick(true);
+        assertEquals(2, game.clicks.size());
+        assertEquals(game.playerWindowSlot(7, 9), game.clicks.get(1));
+        assertEquals(0, plugin.delivered());
+        ContainerWindowBridge.onConfirmTransaction(new S32PacketConfirmTransaction(7, game.transaction, true), now);
         for (int i = 0; i < 8 && !plugin.latest()
             .get()
             .state()
@@ -302,6 +307,24 @@ final class VanillaStorageRouteTest {
             }
         };
         private boolean staged;
+
+        @Override
+        public short sendWindowClick(int id, int index, int button, int mode) {
+            assertEquals(0, mode);
+            assertEquals(0, button);
+            short tx = super.sendWindowClick(id, index, button, mode);
+            if (backpack.getItemStack() == null) {
+                backpack.setItemStack(
+                    chest.getSlot(index)
+                        .decrStackSize(1));
+            } else {
+                chest.getSlot(index)
+                    .putStack(backpack.getItemStack());
+                backpack.setItemStack(null);
+            }
+            snapshotChest();
+            return tx;
+        }
 
         @Override
         public boolean hold(GuiContainer candidate) {

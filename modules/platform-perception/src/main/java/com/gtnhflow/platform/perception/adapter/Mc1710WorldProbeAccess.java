@@ -23,6 +23,7 @@ import net.minecraft.world.chunk.Chunk;
 
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.perception.StoragePort;
@@ -295,6 +296,21 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     public long heldTerminalToken() {
         Minecraft client = currentClient();
         return handheld.token(client == null || client.thePlayer == null ? null : client.thePlayer.inventory);
+    }
+
+    @Override
+    public Optional<HotbarState> hotbar() {
+        Minecraft mc = currentClient();
+        if (mc == null || mc.thePlayer == null) return Optional.empty();
+        net.minecraft.entity.player.InventoryPlayer bag = mc.thePlayer.inventory;
+        int empty = bag.currentItem;
+        if (bag.getCurrentItem() != null) {
+            empty = -1;
+            for (int i = 0; i < 9; i++) {
+                if (bag.getStackInSlot(i) == null) { empty = i; break; }
+            }
+        }
+        return Optional.of(new HotbarState(bag.currentItem, empty));
     }
 
     @Override public int cursorStackLimit(com.gtnhflow.api.publicapi.model.ItemKey key) {

@@ -21,12 +21,14 @@ import com.gtnhflow.api.publicapi.gate.GateDecision;
 import com.gtnhflow.api.publicapi.gate.GateId;
 import com.gtnhflow.api.publicapi.gate.GateReason;
 import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.StepId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.CarrierFill;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
@@ -57,6 +59,9 @@ final class BlockWithdrawalTask implements Withdrawal {
     private long delivered;
     private int step;
     private long waitForLook;
+    private final Map<Integer, Long> merges = new LinkedHashMap<>();
+    private final Map<Integer, Long> gains = new LinkedHashMap<>();
+    private final boolean restricted;
 
     @Override
     public OptionalLong passiveWaitDeadlineNanos() {
@@ -64,7 +69,7 @@ final class BlockWithdrawalTask implements Withdrawal {
     }
 
     BlockWithdrawalTask(String owner, TaskId id, StoragePort port, String adapter, StorageWithdrawalRequest item,
-        FluidWithdrawalRequest fluid, CarrierFill carrier) {
+        FluidWithdrawalRequest fluid, CarrierFill carrier, List<SlotSnapshot> allowedMerges) {
         this.owner = owner;
         this.id = id;
         if ((item == null) == (fluid == null) || (fluid == null) != (carrier == null)) {
@@ -74,6 +79,15 @@ final class BlockWithdrawalTask implements Withdrawal {
         this.port = port;
         this.adapter = adapter;
         this.item = item;
+        restricted = allowedMerges != null;
+        if (restricted) {
+            for (SlotSnapshot row : allowedMerges) {
+                if (row.slotIndex() >= 36 || !row.itemKey().filter(item.itemKey()::equals).isPresent()
+                    || row.count() <= 0 || row.count() > 64 || merges.put(row.slotIndex(), row.count()) != null) {
+                    throw new IllegalArgumentException("允许合堆的来源格无效");
+                }
+            }
+        }
         this.fluid = fluid;
         target = item != null ? item.targetRef() : fluid.targetRef();
         stamp = item != null ? item.stamp() : fluid.stamp();
@@ -111,6 +125,23 @@ final class BlockWithdrawalTask implements Withdrawal {
     @Override
     public long delivered() {
         return delivered;
+    }
+
+    @Override
+    public Map<Integer, Long> receivedSlots() {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(gains));
+    }
+
+    private void recordGain(ActionOutcome outcome) {
+        int changed = -1;
+        for (int i = 0; i < 36; i++) {
+            if (!outcome.affectedResources().contains(new ResourceKey("player", new DimensionId(0), "slot:" + i))) continue;
+            if (changed >= 0) throw new IllegalStateException("单件入包对应多个背包格");
+            changed = i;
+        }
+        if (changed < 0) throw new IllegalStateException("没有已核实的实际入包格");
+        gains.merge(changed, 1L, Math::addExact);
+        merges.merge(changed, 1L, Math::addExact);
     }
 
     @Override
@@ -189,6 +220,7 @@ final class BlockWithdrawalTask implements Withdrawal {
         if (outcome.state() != ActionOutcomeState.CONFIRMED) throw new IllegalStateException("取物效果待核对");
         if (pending.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             if (outcome.verifiedUnits() != dose) throw new IllegalStateException("实收数量不符");
+            if (item != null) recordGain(outcome);
             delivered += dose;
             if (delivered == quantity) return Optional.empty();
             SnapshotStamp next = view.perception()
@@ -216,6 +248,8 @@ final class BlockWithdrawalTask implements Withdrawal {
         params.put("adapterId", adapter);
         if (item != null) {
             StorageParameters.item(params, item.itemKey(), dose);
+            if (restricted) params.put("restrictMerges", "true");
+            merges.forEach((slot, count) -> params.put("mergeBefore." + slot, Long.toString(count)));
             if (delivered > 0) params.put("continuedExtraction", "true");
         } else {
             CarrierFill fill = view.perception()

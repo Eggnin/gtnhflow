@@ -262,7 +262,10 @@ public final class CraftingPlugin implements FlowPlugin {
             String status;
             switch (progress.task.state()) {
                 case SUCCEEDED: status = "加工完成"; break;
-                case FAILED: status = "停止 " + progress.task.terminalReasonCode().orElse(""); break;
+                case FAILED:
+                    String reason = progress.task.terminalReasonCode().orElse("");
+                    status = reason.contains("PROTECTED_STACK") ? "为保护未选物品已停止" : "停止 " + reason;
+                    break;
                 case PAUSED: status = "已暂停，请核对临时持物和窗口"; break;
                 case RECONCILING: status = "效果未知，请核对设备与背包，未自动重发"; break;
                 case CANCELLED: status = "已取消"; break;

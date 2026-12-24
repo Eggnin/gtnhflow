@@ -26,6 +26,7 @@ final class MappedSlotOperation {
         if (item == null || units <= 0 || units > 64 || slot < 0
             || !layout.position().equals(session.targetRef().position())) return false;
         if (MotorParameterKeys.DIR_SPLIT_TO_PLAYER.equals(direction)) {
+            if (slot < 9 && slot != counterpart) return false;
             SlotSnapshot hand = session.cursorSlot();
             Integer mapped = layout.backpack().get(slot);
             return mapped != null && mapped == player.playerWindowSlot(session.windowId(), slot)

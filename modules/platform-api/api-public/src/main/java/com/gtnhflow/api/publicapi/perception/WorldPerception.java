@@ -13,6 +13,7 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 
@@ -29,6 +30,8 @@ public interface WorldPerception {
     DimensionId currentDimensionId();
 
     Optional<BlockPos3> playerPosition();
+
+    default Optional<HotbarState> hotbar() { return Optional.empty(); }
 
     Optional<TargetRef> resolveTarget(DimensionId dimensionId, BlockPos3 position, String endpointId);
 

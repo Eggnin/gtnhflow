@@ -33,6 +33,7 @@ import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
@@ -73,7 +74,14 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     private boolean waiting;
     private boolean finished;
     private final PreparationTask preparation;
-    private final StackArrangement arrangement;
+    private final SupplyPlan supply;
+    private StackArrangement arrangement;
+    private int originalSelection = -1;
+    private int temporarySelection = -1;
+    private int switches;
+    private boolean restoring;
+    private boolean waitingForEmptyHand;
+    private boolean playerSelected;
     private boolean returning;
 
     public SingleMachineTask(MachineOrderPlan order, Map<String, String> opening, long deadline) {
@@ -87,7 +95,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         this.order = order;
         preparation = supply == null || supply.lines.isEmpty() ? null
             : new PreparationTask(id, pluginId(), supply.lines, withdrawals, Collections.emptySet());
-        arrangement = supply == null || supply.splits.isEmpty() ? null : new StackArrangement(supply);
+        this.supply = supply;
         this.inventory = new BatchInventory(order);
         this.deadline = deadline;
         this.opening = Collections.unmodifiableMap(new LinkedHashMap<>(opening));
@@ -96,6 +104,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         if (preparation != null) keys.addAll(preparation.declaredResources());
         DimensionId playerDomain = new DimensionId(0);
         keys.add(new ResourceKey("player", playerDomain, "cursor"));
+        keys.add(new ResourceKey("player", playerDomain, "selection"));
         for (int i = 0; i < 36; i++) keys.add(new ResourceKey("player", playerDomain, "slot:" + i));
         resources = Collections.unmodifiableSet(keys);
     }
@@ -122,6 +131,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     }
 
     public String activity() {
+        if (waitingForEmptyHand) return "等待玩家选中空格";
         if (preparing()) return preparation.activity();
         if (returning) return "正在返回并对准设备";
         if (arranging()) return "按每批用量分格";
@@ -143,14 +153,14 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     private boolean arranging() { return arrangement != null && !arrangement.complete(); }
 
     public List<GateCheck> gateChecks() {
-        if (!preparing()) return Collections.singletonList(this);
+        if (!preparing() || pending != null) return Collections.singletonList(this);
         List<GateCheck> checks = new ArrayList<>(preparation.gateChecks());
         checks.add(this);
         return Collections.unmodifiableList(checks);
     }
 
     public boolean owns(ActionRequest request) {
-        return !finished && (preparing() ? preparation.owns(request) : request.equals(pending));
+        return !finished && (pending != null ? request.equals(pending) : preparing() && preparation.owns(request));
     }
 
     @Override
@@ -166,7 +176,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         ActionRequest request = context.request();
         try {
             if (!owns(request)) throw new IllegalStateException("请求不属于当前工序");
-            if (request.actionKind() != ActionKind.CLOSE_CONTAINER) {
+            if (request.actionKind() != ActionKind.CLOSE_CONTAINER && request.actionKind() != ActionKind.SELECT_HOTBAR_SLOT) {
                 boolean observeRunning = request.actionKind() == ActionKind.OPEN_CONTAINER && cycle != null
                     && (cycle.phase() == MachineCycle.Phase.RUNNING || cycle.phase() == MachineCycle.Phase.WAITING_FOR_START);
                 // When away from the device, stale WAILA is expected. Recheck the identity now,
@@ -192,9 +202,20 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         if (generation == null) {
             if (view.lastOutcome().isPresent()) throw stop("工序初始回执异常");
             generation = view.generation();
+            originalSelection = view.perception().hotbar().map(HotbarState::selected).orElse(-1);
         }
-        if (preparing()) return prepare(view);
         boolean resumed = !generation.equals(view.generation());
+        if (resumed) temporarySelection = -1;
+        if (temporarySelection >= 0 && !restoring && view.perception().hotbar()
+            .filter(s -> s.selected() != temporarySelection).isPresent()) playerSelected = true;
+        if (preparing() && pending == null) {
+            generation = view.generation();
+            if (preparation.needsEmptyHand()) {
+                Optional<ActionRequest> select = emptyHand(view);
+                if (select.isPresent() || waitingForEmptyHand) return select;
+            }
+            return prepare(view);
+        }
         if (pending != null) {
             ActionOutcome result = view.lastOutcome().orElseThrow(() -> stop("缺少上一步回执"));
             if (!pending.actionId().equals(result.actionId())) throw stop("回执与上一步不符");
@@ -206,6 +227,14 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
                 if (result.state() == ActionOutcomeState.PENDING) throw stop("转移尚未结算");
                 finished = true;
                 return Optional.empty();
+            }
+            if (previous == ActionKind.SELECT_HOTBAR_SLOT) {
+                if (restoring) {
+                    finished = true;
+                    return Optional.empty();
+                }
+                if (resumed) throw stop("换手期间暂停，请核对当前选中格");
+                return preparing() ? prepare(view) : openWhenReady(view);
             }
             if (returning) {
                 generation = view.generation();
@@ -220,6 +249,12 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
                 window = null;
                 mapping = null;
                 if (batchIndex == order.batchCount()) {
+                    HotbarState selection = view.perception().hotbar().orElse(null);
+                    if (!resumed && !playerSelected && selection != null && temporarySelection == selection.selected()
+                        && selection.empty() == temporarySelection && originalSelection != temporarySelection) {
+                        restoring = true;
+                        return select(temporarySelection, originalSelection, "restore");
+                    }
                     finished = true;
                     return Optional.empty();
                 }
@@ -262,6 +297,9 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         VerifiedWindow frame = frame(view);
         if (mapping == null) mapping = frame.slotNumbers();
         if (!mapping.equals(frame.slotNumbers())) throw stop("槽位映射已变化");
+        if (supply != null && arrangement == null) {
+            arrangement = new StackArrangement(supply, preparation == null ? Collections.emptyMap() : preparation.receipts());
+        }
         if (arranging()) {
             validateInputs(frame);
             Map<String, String> params = arrangement.next(frame);
@@ -275,6 +313,10 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
 
         if (cycle.phase() == MachineCycle.Phase.LOADING) {
             validateInputs(frame);
+            if (inserted == 0 && hand.count() == 0 && sources.stream().noneMatch(s -> s.slotIndex() >= 9)
+                && frame.backpack().stream().noneMatch(s -> s.slotIndex() >= 9 && s.presence() == SlotPresence.EMPTY)) {
+                throw stop("主背包没有空格接收成品，保留快捷栏");
+            }
             SlotSnapshot source = sources.get(inserted);
             boolean pickup = hand.count() == 0;
             if (!pickup && !SlotSnapshot.empty(source.slotIndex()).equals(frame.backpack().get(source.slotIndex()))) {
@@ -305,8 +347,10 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         }
         // Prefer a vacated source. In particular, avoid filling the player's empty selected hand before a later open.
         destination = sources.stream().mapToInt(SlotSnapshot::slotIndex)
-            .filter(index -> frame.backpack().get(index).presence() == SlotPresence.EMPTY).findFirst()
-            .orElseThrow(() -> stop("原料格已被占用，产物保留在设备中"));
+            .filter(index -> index >= 9 && frame.backpack().get(index).presence() == SlotPresence.EMPTY).findFirst()
+            .orElseGet(() -> frame.backpack().stream().filter(s -> s.slotIndex() >= 9 && s.presence() == SlotPresence.EMPTY)
+                .mapToInt(SlotSnapshot::slotIndex).findFirst()
+                .orElseThrow(() -> stop("主背包没有空位，产物保留在设备中")));
         return click(view, frame, "PICKUP_TO_CURSOR", physical(layout.output), stage.recipe.output.item().get(), stage.recipe.yield);
     }
 
@@ -362,7 +406,32 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         inventory.verify(after);
     }
 
+    private Optional<ActionRequest> emptyHand(TaskExecutionView view) {
+        HotbarState selection = view.perception().hotbar().orElse(null);
+        waitingForEmptyHand = false;
+        if (selection == null || selection.selected() == selection.empty()) return Optional.empty();
+        if (selection.empty() < 0) throw stop("没有空快捷栏格，不会挪动已有物品");
+        int from = temporarySelection < 0 ? originalSelection : temporarySelection;
+        if (playerSelected || from != selection.selected()) {
+            waitingForEmptyHand = true;
+            waiting = true;
+            return Optional.empty();
+        }
+        temporarySelection = selection.empty();
+        return select(from, temporarySelection, "empty");
+    }
+
+    private Optional<ActionRequest> select(int from, int to, String mode) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("selectionMode", mode);
+        params.put("selectedBefore", Integer.toString(from));
+        params.put("hotbarSlot", Integer.toString(to));
+        return emit("select-" + (++switches), ActionKind.SELECT_HOTBAR_SLOT, AccessCapability.SELECT_HOTBAR, params);
+    }
+
     private Optional<ActionRequest> openWhenReady(TaskExecutionView view) {
+        Optional<ActionRequest> select = emptyHand(view);
+        if (select.isPresent() || waitingForEmptyHand) return select;
         if (station.awaitingTelemetry(view.perception(), view.nowMonotonicNanos())) {
             waiting = true;
             return Optional.empty();
@@ -435,7 +504,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
 
     private Optional<ActionRequest> emit(String step, ActionKind kind, AccessCapability capability, Map<String, String> params) {
         step = batchIndex + "-" + step;
-        EvidenceRequirement evidence = kind == ActionKind.CLOSE_CONTAINER || returning ? EvidenceRequirement.NONE
+        EvidenceRequirement evidence = kind == ActionKind.CLOSE_CONTAINER || kind == ActionKind.SELECT_HOTBAR_SLOT || returning ? EvidenceRequirement.NONE
             : new EvidenceRequirement(new LinkedHashSet<>(Arrays.asList("allowedToWork", "active", "metaTileId",
                 "stuttering", "blockedSteamVent")), station.maxAgeMs(), null, false);
         pending = new ActionRequest(new ActionId(id.value() + "-" + step), id, generation, new StepId(step), pluginId(),

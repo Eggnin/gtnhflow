@@ -34,9 +34,15 @@ import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
+import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.perception.CarrierFill;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
 import com.gtnhflow.feature.crafting.CraftingPlugin;
@@ -55,6 +61,7 @@ import com.gtnhflow.platform.diagnostics.DiagnosticsConfig;
 import com.gtnhflow.platform.diagnostics.DiagnosticsHealthListener;
 import com.gtnhflow.platform.diagnostics.NioDiagnosticsFileSystem;
 import com.gtnhflow.platform.motor.PlatformMotorService;
+import com.gtnhflow.platform.motor.container.BlockTransferTransport;
 import com.gtnhflow.platform.motor.container.WindowLayout;
 import com.gtnhflow.platform.motor.container.WindowTransport;
 import com.gtnhflow.platform.perception.PhysicalBlockInfo;
@@ -214,6 +221,309 @@ final class SingleMachineFlowTest {
 
     private String command(String... args) {
         return WindowCommandDriver.run(command, args);
+    }
+
+    private void baseInventory() {
+        world.setSpatialAccessPolicy(SpatialAccessPolicy.empty());
+        client.selected = 0;
+        client.inventory.set(14, SlotSnapshot.empty(14));
+        client.inventory.set(7, SlotSnapshot.occupied(7, new ItemKey("test:tool", 3), 1));
+        client.inventory.set(2, SlotSnapshot.occupied(2, new ItemKey("test:terminal", 0), 1));
+        assertTrue(command("bind").contains("已绑定"));
+    }
+
+    private void drawer(StoragePort.Kind kind) {
+        baseInventory();
+        client.drawer = kind;
+        client.aim = NEXT;
+        String grant = command("source");
+        assertTrue(grant.contains("已授权"), grant);
+        world.sampleDirectStorage(NEXT);
+        client.aim = POS;
+    }
+
+    private void wireless() {
+        baseInventory();
+        client.token = 42;
+        client.selected = 2;
+        String grant = command("source", "held");
+        assertTrue(grant.contains("已授权"), grant);
+        world.ingestVisibleInventory(
+            world.heldStorageTarget()
+                .get(),
+            client.stock(),
+            emptyList())
+            .get();
+    }
+
+    private void beginAuto(String expected) {
+        String plan = command("auto", "test:plate@4", "1");
+        assertTrue(plan.contains(expected), plan);
+        String start = command("start");
+        assertTrue(start.contains("已排队"), start);
+        task = plugin.latestOrder()
+            .get().task.taskId();
+    }
+
+    private void waitFor(java.util.function.BooleanSupplier condition) {
+        for (int n = 0; n < 50 && !condition.getAsBoolean()
+            && !state().state()
+                .isTerminal(); n++) {
+            telemetry(false, true);
+            tick();
+        }
+        assertTrue(condition.getAsBoolean(), () -> state().toString() + " " + command("status") + " " + client.sent);
+    }
+
+    private void drawerGain(int slot) {
+        client.quantity--;
+        client.inventory.set(
+            slot,
+            SlotSnapshot.occupied(
+                slot,
+                RAW,
+                client.inventory.get(slot)
+                    .count() + 1));
+        motor.onInventorySlotApplied(0, slot < 9 ? slot + 36 : slot, now);
+        tick();
+    }
+
+    private void finishPreparedStack(int origin) {
+        waitFor(() -> client.opens == 1);
+        client.arranging = true;
+        arrive(POS);
+        assertEquals(client.playerWindowSlot(9, origin), client.sent.get(0));
+        reply(0);
+        tick();
+        client.arranging = false;
+        reply(1);
+        tick();
+        batch(POS, 9, PRODUCT, 1);
+        tick();
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state(), () -> state().toString());
+        assertEquals(SlotSnapshot.occupied(9, PRODUCT, 1), client.inventory.get(9));
+    }
+
+    @Test
+    void nonIronHotbarIngredientUsesOnlyExactMetaAndLeavesSurplusInPlace() {
+        baseInventory();
+        client.aim = NEXT;
+        telemetry(NEXT, false, true);
+        assertTrue(command("bind").contains("已绑定"));
+        client.inventory.set(1, SlotSnapshot.occupied(1, new ItemKey("test:plate", 2), 12));
+        client.inventory.set(4, SlotSnapshot.occupied(4, PRODUCT, 5));
+        List<SlotSnapshot> original = new ArrayList<>(client.inventory.subList(0, 9));
+        String plan = command("auto", "test:wire@0", "2");
+        assertTrue(plan.contains("第 5 格 test:plate@4 × 2"), plan);
+        assertTrue(command("start").contains("已排队"));
+        task = plugin.latestOrder()
+            .get().task.taskId();
+        client.arranging = true;
+        tick();
+        arrive(NEXT);
+        for (int i = 0; i < 4; i++) {
+            reply(i);
+            if (i == 3) client.arranging = false;
+            tick();
+        }
+        batch(NEXT, 9, FINAL, 4);
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        original.set(4, SlotSnapshot.occupied(4, PRODUCT, 3));
+        assertEquals(original, client.inventory.subList(0, 9));
+        assertEquals(SlotSnapshot.occupied(9, FINAL, 4), client.inventory.get(9));
+    }
+
+    @Test
+    void directOrderDoesNotReplaceAnEmptiedHotbarIngredientWithTheOutput() {
+        baseInventory();
+        client.inventory.set(4, SlotSnapshot.occupied(4, RAW, 2));
+        List<SlotSnapshot> original = new ArrayList<>(client.inventory.subList(0, 9));
+        assertTrue(command("plan", "5").contains("test:plate"));
+        assertTrue(command("start").contains("已排队"));
+        task = plugin.latestOrder()
+            .get().task.taskId();
+        tick();
+        arrive(POS);
+        int destination = batch(POS, 4, PRODUCT, 1);
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        assertTrue(destination >= 9);
+        original.set(4, SlotSnapshot.empty(4));
+        assertEquals(original, client.inventory.subList(0, 9));
+    }
+
+    @Test
+    void unselectedMatchingHotbarStackBlocksNativeMergeBeforeTheFirstTap() {
+        drawer(StoragePort.Kind.DRAWER);
+        client.inventory.set(4, SlotSnapshot.occupied(4, RAW, 5));
+        client.inventory.set(13, SlotSnapshot.occupied(13, RAW, 1));
+        String preview = command("auto", "test:plate@4", "1", "14");
+        assertTrue(preview.contains("抽屉"), preview);
+        assertTrue(command("start").contains("已排队"));
+        task = plugin.latestOrder()
+            .get().task.taskId();
+        waitFor(
+            () -> state().state()
+                .isTerminal());
+        assertEquals(0, client.directlySent);
+        assertEquals(SlotSnapshot.occupied(4, RAW, 5), client.inventory.get(4));
+    }
+
+    @Test
+    void drawerUsesActualNewHotbarStackAndKeepsExistingOrder() {
+        drawer(StoragePort.Kind.DRAWER);
+        List<SlotSnapshot> original = new ArrayList<>(client.inventory.subList(0, 9));
+        beginAuto("抽屉");
+        waitFor(() -> client.directlySent == 1);
+        drawerGain(0);
+        waitFor(() -> client.directlySent == 2);
+        drawerGain(0);
+        finishPreparedStack(0);
+        assertEquals(original, client.inventory.subList(0, 9));
+        assertEquals(Arrays.asList(1, 0), client.switches);
+        assertEquals(2, client.directlySent);
+    }
+
+    @Test
+    void aimedDrawerMayTopUpOnlySelectedMaterialInHotbar() {
+        drawer(StoragePort.Kind.AIMED_DRAWER);
+        client.inventory.set(4, SlotSnapshot.occupied(4, RAW, 1));
+        List<SlotSnapshot> original = new ArrayList<>(client.inventory.subList(0, 9));
+        beginAuto("取 test:iron@2 × 1");
+        waitFor(() -> client.directlySent == 1);
+        drawerGain(4);
+        finishPreparedStack(4);
+        original.set(4, SlotSnapshot.empty(4));
+        assertEquals(original, client.inventory.subList(0, 9));
+        assertEquals(1, client.directlySent);
+        assertTrue(client.switches.isEmpty());
+    }
+
+    @Test
+    void drawerCanDeliverToTwoDifferentPlayerSlotsBeforeRebalancing() {
+        drawer(StoragePort.Kind.DRAWER);
+        List<SlotSnapshot> bar = new ArrayList<>(client.inventory.subList(0, 9));
+        beginAuto("抽屉");
+        waitFor(() -> client.directlySent == 1);
+        drawerGain(9);
+        waitFor(() -> client.directlySent == 2);
+        drawerGain(12);
+        finishPreparedStack(12);
+        assertEquals(bar, client.inventory.subList(0, 9));
+        assertEquals(SlotSnapshot.empty(12), client.inventory.get(12));
+    }
+
+    @Test
+    void preexistingMainStackWinsOverMatchingHotbarSurplus() {
+        baseInventory();
+        client.inventory.set(3, SlotSnapshot.occupied(3, RAW, 9));
+        client.inventory.set(14, SlotSnapshot.occupied(14, RAW, 7));
+        String plan = command("auto", "test:plate@4", "1");
+        assertTrue(plan.contains("第 15 格"), plan);
+        assertFalse(plan.contains("第 4 格"), plan);
+    }
+
+    @Test
+    void drawerWithMissingPlayerWriteCannotStartMachine() {
+        drawer(StoragePort.Kind.DRAWER);
+        beginAuto("抽屉");
+        waitFor(() -> client.directlySent == 1);
+        client.quantity--;
+        client.inventory.set(9, SlotSnapshot.occupied(9, RAW, 1));
+        now += 3_000_000_000L;
+        tick();
+        assertEquals(TaskState.RECONCILING, state().state());
+        assertEquals(1, client.directlySent);
+        assertEquals(0, client.opens);
+    }
+
+    private void takeWireless() {
+        beginAuto("无线终端");
+        waitFor(() -> client.opens == 1);
+        client.window = 9;
+        assertEquals(
+            ContainerHookDecision.HOLD_FOR_SYNC,
+            motor.onWindowOpen(new ContainerWindowEvent(9, MachineClient.TERMINAL, null, now)));
+        motor.onWindowContentsApplied(9, 38, now);
+        motor.onCursorApplied(true, now);
+        for (int count = 1; count <= 2; count++) {
+            int n = count;
+            waitFor(() -> client.terminalSends == n);
+            client.cursor = SlotSnapshot.occupied(0, RAW, count);
+            motor.onNativeHandApplied(now);
+        }
+        waitFor(() -> client.sent.size() == 1);
+        reply(0);
+        waitFor(() -> client.closes == 1);
+        returnToDevice();
+    }
+
+    @Test
+    void wirelessSourceReleasesHandAndRestoresSelectionWithoutMovingTheTerminal() {
+        wireless();
+        List<SlotSnapshot> original = new ArrayList<>(client.inventory.subList(0, 9));
+        takeWireless();
+        assertEquals(0, client.selected);
+        batch(POS, 9, PRODUCT, 1);
+        tick();
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state(), () -> state().toString());
+        assertEquals(Arrays.asList(0, 2), client.switches);
+        assertEquals(original, client.inventory.subList(0, 9));
+        assertEquals(SlotSnapshot.occupied(9, PRODUCT, 1), client.inventory.get(9));
+    }
+
+    @Test
+    void manualSelectionDuringWorkWinsOverRestoration() {
+        wireless();
+        takeWireless();
+        client.selected = 5;
+        batch(POS, 9, PRODUCT, 1);
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        assertEquals(5, client.selected);
+        assertEquals(singletonList(0), client.switches);
+    }
+
+    @Test
+    void manualSwitchAwayAndBackStillRelinquishesTheSelection() {
+        wireless();
+        takeWireless();
+        client.selected = 5;
+        int index = client.sent.size() - 1;
+        pickup(9);
+        client.selected = 0;
+        client.cursor = SlotSnapshot.empty(0);
+        reply(index + 1);
+        tick();
+        telemetry(true, true);
+        tick();
+        telemetry(false, true);
+        client.slots.set(0, SlotSnapshot.occupied(8, PRODUCT, 1));
+        motor.onInventorySlotApplied(9, 8, now);
+        tick();
+        receive(PRODUCT, 1);
+        tick();
+        tick();
+        assertEquals(TaskState.SUCCEEDED, state().state());
+        assertEquals(0, client.selected);
+        assertEquals(singletonList(0), client.switches);
+    }
+
+    @Test
+    void changingWirelessLinkOrFillingHotbarBlocksBeforeDispatch() {
+        wireless();
+        assertTrue(command("auto", "test:plate@4", "1").contains("无线终端"));
+        client.token++;
+        assertTrue(command("start").contains("未执行"));
+        wireless();
+        for (int i = 0; i < 9; i++) if (i != 2) client.inventory.set(i, SlotSnapshot.occupied(i, FINAL, 1));
+        assertTrue(command("auto", "test:plate@4", "1").contains("无线终端"));
+        assertTrue(command("start").contains("空格"));
+        assertEquals(0, client.opens);
+        assertTrue(client.switches.isEmpty());
     }
 
     private void authorizeBox(int count) {
@@ -1277,10 +1587,146 @@ final class SingleMachineFlowTest {
                 .isEmpty());
     }
 
-    private static final class MachineClient extends SimulatedClient implements WindowTransport {
+    private static final class MachineClient extends SimulatedClient
+        implements WindowTransport, BlockTransferTransport {
 
         static final String BOX = "cpw.mods.ironchest.ContainerIronChest";
         boolean box;
+        static final String TERMINAL = "appeng.container.implementations.ContainerMEMonitorable";
+        StoragePort.Kind drawer;
+        int quantity = 9;
+        int directlySent;
+        long token;
+        int terminalSends;
+        int selected = -1;
+        List<Integer> switches = new ArrayList<>();
+        java.util.function.Function<BlockPos3, Optional<ContainerInventorySnapshot>> sample;
+
+        @Override
+        public Optional<HotbarState> hotbar() {
+            if (selected == -1) return Optional.empty();
+            int empty = selected;
+            if (inventory.get(selected)
+                .count() > 0) {
+                empty = -1;
+                for (int i = 0; i < 9; i++) if (inventory.get(i)
+                    .count() == 0) {
+                        empty = i;
+                        break;
+                    }
+            }
+            return Optional.of(new HotbarState(selected, empty));
+        }
+
+        @Override
+        public int selectedHotbarSlot() {
+            return selected;
+        }
+
+        @Override
+        public void sendSelectHotbarSlot(int slot) {
+            switches.add(slot);
+            selected = slot;
+        }
+
+        @Override
+        public long heldTerminalToken() {
+            return selected == 2 ? token : 0;
+        }
+
+        @Override
+        public boolean networkWindow() {
+            return target != null && target.endpointId()
+                .isPresent();
+        }
+
+        @Override
+        public int cursorStackLimit(ItemKey key) {
+            return 64;
+        }
+
+        @Override
+        public boolean canTakeOne(ItemKey item) {
+            return networkWindow() && RAW.equals(item);
+        }
+
+        @Override
+        public String sendCustomProtocolTransfer(String adapter, int id, TargetRef ref, Map<String, String> params) {
+            assertEquals("TAKE_SINGLE", params.get("operationDirection"));
+            assertEquals(2, selected);
+            terminalSends++;
+            return "await";
+        }
+
+        @Override
+        public Optional<BlockTransferTransport> blockTransfers() {
+            return Optional.of(this);
+        }
+
+        @Override
+        public Optional<Vec3d> aim(TargetRef ref, Map<String, String> params) {
+            return Optional.of(new Vec3d(0.5, 64.5, 2));
+        }
+
+        @Override
+        public void bind(java.util.function.Function<BlockPos3, Optional<ContainerInventorySnapshot>> sample,
+            java.util.function.Function<TargetRef, Optional<StoragePort>> ports,
+            java.util.function.Function<FluidKey, Optional<CarrierFill>> carriers) {
+            this.sample = sample;
+        }
+
+        @Override
+        public void reset() {}
+
+        @Override
+        public boolean supports(String id) {
+            return true;
+        }
+
+        @Override
+        public boolean supportsProtocolAdapter(String id) {
+            return true;
+        }
+
+        @Override
+        public String refusal(TargetRef ref, Map<String, String> params) {
+            return null;
+        }
+
+        @Override
+        public boolean stillCurrent(TargetRef ref) {
+            return NEXT.equals(ref.position());
+        }
+
+        @Override
+        public Optional<StoragePort> storagePort(DimensionId dim, BlockPos3 pos, String endpoint) {
+            return drawer == null || !NEXT.equals(pos) ? Optional.empty()
+                : Optional.of(new StoragePort(drawer, BlockFace.NORTH));
+        }
+
+        @Override
+        public void sampleDirectStorage(WorldPerceptionService world, BlockPos3 pos) {
+            world.ingestClientWorldInventory(DIM, pos, null, stock(), emptyList());
+        }
+
+        List<SlotSnapshot> stock() {
+            return singletonList(SlotSnapshot.occupied(0, RAW, quantity));
+        }
+
+        @Override
+        public Optional<DirectStorageSnapshot> readDirectBlockStorage(BlockPos3 pos) {
+            return sample.apply(pos)
+                .map(s -> new DirectStorageSnapshot(s.itemSlots(), s.fluidSlots()));
+        }
+
+        @Override
+        public void sendDirectBlockInteraction(String adapter, BlockPos3 pos, BlockFace face,
+            Map<String, String> params) {
+            assertEquals(NEXT, pos);
+            assertEquals("1", params.get("expectedDeltaUnits"));
+            directlySent++;
+        }
+
         boolean arranging;
         BlockPos3 aim = POS;
 
@@ -1315,6 +1761,12 @@ final class SingleMachineFlowTest {
 
         @Override
         public Optional<PhysicalBlockInfo> inspectBlock(DimensionId dimension, BlockPos3 position) {
+            if (drawer != null && NEXT.equals(position)) return Optional.of(
+                PhysicalBlockInfo.builder(position)
+                    .blockRegistryName("test:drawer")
+                    .instanceToken(instance)
+                    .category(PhysicalBlockInfo.ContainerCategory.DIRECT_STORAGE)
+                    .build());
             if (box && NEXT.equals(position)) return Optional.of(
                 PhysicalBlockInfo.builder(position)
                     .blockRegistryName("test:box")
@@ -1334,7 +1786,7 @@ final class SingleMachineFlowTest {
 
         @Override
         public String currentOpenContainerType() {
-            return window == 0 ? "" : atBox() ? BOX : SingleMachineFlowTest.TYPE;
+            return window == 0 ? "" : networkWindow() ? TERMINAL : atBox() ? BOX : SingleMachineFlowTest.TYPE;
         }
 
         private TargetRef target;
@@ -1349,6 +1801,9 @@ final class SingleMachineFlowTest {
         }
 
         public boolean supports(ActionKind kind, TargetRef ref, Map<String, String> params) {
+            if (ref.endpointId()
+                .isPresent() && kind == ActionKind.OPEN_CONTAINER)
+                return selected == 2 && token > 0 && TERMINAL.equals(params.get("expectedContainerType"));
             if (box && NEXT.equals(ref.position()) && kind == ActionKind.OPEN_CONTAINER)
                 return BOX.equals(params.get("expectedContainerType"));
             return verified && (kind == ActionKind.OPEN_CONTAINER ? "MAPPED_SLOTS".equals(params.get("windowMode"))
@@ -1382,7 +1837,7 @@ final class SingleMachineFlowTest {
         }
 
         public boolean machineWindow() {
-            return !atBox();
+            return !atBox() && !networkWindow();
         }
 
         public int playerWindowSlot(int id, int index) {
@@ -1395,7 +1850,7 @@ final class SingleMachineFlowTest {
         }
 
         public Optional<WindowLayout> mappedLayout() {
-            if (!mapped || target == null || atBox()) return Optional.empty();
+            if (!mapped || target == null || atBox() || networkWindow()) return Optional.empty();
             Map<Integer, Integer> bag = new HashMap<>();
             for (int i = 0; i < 36; i++) bag.put(i, playerWindowSlot(9, i));
             return Optional.of(
@@ -1416,7 +1871,18 @@ final class SingleMachineFlowTest {
         public short sendWindowClick(int id, int index, int button, int mode) {
             assertEquals(9, id);
             assertEquals(0, mode);
-            if (atBox()) {
+            if (networkWindow()) {
+                int slot = unpack(index);
+                assertTrue(slot >= 9);
+                inventory.set(
+                    slot,
+                    SlotSnapshot.occupied(
+                        slot,
+                        RAW,
+                        inventory.get(slot)
+                            .count() + cursor.count()));
+                cursor = SlotSnapshot.empty(0);
+            } else if (atBox()) {
                 if (index == 8 || index == 17) {
                     int row = index == 8 ? 0 : 1;
                     long stack = slots.get(row)
@@ -1442,7 +1908,9 @@ final class SingleMachineFlowTest {
                 if (cursor.count() == 0) {
                     cursor = SlotSnapshot.occupied(
                         0,
-                        RAW,
+                        inventory.get(slot)
+                            .itemKey()
+                            .get(),
                         inventory.get(slot)
                             .count());
                     inventory.set(slot, SlotSnapshot.empty(slot));
@@ -1452,11 +1920,16 @@ final class SingleMachineFlowTest {
                         slot,
                         SlotSnapshot.occupied(
                             slot,
-                            RAW,
+                            cursor.itemKey()
+                                .get(),
                             inventory.get(slot)
                                 .count() + delta));
                     cursor = cursor.count() == delta ? SlotSnapshot.empty(0)
-                        : SlotSnapshot.occupied(0, RAW, cursor.count() - delta);
+                        : SlotSnapshot.occupied(
+                            0,
+                            cursor.itemKey()
+                                .get(),
+                            cursor.count() - delta);
                 }
             } else assertEquals(0, button);
             sent.add(index);

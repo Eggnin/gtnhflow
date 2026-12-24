@@ -69,6 +69,12 @@ final class AtomicCommand {
         if (physical == null || !physical.dimensionId().equals(target.dimensionId())
             || "player".equals(physical.namespace())) return false;
         boolean targetAffected = scope.possibleEffects().contains(physical);
+        if (kind == ActionKind.SELECT_HOTBAR_SLOT) {
+            ResourceKey selection = new ResourceKey("player", PLAYER_DOMAIN, "selection");
+            if (container.isPresent() || !coversPlayerKey(selection) || !CURSOR.equals(scope.lockBindings().get(CURSOR))) return false;
+            for (int i = 0; i < 9; i++) if (!playerSlot(i).equals(scope.lockBindings().get(playerSlot(i)))) return false;
+            return true;
+        }
         if (kind == ActionKind.OPEN_CONTAINER) return !container.isPresent() && targetAffected;
         if (kind == ActionKind.CLOSE_CONTAINER) return container.isPresent() && targetAffected;
         if (kind == ActionKind.CONTAINER_CLICK) {

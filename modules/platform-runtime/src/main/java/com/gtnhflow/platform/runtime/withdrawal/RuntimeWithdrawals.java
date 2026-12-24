@@ -6,6 +6,7 @@ import java.util.Objects;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.CarrierFill;
 import com.gtnhflow.api.publicapi.perception.FluidWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.StoragePort;
@@ -28,6 +29,16 @@ public final class RuntimeWithdrawals implements WithdrawalService {
 
     @Override
     public Withdrawal take(TaskId id, StorageWithdrawalRequest selection, List<BackpackDelivery> destinations) {
+        return create(id, selection, destinations, null);
+    }
+
+    @Override
+    public Withdrawal direct(TaskId id, StorageWithdrawalRequest selection, List<SlotSnapshot> allowedMerges) {
+        return create(id, selection, java.util.Collections.emptyList(), Objects.requireNonNull(allowedMerges));
+    }
+
+    private Withdrawal create(TaskId id, StorageWithdrawalRequest selection, List<BackpackDelivery> destinations,
+        List<SlotSnapshot> allowedMerges) {
         if (!selection.targetRef().sessionId().equals(world.currentSessionId())) throw new IllegalStateException("取物会话已变化");
         StoragePort port = world.storagePort(selection.targetRef())
             .orElseThrow(() -> new IllegalArgumentException("来源已变化或无法识别"));
@@ -53,12 +64,13 @@ public final class RuntimeWithdrawals implements WithdrawalService {
                     LocalChestProtocol.blockAdapter(port.kind()),
                     selection,
                     null,
-                    null);
+                    null, allowedMerges);
             case TANK:
             case FLUID_DRAWER:
             case TANK_WINDOW:
                 throw new IllegalArgumentException("储罐请按 mB 取液");
             default:
+                if (allowedMerges != null) throw new IllegalArgumentException("该入口不属于直接取物设备");
                 return new WithdrawalTask(owner, id, selection, port, LocalChestProtocol.opening(port), destinations);
         }
     }
@@ -102,7 +114,7 @@ public final class RuntimeWithdrawals implements WithdrawalService {
                 LocalChestProtocol.blockAdapter(port.kind()),
                 null,
                 selection,
-                carrier);
+                carrier, null);
         } else {
             throw new IllegalArgumentException("此入口没有核实过的直接取液协议");
         }

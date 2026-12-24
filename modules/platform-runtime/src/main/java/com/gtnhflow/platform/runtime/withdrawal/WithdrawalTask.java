@@ -73,7 +73,6 @@ final class WithdrawalTask implements Withdrawal {
     private long inSlot;
 
     private enum Click {
-        SHIFT_TRANSFER,
         PICKUP_HALF,
         PICKUP_TO_CURSOR,
         RETURN_ONE_TO_SOURCE,
@@ -99,6 +98,7 @@ final class WithdrawalTask implements Withdrawal {
         long requested = 0;
         for (BackpackDelivery delivery : deliveries) {
             SlotSnapshot before = delivery.before();
+            if (before.slotIndex() < 9) throw new IllegalArgumentException("收货不能指定快捷栏");
             if (!seen.add(before.slotIndex()) || !selection.itemKey().equals(before.itemKey().orElse(selection.itemKey()))) {
                 throw new IllegalArgumentException("背包目标格重复或原有物品不符");
             }
@@ -213,7 +213,7 @@ final class WithdrawalTask implements Withdrawal {
                 }
                 if (click == Click.PICKUP_HALF || click == Click.PICKUP_TO_CURSOR) held = expected;
                 if (click == Click.RETURN_ONE_TO_SOURCE || click == Click.RETURN_ONE_TO_INPUT) held--;
-                if (click == Click.SHIFT_TRANSFER || click == Click.PLACE_FROM_CURSOR) {
+                if (click == Click.PLACE_FROM_CURSOR) {
                     if (!deliveries.isEmpty()) {
                         if (expected > due()) throw new IllegalStateException("超出指定格的取物量");
                         inSlot += expected;
@@ -300,6 +300,7 @@ final class WithdrawalTask implements Withdrawal {
             verifyDelivery(view);
             destination = deliveries.get(nextDelivery).before().slotIndex();
         }
+        if (destination < 9 || destination >= 36) throw new IllegalStateException("收货只允许使用主背包");
         if (network()) return takeOne(view);
         SlotSnapshot chosen;
         if (port.kind() == StoragePort.Kind.OUTPUT) {
@@ -333,10 +334,8 @@ final class WithdrawalTask implements Withdrawal {
         } else chosen = StackSelection.choose(current.itemSlots(), selection.itemKey(), due(), remaining);
         source = chosen.slotIndex();
         portion = Math.min(due(), chosen.count());
-        if (chosen.count() == portion) return click(
-            view,
-            port.kind() == StoragePort.Kind.OUTPUT || !deliveries.isEmpty() ? Click.PICKUP_TO_CURSOR : Click.SHIFT_TRANSFER,
-            portion);
+        // Shift-click lets the container merge into a hotbar stack or fill a vacated hotbar slot.
+        if (chosen.count() == portion) return click(view, Click.PICKUP_TO_CURSOR, portion);
         long half = (chosen.count() + 1) / 2;
         return portion <= half ? click(view, Click.PICKUP_HALF, half)
             : click(view, Click.PICKUP_TO_CURSOR, chosen.count());
@@ -359,7 +358,7 @@ final class WithdrawalTask implements Withdrawal {
         ItemKey key = selection.itemKey();
         Map<String, String> params = new LinkedHashMap<>();
         params.put("operationDirection", operation.name());
-        params.put("clickMode", operation == Click.SHIFT_TRANSFER ? "1" : "0");
+        params.put("clickMode", "0");
         boolean returning = operation == Click.RETURN_ONE_TO_SOURCE || operation == Click.RETURN_ONE_TO_INPUT;
         params.put("clickButton", operation == Click.PICKUP_HALF || returning ? "1" : "0");
         if (operation == Click.PLACE_FROM_CURSOR) {

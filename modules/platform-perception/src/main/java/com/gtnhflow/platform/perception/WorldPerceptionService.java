@@ -29,6 +29,7 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
@@ -252,6 +253,10 @@ public final class WorldPerceptionService
         return held.resolve(worldAccess, currentSessionId(), currentDimensionId());
     }
 
+    @Override public Optional<HotbarState> hotbar() {
+        return currentSessionId() == null ? Optional.empty() : worldAccess.hotbar();
+    }
+
     private boolean current(TargetRef target) {
         return HeldStorage.isHeld(target) ? heldStorageTarget().filter(target::equals).isPresent()
             : evidenceStore.isCurrent(target);
@@ -415,7 +420,7 @@ public final class WorldPerceptionService
             if (live == null || (cell.equals(targetRef.position()) && !live.equals(targetRef))) return false;
             if (capability == AccessCapability.VIEW) return temporaryView.test(live);
             if (temporaryWindow.test(live) && singleWindow(live)) {
-                return canView(live) && (capability == AccessCapability.OPEN || capability == AccessCapability.INSERT
+                return canView(live) && (capability == AccessCapability.OPEN || capability == AccessCapability.SELECT_HOTBAR || capability == AccessCapability.INSERT
                     || capability == AccessCapability.EXTRACT);
             }
             if (capability == AccessCapability.INTERACT || !temporaryWithdrawal.test(live)) return false;
@@ -620,8 +625,7 @@ public final class WorldPerceptionService
                 window.targetRef().endpointId().orElse(null), contents, Collections.emptyList());
         }
         syncedWindow = window;
-        for (int i = 0; i < 36; i++) {
-            int index = (i + 9) % 36;
+        for (int index = 9; index < 36; index++) {
             if (empty[index]) {
                 emptyDestination = OptionalInt.of(index);
                 break;

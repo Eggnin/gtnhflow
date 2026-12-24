@@ -332,7 +332,7 @@ class CraftingPluginTest {
         ActionRequest click = click();
         assertEquals(ActionKind.CONTAINER_CLICK, click.actionKind());
         assertEquals(
-            "SHIFT_TRANSFER",
+            "PICKUP_TO_CURSOR",
             click.parameters()
                 .get("operationDirection"));
         assertEquals(
@@ -357,6 +357,17 @@ class CraftingPluginTest {
                 .get());
         receipt(CONFIRMED, 6, window);
         sync(3, 17, 1);
+        ActionRequest place = next();
+        assertEquals(
+            "PLACE_FROM_CURSOR",
+            place.parameters()
+                .get("operationDirection"));
+        assertEquals(
+            "9",
+            place.parameters()
+                .get("targetSlot"));
+        receipt(CONFIRMED, 6, window);
+        sync(4, 17, 1);
         ActionRequest close = next();
         assertEquals(ActionKind.CLOSE_CONTAINER, close.actionKind());
         assertEquals(host.generation, close.generation());

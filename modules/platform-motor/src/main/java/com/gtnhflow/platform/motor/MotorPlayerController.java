@@ -258,6 +258,7 @@ public interface MotorPlayerController {
     /**
      * Switches the player's active hotbar slot (0..8).
      */
+    default int selectedHotbarSlot() { return -1; }
     void sendSelectHotbarSlot(int hotbarSlot);
 
     /**

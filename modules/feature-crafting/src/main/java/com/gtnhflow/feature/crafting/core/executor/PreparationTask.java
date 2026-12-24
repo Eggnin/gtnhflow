@@ -3,6 +3,8 @@ package com.gtnhflow.feature.crafting.core.executor;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -18,6 +20,7 @@ import com.gtnhflow.api.publicapi.gate.GateId;
 import com.gtnhflow.api.publicapi.gate.GateReason;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.TaskId;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.task.FlowTask;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
 import com.gtnhflow.api.publicapi.task.Withdrawal;
@@ -35,6 +38,8 @@ public final class PreparationTask implements FlowTask {
     private Withdrawal current;
     private int index;
     private boolean stopped;
+    private long handoff;
+    private final Map<SupplyPlan.Line, Map<Integer, Long>> receipts = new LinkedHashMap<>();
 
     public PreparationTask(TaskId id, String plugin, List<SupplyPlan.Line> lines,
         WithdrawalService service, Set<MachineStation> stations) {
@@ -54,6 +59,11 @@ public final class PreparationTask implements FlowTask {
     public String title() { return "自动合成 · 按量备料"; }
     public Set<ResourceKey> declaredResources() { return resources; }
     public boolean complete() { return index == lines.size(); }
+    boolean needsEmptyHand() {
+        return current == null && !complete() && lines.get(index).port.kind() != StoragePort.Kind.HANDHELD;
+    }
+
+    Map<SupplyPlan.Line, Map<Integer, Long>> receipts() { return Collections.unmodifiableMap(receipts); }
     public boolean owns(ActionRequest action) { return !stopped && current != null && current.expects(action); }
 
     public String activity() {
@@ -70,16 +80,20 @@ public final class PreparationTask implements FlowTask {
     }
 
     public OptionalLong passiveWaitDeadlineNanos() {
+        if (!stopped && handoff != 0) return OptionalLong.of(handoff);
         return current == null || stopped ? OptionalLong.empty() : current.passiveWaitDeadlineNanos();
     }
 
     public Optional<ActionRequest> nextAction(TaskExecutionView view) {
         if (stopped) return Optional.empty();
         stopped = true;
+        handoff = 0;
         while (!complete()) {
             SupplyPlan.Line line = lines.get(index);
             if (current == null) {
-                current = service.take(id, SupplyPlan.refresh(view.perception(), line), line.targets);
+                current = line.direct() && !line.targets.isEmpty()
+                    ? service.direct(id, SupplyPlan.refresh(view.perception(), line), line.mergeable)
+                    : service.take(id, SupplyPlan.refresh(view.perception(), line), line.targets);
             } else if (view.lastOutcome().filter(r -> r.state() == ActionOutcomeState.UNKNOWN).isPresent()) {
                 return Optional.empty();
             }
@@ -92,8 +106,15 @@ public final class PreparationTask implements FlowTask {
                 return Optional.empty();
             }
             if (current.delivered() != line.request.quantity()) throw new IllegalStateException("备料未收齐");
+            if (line.direct()) receipts.put(line, current.receivedSlots());
             current = null;
             index++;
+            if (!complete()) {
+                // Give the parent a dispatch boundary between a portable window and a physical target.
+                stopped = false;
+                handoff = view.nowMonotonicNanos() + 5_000_000_000L;
+                return Optional.empty();
+            }
         }
         return Optional.empty();
     }

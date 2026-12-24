@@ -23,6 +23,7 @@ public final class ContainerSessionState {
     private int pickupOrigin = -1;
     private int playerSource = -1;
     private int inputDestination = -1;
+    private int carrierOrigin = -1;
     private long lastEvidenceNanos;
     private long baselineVersion;
     private long baselineTick;
@@ -90,6 +91,9 @@ public final class ContainerSessionState {
         return confirmedPickup != null && confirmedPickup.equals(cursor) && cursor.equals(cursorSlot);
     }
 
+    void rememberCarrier(int slot) { carrierOrigin = slot; }
+    boolean returningCarrier(int slot) { return carrierOrigin == slot && slot >= 0; }
+
     public int windowId() {
         return sessionId.windowId();
     }
@@ -143,6 +147,7 @@ public final class ContainerSessionState {
         this.containerSlots = copySlots(containerSlots);
         this.playerSlots = copySlots(playerSlots);
         this.cursorSlot = Objects.requireNonNull(cursorSlot, "cursorSlot");
+        if (cursorSlot.count() == 0) carrierOrigin = -1;
         if (!cursorSlot.equals(confirmedPickup)) {
             confirmedPickup = null;
         }

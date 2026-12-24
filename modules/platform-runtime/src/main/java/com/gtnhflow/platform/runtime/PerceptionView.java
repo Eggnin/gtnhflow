@@ -12,6 +12,7 @@ import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.HotbarState;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.perception.StoragePort;
@@ -94,6 +95,7 @@ final class PerceptionView implements WorldPerception {
 
     @Override public Optional<StoragePort> storagePort(TargetRef target) { return checked().storagePort(target); }
     @Override public Optional<TargetRef> heldStorageTarget() { return checked().heldStorageTarget(); }
+    @Override public Optional<HotbarState> hotbar() { return checked().hotbar(); }
     @Override public Optional<CarrierFill> selectedCarrier(FluidKey fluid) { return checked().selectedCarrier(fluid); }
     @Override public Optional<CarrierFill> carrierAt(FluidKey fluid, int slot) { return checked().carrierAt(fluid,slot); }
 

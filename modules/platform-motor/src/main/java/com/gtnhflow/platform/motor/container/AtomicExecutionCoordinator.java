@@ -71,6 +71,7 @@ public final class AtomicExecutionCoordinator {
 
     private final Set<ActionId> consumedActions = new LinkedHashSet<ActionId>();
     private PendingAtomicOperation pendingOperation;
+    private final TemporarySelection selection = new TemporarySelection();
     private long eventSeq;
     private String diagnosticsFailureType;
 
@@ -218,9 +219,13 @@ public final class AtomicExecutionCoordinator {
                 return precheckCloseContainer(request);
             case ATOMIC_TRANSFER:
                 return precheckAtomicTransfer(request);
+            case SELECT_HOTBAR_SLOT:
+                if (windowVerifier.activeSession().isPresent() || !selection.allowed(request, playerController)) {
+                    return rejectPrecheck("HOTBAR_CHANGED", "选中格已变化或没有可临时选中的空格", null);
+                }
+                return new MotorPrecheckResult(true, "", "仅切换本地选中格", Collections.emptyMap());
             case RIGHT_CLICK_BLOCK:
             case PLACE_BLOCK:
-            case SELECT_HOTBAR_SLOT:
                 return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
                     "尚未提供可核对的服务端结果，已禁止该操作", null);
             default:
@@ -265,6 +270,12 @@ public final class AtomicExecutionCoordinator {
         }
 
         switch (command.kind) {
+            case SELECT_HOTBAR_SLOT:
+                if (!selection.apply(command, playerController)) {
+                    return immediateReport(command, ActionOutcomeState.UNKNOWN, "HOTBAR_CHANGED", "未核实选中格", 0, now);
+                }
+                return immediateReport(command, ActionOutcomeState.CONFIRMED, "LOCAL_SELECTION",
+                    "已核实本地选中格，未移动物品", 0, now);
             case OPEN_CONTAINER:
                 return dispatchOpenContainer(command, now);
             case CONTAINER_CLICK:
@@ -822,6 +833,7 @@ public final class AtomicExecutionCoordinator {
 
     /** An armed open always has a pending operation. A confirmed window can outlive that operation. */
     public MotorExecutionReport revokeTask(SessionId sessionId, TaskId taskId, TaskGeneration generation, String reason) {
+        selection.revoke(sessionId, taskId, generation);
         if (pendingOperation != null) {
             AtomicCommand command = pendingOperation.command;
             if (!command.target.sessionId().equals(sessionId) || !command.taskId.equals(taskId)
@@ -855,6 +867,7 @@ public final class AtomicExecutionCoordinator {
     }
 
     public void onSessionInvalidated(String reason) {
+        selection.clear();
         windowVerifier.resetForNewWorldSession();
         playerController.blockTransfers().ifPresent(BlockTransferTransport::reset);
         pendingOperation = null;
@@ -1024,6 +1037,9 @@ public final class AtomicExecutionCoordinator {
                 return rejectPrecheck(MotorReasonCodes.CURSOR_MISMATCH, "只能将已核实的持物逐件放回原槽", null);
             }
         } else if (place) {
+            if (slot < 9 && playerController.windowTransport().isPresent() && !session.returningCarrier(slot)) {
+                return rejectPrecheck("PROTECTED_STACK", "不能把普通收货放入快捷栏", null);
+            }
             if (!session.ownsCursor(cursor) || !matchesStack(cursor, item, units)) {
                 return rejectPrecheck(MotorReasonCodes.CURSOR_MISMATCH, "光标与上一次已确认拾取不符", null);
             }
@@ -1142,6 +1158,18 @@ public final class AtomicExecutionCoordinator {
         }
         if (windowVerifier.activeSession().isPresent() || playerController.currentOpenWindowId() != 0) {
             return rejectPrecheck(MotorReasonCodes.WINDOW_CONFLICT, "当前窗口未关闭，禁止操作其他方块", null);
+        }
+        if (MotorParameterKeys.DIR_DIRECT_EXTRACT.equalsIgnoreCase(request.parameters.get(MotorParameterKeys.OPERATION_DIRECTION))
+            && !request.parameters.containsKey(MotorParameterKeys.EXPECTED_FLUID_REGISTRY)) {
+            ItemKey item = parseItemKey(request.parameters);
+            boolean restricted = "true".equals(request.parameters.get("restrictMerges"));
+            for (SlotSnapshot row : playerController.readPlayerInventorySlots()) {
+                if ((row.slotIndex() < 9 || restricted) && row.count() < 64 && row.itemKey().filter(item::equals).isPresent()
+                    && row.count() != parseLong(request.parameters.get("mergeBefore." + row.slotIndex()), -1)) {
+                    return rejectPrecheck("PROTECTED_STACK", "原生取物可能改变未授权的物品堆，请先核对第 "
+                        + (row.slotIndex() + 1) + " 格", null);
+                }
+            }
         }
         Optional<MotorPlayerController.DirectStorageSnapshot> storage =
             playerController.readDirectBlockStorage(request.target.position());
@@ -1711,6 +1739,9 @@ public final class AtomicExecutionCoordinator {
             } else if (state == ActionOutcomeState.CONFIRMED && op.transferExpectation != null
                 && op.transferExpectation.sourceSlot().isPresent() && afterCursor.count() > 0) {
                 int origin = op.transferExpectation.sourceSlot().get();
+                if (MotorParameterKeys.DIR_PICKUP_CARRIER.equals(op.transferExpectation.direction())) {
+                    session.rememberCarrier(origin);
+                }
                 if (MotorParameterKeys.DIR_PICKUP_FOR_SPLIT.equals(op.transferExpectation.direction())) {
                     session.confirmPlayerPickup(afterCursor, origin, -1);
                 } else if (MotorParameterKeys.DIR_PICKUP_PLAYER.equals(op.transferExpectation.direction())) {

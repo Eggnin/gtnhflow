@@ -19,31 +19,70 @@ final class StackArrangement {
     private final List<Click> clicks = new ArrayList<>();
     private int index;
 
-    StackArrangement(SupplyPlan plan) {
+    StackArrangement(SupplyPlan plan, Map<SupplyPlan.Line, Map<Integer, Long>> receipts) {
         for (SlotSnapshot slot : plan.before) expected.put(slot.slotIndex(), slot);
         for (SupplyPlan.Line line : plan.lines) {
-            for (BackpackDelivery target : line.targets) {
-                int slot = target.before().slotIndex();
-                expected.put(slot, SlotSnapshot.occupied(slot, line.request.itemKey(), target.before().count() + target.quantity()));
+            if (line.direct()) {
+                Map<Integer, Long> actual = receipts.get(line);
+                if (actual == null || actual.values().stream().mapToLong(Long::longValue).sum() != line.request.quantity()) {
+                    throw new IllegalStateException("抽屉实收与用量不符");
+                }
+                actual.forEach((slot, gain) -> {
+                    SlotSnapshot prior = expected.get(slot);
+                    if (prior == null && plan.emptyAtPreview.contains(slot)) prior = SlotSnapshot.empty(slot);
+                    ItemKey item = line.request.itemKey();
+                    if (prior == null || !item.equals(prior.itemKey().orElse(item)) || gain <= 0 || gain > 64 - prior.count()) {
+                        throw new IllegalStateException("抽屉入包格与原选择冲突");
+                    }
+                    expected.put(slot, SlotSnapshot.occupied(slot, item, prior.count() + gain));
+                });
+            } else {
+                for (BackpackDelivery target : line.targets) {
+                    int slot = target.before().slotIndex();
+                    expected.put(slot, SlotSnapshot.occupied(slot, line.request.itemKey(), target.before().count() + target.quantity()));
+                }
             }
         }
-        for (SupplyPlan.Split split : plan.splits) {
-            int origin = split.source.slotIndex();
-            ItemKey item = split.source.itemKey().get();
-            long hand = split.source.count();
+
+        // Native delivery may merge with a chosen stack or land in a previously empty hotbar slot.
+        // Balance only the confirmed gains and selected amounts. Never choose a substitute donor.
+        Map<Integer, Long> keep = new LinkedHashMap<>();
+        for (SupplyPlan.Split split : plan.splits) keep.put(split.source.slotIndex(), split.remaining);
+        Map<Integer, Long> missing = new LinkedHashMap<>();
+        for (SlotSnapshot goal : plan.order.approved) {
+            int slot = goal.slotIndex();
+            SlotSnapshot actual = expected.get(slot);
+            if (actual.itemKey().isPresent() && !goal.itemKey().equals(actual.itemKey())) {
+                throw new IllegalStateException("入包占用了其他物品的预留格");
+            }
+            keep.put(slot, goal.count());
+            if (goal.count() > actual.count()) missing.put(slot, goal.count() - actual.count());
+        }
+        for (SlotSnapshot stack : expected.values()) {
+            int origin = stack.slotIndex();
+            long hand = stack.count();
+            long retained = keep.getOrDefault(origin, 0L);
+            if (hand <= retained) continue;
+            ItemKey item = stack.itemKey().get();
             clicks.add(new Click(origin, origin, item, hand, 0));
-            for (Map.Entry<Integer, Long> portion : split.portions.entrySet()) {
-                long left = portion.getValue();
+            for (SlotSnapshot goal : plan.order.approved) {
+                if (hand == retained) break;
+                if (!goal.itemKey().equals(stack.itemKey())) continue;
+                int destination = goal.slotIndex();
+                long left = Math.min(hand - retained, missing.getOrDefault(destination, 0L));
+                if (left <= 0) continue;
+                missing.put(destination, missing.get(destination) - left);
                 while (left > 0) {
                     long units = hand == left ? hand : 1;
-                    clicks.add(new Click(origin, portion.getKey(), item, units, hand));
+                    clicks.add(new Click(origin, destination, item, units, hand));
                     hand -= units;
                     left -= units;
                 }
             }
-            if (hand != split.remaining) throw new IllegalArgumentException("分格总量不符");
+            if (hand != retained) throw new IllegalStateException("实收余量与预留不符");
             if (hand > 0) clicks.add(new Click(origin, origin, item, hand, hand));
         }
+        if (missing.values().stream().anyMatch(count -> count > 0)) throw new IllegalStateException("实收未能补足所有用料格");
     }
 
     int index() { return index; }

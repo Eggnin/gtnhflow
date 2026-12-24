@@ -42,7 +42,7 @@ public final class ActionSupportPolicy {
         capabilities.put(ActionKind.CONTINUOUS_INTERACT, EnumSet.of(AccessCapability.INTERACT));
         capabilities.put(ActionKind.RIGHT_CLICK_BLOCK, EnumSet.of(AccessCapability.INTERACT));
         capabilities.put(ActionKind.PLACE_BLOCK, EnumSet.of(AccessCapability.INTERACT));
-        capabilities.put(ActionKind.SELECT_HOTBAR_SLOT, EnumSet.of(AccessCapability.INTERACT));
+        capabilities.put(ActionKind.SELECT_HOTBAR_SLOT, EnumSet.of(AccessCapability.SELECT_HOTBAR));
         this.supportedActions = EnumSet.copyOf(capabilities.keySet());
     }
 

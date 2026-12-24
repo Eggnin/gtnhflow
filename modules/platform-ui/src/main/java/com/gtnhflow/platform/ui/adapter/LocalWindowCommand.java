@@ -91,7 +91,7 @@ public final class LocalWindowCommand extends CommandBase {
 
     @Override public String getCommandName() { return name; }
     @Override public String getCommandUsage(ICommandSender sender) {
-        return "/" + name + " source（授权取物） | bind（授权设备） | auto 物品ID@元数据 新增量 [允许使用的格号…] | plan 格号… | start | status | resume | cancel | revoke";
+        return "/" + name + " source [held]（授权取物） | bind（授权设备） | auto 物品ID@元数据 新增量 [允许使用的格号…] | plan 格号… | start | status | resume | cancel | revoke [held]";
     }
     @Override public boolean canCommandSenderUseCommand(ICommandSender sender) {
         return Thread.currentThread() == owner && sender != null && sender == Minecraft.getMinecraft().thePlayer;
@@ -114,14 +114,17 @@ public final class LocalWindowCommand extends CommandBase {
             }
             TargetRef prior = selected;
             selected = null;
-            if (args.length == 0 || (args.length != 1 && !"plan".equals(action) && !"auto".equals(action))) return getCommandUsage(null);
-            TargetRef ref = crosshair.get().flatMap(p -> world.resolveTarget(world.currentDimensionId(), p, null))
-                .orElseThrow(() -> new IllegalArgumentException("请对准设备"));
+            boolean held = args.length == 2 && "held".equals(args[1]) && ("source".equals(action) || "revoke".equals(action));
+            if (args.length == 0 || (!held && args.length != 1 && !"plan".equals(action) && !"auto".equals(action))) return getCommandUsage(null);
+            TargetRef ref = (held ? world.heldStorageTarget()
+                : crosshair.get().flatMap(p -> world.resolveTarget(world.currentDimensionId(), p, null)))
+                .orElseThrow(() -> new IllegalArgumentException(held ? "请手持已连接的无线终端" : "请对准设备"));
             switch (action) {
                 case "source":
                     trace("WINDOW_SOURCE", DiagSeverity.INFO);
-                    return allowSource.test(ref) ? "已授权从 " + ref.position() + " 取物及退回余量，请先查看库存"
-                        : "此入口不支持定向取物或受到区域权限限制";
+                    if (!allowSource.test(ref)) return "此入口不支持取物或受到区域权限限制";
+                    if (held) return "已授权手持无线终端，请打开查看库存后关窗，保持手持直到备料完成";
+                    return "已授权从 " + ref.position() + " 取物及退回余量，请先查看库存";
                 case "auto":
                     if (args.length < 3 || args.length > 39) return getCommandUsage(null);
                     trace("WINDOW_AUTO_PREVIEW", DiagSeverity.INFO);
@@ -137,7 +140,7 @@ public final class LocalWindowCommand extends CommandBase {
                     String description = automatic.describe(ref, item, quantity, Collections.unmodifiableList(permitted));
                     stacks = reserved.get();
                     selected = ref;
-                    return ref.position() + "  " + description + "。空手对准设备，用 /" + name + " start 确认";
+                    return ref.position() + "  " + description + "。保持选中格并留一个空快捷栏格，用 /" + name + " start 确认";
                 case "bind":
                     trace("WINDOW_BIND", DiagSeverity.INFO);
                     if (!eligible.test(ref) || !grant.test(ref)) return "设备不支持或受到区域权限限制";
@@ -147,7 +150,7 @@ public final class LocalWindowCommand extends CommandBase {
                         revoke.accept(ref);
                         throw failure;
                     }
-                    return "已绑定 " + ref.position() + "，本次会话允许查看、开窗和取放。用 /" + name + " plan 格号 预览";
+                    return "已绑定 " + ref.position() + "，允许本次查看、取放及临时选中空格。用 /" + name + " auto 样品格 数量 预览";
                 case "revoke":
                     trace("WINDOW_REVOKE", DiagSeverity.INFO);
                     revoke.accept(ref);
@@ -163,7 +166,7 @@ public final class LocalWindowCommand extends CommandBase {
                     if (!ref.equals(prior) || !inventory.get().containsAll(stacks)) return "设备或背包选择失效，请重新预览";
                     trace("WINDOW_START", DiagSeverity.INFO);
                     TaskSnapshot task = submit.apply(ref);
-                    return task.state() == TaskState.QUEUED ? "已排队，请保持空手对准设备，Esc 暂停" : details.get();
+                    return task.state() == TaskState.QUEUED ? "已排队，请保持选中格，Esc 暂停" : details.get();
                 default:
                     return getCommandUsage(null);
             }

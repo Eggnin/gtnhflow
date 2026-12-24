@@ -26,6 +26,7 @@ public final class ResourceLockManager {
 
     // Restrictions are bucketed by player profile. Its cursor follows the player across dimensions.
     static final ResourceKey PLAYER_CURSOR = new ResourceKey("player", new DimensionId(0), "cursor");
+    private static final ResourceKey SELECTION = new ResourceKey("player", new DimensionId(0), "selection");
 
     private final RuntimeIdGenerator idGenerator;
     private final Map<ResourceKey, ResourceLockHandle> activeLocks =
@@ -73,6 +74,11 @@ public final class ResourceLockManager {
         for (ResourceKey key : request.requiredResources()) {
             bindings.put(key, canonicalize(key.equals(target.resourceKey()) ? physical : key));
         }
+        if (request.actionKind() == ActionKind.SELECT_HOTBAR_SLOT) {
+            bindings.put(SELECTION, canonicalize(SELECTION));
+            bindings.put(PLAYER_CURSOR, canonicalize(PLAYER_CURSOR));
+            for (int i = 0; i < 9; i++) bindPlayerSlot(bindings, i);
+        }
         if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             String direction = request.parameters().get("operationDirection");
             boolean fromPlayer = "PICKUP_CARRIER".equals(direction) || "PICKUP_PLAYER".equals(direction)
@@ -118,6 +124,9 @@ public final class ResourceLockManager {
         ResourceKey target = bindings.get(request.targetRef().resourceKey());
         Set<ResourceKey> effects = new LinkedHashSet<>();
         switch (request.actionKind()) {
+            case SELECT_HOTBAR_SLOT:
+                effects.add(bindings.get(SELECTION));
+                break;
             case ACTIVE_PROBE:
                 break;
             case OPEN_CONTAINER:

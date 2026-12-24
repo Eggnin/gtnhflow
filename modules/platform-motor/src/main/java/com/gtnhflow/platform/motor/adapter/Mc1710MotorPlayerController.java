@@ -446,8 +446,20 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     }
 
     @Override
+    public int selectedHotbarSlot() {
+        Minecraft game = mc();
+        return game.thePlayer == null || game.currentScreen != null || !game.inGameHasFocus ? -1
+            : game.thePlayer.inventory.currentItem;
+    }
+
+    @Override
     public void sendSelectHotbarSlot(int hotbarSlot) {
-        throw unverified();
+        if (Thread.currentThread() != clientThread || selectedHotbarSlot() < 0 || hotbarSlot < 0 || hotbarSlot >= 9) {
+            throw new IllegalStateException("无法切换本地选中格");
+        }
+        // The next ordinary controller tick syncs held selection. Calling updateController here
+        // would also drain the network queue recursively during permit consumption.
+        mc().thePlayer.inventory.currentItem = hotbarSlot;
     }
 
     @Override
