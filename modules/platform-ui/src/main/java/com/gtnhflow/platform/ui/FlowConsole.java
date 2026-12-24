@@ -26,6 +26,7 @@ import com.gtnhflow.api.publicapi.task.TaskKernel;
 import com.gtnhflow.api.publicapi.ui.UiCommand;
 import com.gtnhflow.api.publicapi.ui.UiEntryKey;
 import com.gtnhflow.api.publicapi.ui.UiKit;
+import com.gtnhflow.api.publicapi.ui.UiItemDrop;
 import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 import com.gtnhflow.api.publicapi.ui.UiSlotRegistration;
 import com.gtnhflow.api.publicapi.ui.UiSlotRegistry;
@@ -382,6 +383,41 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         }
     }
 
+    void cancelDrop(String reason) {
+        if (open) audit("item_drop_cancelled", "已取消物品选择", Collections.singletonMap("reason", reason), false);
+    }
+
+    /** No text command, button or plugin dispatcher can enter this path. */
+    boolean deliverDrop(ConsoleModel drawn, PanelInput.Drop drop, UiItemDrop.Source source) {
+        if (!open) return false;
+        boolean delivered = false;
+        try {
+            if (!sameWorld()) {
+                sessionChanged();
+                return false;
+            }
+            if (drawn != null && drawn.sameDropView(frame) && !kernel.isEmergencyStopped()
+                && sameEntry(drawn, state.index)) {
+                ConsoleSlots.Entry entry = drawn.entries.get(state.index);
+                UiItemDrop payload = new UiItemDrop(source, drop.item, entry.version);
+                delivered = slots.drop(entry, drop.target, payload, nanos.getAsLong());
+            }
+            Map<String, String> details = new LinkedHashMap<>();
+            details.put("origin", source.name());
+            details.put("target", drop.target);
+            if (drawn != null && drawn.acceptsItems()) {
+                details.put("entry", drawn.entries.get(drawn.index).key.toString());
+            }
+            state.message = delivered ? "" : "投放目标已变化，请重新选择";
+            audit(delivered ? "item_drop" : "item_drop_rejected", delivered ? "已选择物品" : state.message,
+                details, !delivered);
+        } catch (RuntimeException | LinkageError failure) {
+            reportFailure("item_drop_error", failure);
+        }
+        if (open) refresh(false);
+        return delivered;
+    }
+
     private boolean sameRow(ConsoleModel drawn, Page page, int index) {
         if (page == Page.PLUGINS) return sameEntry(drawn, index);
         if (page == Page.STORAGE) return index < drawn.inventories.size() && index < state.inventories.size()
@@ -401,8 +437,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
             || index >= state.entries.size()) return false;
         ConsoleSlots.Entry old = drawn.entries.get(index);
         ConsoleSlots.Entry current = state.entries.get(index);
-        return old.key.equals(current.key) && old.version.equals(current.version)
-            && old.actions.equals(current.actions) && old.lines.equals(current.lines);
+        return old.sameFrame(current);
     }
 
     private void select(int index) {

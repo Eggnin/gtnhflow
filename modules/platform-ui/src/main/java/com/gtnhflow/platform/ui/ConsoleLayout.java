@@ -9,11 +9,17 @@ final class ConsoleLayout {
     final PanelRect left, middle, right, bottom, leftEdge, rightEdge, lowerEdge, westEdge, eastEdge;
     final boolean compact;
     final int key;
+    private final int minFrame;
 
     ConsoleLayout(int width, int height, PanelPreferences prefs) {
+        this(width, height, prefs, false);
+    }
+
+    ConsoleLayout(int width, int height, PanelPreferences prefs, boolean viewer) {
         int inset = prefs.filled ? 0 : Math.min(16, height / 23);
         int gap = height >= 310 ? 5 : 4;
-        int room = Math.max(0, width - 318);
+        minFrame = viewer ? 280 : 318;
+        int room = Math.max(0, width - minFrame);
         int free = Math.min(room / 2, Math.max(width / 12, (width - 890) / 2));
         int west = margin(width, free, room, prefs.west, prefs.filled);
         int east = margin(width, free, room, prefs.east, prefs.filled);
@@ -68,7 +74,7 @@ final class ConsoleLayout {
     int ratio(String side, int x, int y, int width) {
         if ("west".equals(side) || "east".equals(side)) {
             int margin = "west".equals(side) ? x : width - x;
-            return 1 + clamp(100 * margin / width, 0, Math.min(33, (width - 318) * 50 / width));
+            return 1 + clamp(100 * margin / width, 0, Math.min(33, (width - minFrame) * 50 / width));
         }
         if ("lower".equals(side)) return clamp((page.end() - y - TRACK / 2) * 100 / page.h, 10, 85);
         boolean first = "left".equals(side);

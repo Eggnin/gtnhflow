@@ -1,6 +1,6 @@
 # UI 底座与上游源码
 
-这一轮只改 `platform-ui` 的绘制、布局和输入基础。原有四个主入口和四类插件插座保持不变。本文区分完整源码、实际编译的代码和后续接线。
+`platform-api` 定义插件可用的不可变 UI 契约，`platform-ui` 负责布局、渲染与事件分发。原有四个主入口和四类插件插座保持不变。本文区分完整源码、实际编译的代码和后续接线。
 
 ## 完整源码
 
@@ -26,16 +26,35 @@
 | 主题 | 颜色从 `UiThemeTokens` 读取，允许覆盖深色画布和状态色，边框使用主题宽度。 | `ConsoleThemes`、`PanelWidgets` |
 | 树和缩放 | `PanelTree` 输入为父节点下标数组，父在子前，根为 -1。支持多个根、整棵子树聚焦、位集折叠、向下和向右排布。数据或折叠变化后重建布局，平移和锚点缩放只换 `PanelCamera`。屏幕外的节点不绘制，横穿视口的边仍可见。 | `TaskLinks` 复用树布局，未给玩家新增缩放控件。 |
 | 物品图标 | `PanelWidgets.item` 只接受不可变 `ItemKey`，简单单层图标从客户端图集绘制。NBT、复杂多层或缺失的图标回退到通用符号，数量与身份独立。 | `StoragePanel.Entry`、`GameCanvas` |
-| 拖放接收区 | `itemTarget` 声明区域。收到明确的查看器拖放事件时，`viewerDrop` 先核对当前画面、急停、弹窗、遮挡和落点，再读取左右栏。结果只含目标标识和物品身份。不会修改拖动栈、下发操作或自动选取物品。 | 接收逻辑已离线测试，当前普通 `GuiScreen` 还没有外部事件注册和实际接收控件。 |
+| 拖放接收区 | `UiCell.target` 显式声明。拖动仅返回物品身份、来源、面板版本和命令 ID。 | `PluginLayout`、`ViewerRails`、`PanelInput`、`ConsoleSlots` |
 
-可选适配按窗口隔离。当前基线为 ModularUI2 2.3.97-1.7.10、NEI 2.8.176-GTNH。只在客户端线程按需调用，缺失、版本不符或链接异常时单独关闭对应能力并上报。未能精确表示的 NBT、通配 meta 和同时存在两个拖动源的情况一律不接收。
+## 插件接入
 
-## 后续交接
+只依赖[公共 UI 包](../../modules/platform-api/api-public/src/main/java/com/gtnhflow/api/publicapi/ui)。已有 `UiViewHandle` 继续使用原构造器即可。需要接收物品的视图可以按下面的方式构造面板。示例没有注册到正式游戏。
 
-1. 在 `platform-api` 检查 `UiPanelModel`、`UiKit`。现有插件只能提交版本、文本和按钮。下一步单独设计通用的不可变布局、节点、物品格和投放声明，保持入口、版本、命令隔离。不要借文本字段传表达式、脚本或命令。
-2. 在实际查看器宿主中核对事件来源、有效窗口和两侧留位。接入后才可把一次明确投放交给声明目标的插件。不得在每帧轮询全局拖放，也不能依靠展示栈推断库存。用真实实例核验左右栏、界面切换、遮挡、急停和无依赖降级。
-3. 具体页面由插件消费公开契约后实现。压力数据只在测试中生成，未加入实际游戏画面。
+```java
+UiLayout layout = UiLayout.grid(2, Arrays.asList(
+    UiCell.target("选择物品", SlotSnapshot.empty(0), "select"),
+    UiCell.item("参考", displaySlot)));
+return new UiPanelModel(version, lines, buttons, layout);
+```
+
+- 也可调用 `UiLayout.tree(UiLayout.Direction.DOWN, cells, -1, 0, 0)` 构造三节点树。布局区按可用空间分页，文本与普通按钮保留在后续详情页。每次视图变更应发布新版本。
+- 在 `onCommand` 检查 `command.itemDrop()`，从 `command.commandId()` 取得目标 ID。按来源入口和视图版本更新本插件的选择。普通按钮和投放命令使用不同 ID。不得将选择视为真实库存、可操作槽位或动作许可。
+- 所有插件入口都经现有注册与生命周期通道。卸载、同名重装、面板版本、控件布局或按钮顺序变化会使旧命令失效。插件自行调用 dispatcher 不能伪装成宿主的物品投放。
+
+## NEI 输入路径
+
+当前使用 [NEI 2.8.176-GTNH](https://github.com/GTNewHorizons/NotEnoughItems/tree/4f42175b56b7c463207534925379c73d4ced00c5) 的实际列表和物品绘制方法。NEI 的 [原生拖放处理器](https://github.com/GTNewHorizons/NotEnoughItems/blob/4f42175b56b7c463207534925379c73d4ced00c5/src/main/java/codechicken/nei/api/INEIGuiHandler.java) 依赖容器窗口。Flow 保持普通 `GuiScreen`，在本窗口内按剩余宽度只读绘制两侧列表，独立处理鼠标按下、滚轮和松开。
+
+1. 当前可见详情页必须含接收区。没有接收区、已铺满、处于弹窗或急停时均不绘制来源。NEI 隐藏时尊重其设置，单侧不足 18 像素时收起该侧。
+2. 左栏读取当前书签分组所在的活动命名空间，右栏读取当前筛选目录。左右可以独立滚轮翻页，页码仅在 Flow 里有效。不会改变原生 NEI 的搜索词、书签排序或拖动栈。没有复刻原生栏的所有编辑、搜索和特殊手势。
+3. 按住左键，从一侧的物品格拖至声明的目标后松开。只在来源索引和完整物品身份一致时交付一次。Esc、切换页面、缩放界面、关闭或切换世界均取消拖动。拖放中不读写玩家容器，不发送取物请求。
+4. 主线程按精确注册名、meta 和完整规范化 NBT 区分物品，拒绝通配 meta。标签编码与当前感知层一致，不记录原始内容。后续调整任一编码器时需同步核对两边测试用例。
+5. 可选适配按窗口隔离。版本不符、缺失或链接异常时停用对应能力并报告。当前没有正式插件声明投放目标，因此空壳不会主动出现这两列。
 
 ## 核验
 
-执行 `gradlew.bat --offline :platform-ui:test --rerun`。布局与命中测试见 `PanelFoundationTest`，包含 254 节点 36 层、5 万层单链、超大虚拟列表、裁剪与旧帧拒绝。库隔离测试见 `ClientUiLibrariesTest`。测试不建立 OpenGL 上下文，图集渲染与实际查看器事件仍需实机核验。
+执行 `gradlew.bat --offline :platform-ui:test --rerun`。布局与命中测试见 `PanelFoundationTest`，包含 254 节点 36 层、5 万层单链、超大虚拟列表、裁剪与旧帧拒绝。库隔离测试见 `ClientUiLibrariesTest`。
+
+`UiLayoutTest` 校验契约，`ViewerRailsTest` 用模拟左右来源和实际插件宿主验证端到端交付，`ViewerTagTest` 使用游戏 NBT 类型验证身份。测试不建立 OpenGL 上下文。实机验收时使用声明目标的插件，分别验证左右来源、滚轮翻页、遮挡、NEI 隐藏、目标卸载与急停，确认真实背包和光标保持不变。

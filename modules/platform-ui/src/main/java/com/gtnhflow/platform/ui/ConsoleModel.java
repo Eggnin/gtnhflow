@@ -81,6 +81,20 @@ public final class ConsoleModel {
         layout = state.layout;
     }
 
+    boolean acceptsItems() {
+        return page == Page.PLUGINS && index < entries.size() && session != null && !stopped && confirm.isEmpty()
+            && !entries.get(index).panel.layout().dropIds().isEmpty();
+    }
+
+    boolean sameDropView(ConsoleModel other) {
+        return other != null && acceptsItems() && other.acceptsItems() && session.equals(other.session)
+            && java.util.Objects.equals(dimension, other.dimension) && screenVersion == other.screenVersion
+            && slotsVersion == other.slotsVersion && confirmVersion == other.confirmVersion
+            && layout == other.layout && theme.equals(other.theme) && index == other.index
+            && detailPage == other.detailPage && entries.size() == other.entries.size()
+            && entries.get(index).sameFrame(other.entries.get(index));
+    }
+
     private static <T> List<T> copy(List<T> values) {
         return values.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(values));
     }

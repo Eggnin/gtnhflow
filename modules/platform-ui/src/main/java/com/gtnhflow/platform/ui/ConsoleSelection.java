@@ -14,8 +14,10 @@ final class ConsoleSelection {
     private final PanelWidgets ui;
     private final ConsoleModel m;
     private final int count;
+    private final PluginLayout content;
 
-    ConsoleSelection(PanelWidgets ui, ConsoleModel model) {
+    ConsoleSelection(PanelWidgets ui, ConsoleModel model, PluginLayout content) {
+        this.content = content;
         this.ui = ui;
         m = model;
         count = m.page == Page.TASKS ? m.tasks.size()
@@ -123,17 +125,24 @@ final class ConsoleSelection {
         }
         int step = ui.line + 7;
         int perPage = Math.max(1, inside.h / step);
-        if (lines.size() > perPage) {
+        int graphicPages = m.page == Page.PLUGINS
+            ? content.pages(m.entries.get(m.index).panel.layout(), inside.above(20).below(18)) : 0;
+        if (graphicPages > 0 || lines.size() > perPage) {
             perPage = Math.max(1, (inside.h - 20) / step);
-            int last = (lines.size() - 1) / perPage;
+            int last = graphicPages + (lines.size() - 1) / perPage;
             int page = Math.min(last, m.detailPage);
             PanelRect bar = inside.bottom(18);
             ui.button(bar.left(48), "上一页", page > 0 ? "detail:" + (page - 1) : null);
             ui.center(bar.pad(49, 0), "详情  " + (page + 1) + " / " + (last + 1), "dim");
             ui.button(bar.right(48), "下一页", page < last ? "detail:" + (page + 1) : null);
             inside = inside.above(20);
+            if (page < graphicPages) {
+                ui.label(inside.top(16), m.entries.get(m.index).title, "cyan");
+                content.draw(ui, inside.below(18), page);
+                return;
+            }
         }
-        int start = Math.min(m.detailPage, (lines.size() - 1) / perPage) * perPage;
+        int start = Math.min(m.detailPage - graphicPages, (lines.size() - 1) / perPage) * perPage;
         int visible = Math.min(perPage, lines.size() - start);
         int height = Math.min(30, inside.h / visible);
         for (int i = 0; i < visible; i++) {

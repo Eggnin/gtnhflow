@@ -10,6 +10,7 @@ import java.util.concurrent.CompletionException;
 
 import org.junit.jupiter.api.Test;
 
+import com.gtnhflow.api.publicapi.ui.UiItemDrop.Source;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.NbtDigest;
 
@@ -24,7 +25,7 @@ class ClientUiLibrariesTest {
         assertTrue(failures.isEmpty());
         for (int i = 0; i < 20; i++) {
             assertFalse(bridge.drawItem(key, 0, 0, 16));
-            assertFalse(bridge.draggedItem().isPresent());
+            assertFalse(bridge.read(Source.CATALOG, 0).isPresent());
         }
         assertEquals(Arrays.asList("UI_ITEM_RENDERER_UNAVAILABLE", "UI_VIEWER_DRAG_UNAVAILABLE"), failures);
     }
@@ -35,10 +36,10 @@ class ClientUiLibrariesTest {
         ClientUiLibraries bridge = new ClientUiLibraries((id, error) -> failures.add(id),
             id -> { throw new NoClassDefFoundError(); });
         CompletionException error = assertThrows(CompletionException.class,
-            () -> CompletableFuture.supplyAsync(bridge::draggedItem).join());
+            () -> CompletableFuture.supplyAsync(() -> bridge.read(Source.BOOKMARKS, 0)).join());
         assertTrue(error.getCause() instanceof IllegalStateException);
         assertTrue(failures.isEmpty());
-        assertFalse(bridge.draggedItem().isPresent());
+        assertFalse(bridge.read(Source.CATALOG, 0).isPresent());
         assertEquals(1, failures.size());
     }
 }

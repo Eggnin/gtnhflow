@@ -40,6 +40,12 @@ final class PanelInput {
         return null;
     }
 
+    boolean acceptsDrops() {
+        if (drawn == null || !drawn.acceptsItems()) return false;
+        for (PanelWidgets.Target target : targets) if (target.dropId != null) return true;
+        return false;
+    }
+
     String click(int x, int y) {
         PanelWidgets.Target target = top(x, y);
         return target == null ? null : target.action;

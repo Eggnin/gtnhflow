@@ -9,6 +9,7 @@ final class PanelDrag {
     private ConsoleLayout cached;
     private PanelPreferences cachedPreferences;
     private int cachedWidth, cachedHeight;
+    private boolean cachedViewer;
 
     boolean active(String edge) { return edge.equals(side); }
     boolean active() { return side != null; }
@@ -26,8 +27,10 @@ final class PanelDrag {
             || !java.util.Objects.equals(source.dimension, frame.dimension) || !source.theme.equals(frame.theme))) clear();
         PanelPreferences prefs = frame.layout;
         if (active() && ratio > 0) prefs = prefs.resize(side, ratio);
-        if (cached == null || cachedWidth != width || cachedHeight != height || cachedPreferences != prefs) {
-            cached = new ConsoleLayout(width, height, prefs);
+        boolean viewer = frame.acceptsItems();
+        if (cached == null || cachedViewer != viewer || cachedWidth != width || cachedHeight != height || cachedPreferences != prefs) {
+            cached = new ConsoleLayout(width, height, prefs, viewer);
+            cachedViewer = viewer;
             cachedPreferences = prefs;
             cachedWidth = width;
             cachedHeight = height;
@@ -37,7 +40,7 @@ final class PanelDrag {
 
     void start(String action, ConsoleModel frame, int x, int y, int width, int height) {
         if (frame.layout.locked || !frame.confirm.isEmpty()) return;
-        original = new ConsoleLayout(width, height, frame.layout);
+        original = new ConsoleLayout(width, height, frame.layout, frame.acceptsItems());
         side = action.substring(5);
         source = frame;
         startX = x;

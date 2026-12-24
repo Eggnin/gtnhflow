@@ -10,6 +10,7 @@ import com.gtnhflow.platform.ui.ConsoleModel.Page;
 
 /** One input surface per screen. The side tabs, controls and page share the same scaled bounds. */
 public final class ConsoleRenderer {
+    private final PluginLayout content = new PluginLayout();
     private final PanelInput input = new PanelInput();
     private final PanelDrag drag = new PanelDrag();
 
@@ -18,6 +19,8 @@ public final class ConsoleRenderer {
     Optional<PanelInput.Drop> drop(ConsoleModel model, int x, int y, Supplier<Optional<ItemKey>> source) {
         return drag.active() ? Optional.empty() : input.drop(model, x, y, source);
     }
+
+    boolean acceptsDrops() { return !drag.active() && input.acceptsDrops(); }
 
     PanelDrag drag() { return drag; }
 
@@ -41,8 +44,9 @@ public final class ConsoleRenderer {
             case DEVICES: new DevicePanel(page, model).draw(layout.page); break;
             case SETTINGS: pages.settings(layout.page); break;
             case DIAGNOSTICS: pages.diagnostics(layout.page); break;
-            default: new ConsoleSelection(page, model).draw(layout.page);
+            default: new ConsoleSelection(page, model, content).draw(layout.page);
         }
+        if (model.page != Page.PLUGINS || model.entries.isEmpty()) content.pages(null, layout.page);
         if (!page.hint.isEmpty()) ui.hint = page.hint;
         if (!model.layout.locked) {
             if (model.page == Page.OVERVIEW) {

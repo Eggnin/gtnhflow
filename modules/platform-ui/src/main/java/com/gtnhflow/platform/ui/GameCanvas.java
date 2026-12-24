@@ -49,7 +49,7 @@ final class GameCanvas implements PanelCanvas, AutoCloseable {
         batch.addVertex(x + width, y + height, 0);
     }
 
-    private void flush() {
+    void flush() {
         if (filling) {
             filling = false;
             Tessellator.instance.draw();
