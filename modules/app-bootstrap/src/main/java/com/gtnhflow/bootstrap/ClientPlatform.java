@@ -1,6 +1,5 @@
 package com.gtnhflow.bootstrap;
 
-import java.io.File;
 import java.util.Collections;
 import java.util.function.LongSupplier;
 
@@ -33,18 +32,15 @@ import com.gtnhflow.platform.perception.WorldProbeAccess;
 import com.gtnhflow.platform.runtime.PlatformRuntime;
 import com.gtnhflow.platform.runtime.RuntimeClock;
 import com.gtnhflow.platform.runtime.RuntimeConfig;
-import com.gtnhflow.platform.ui.ConsoleClient;
-import com.gtnhflow.platform.ui.FlowConsole;
+import com.gtnhflow.platform.ui.UiHost;
 
 /** One client process, with fresh world-scoped bindings on each join or player change. */
 final class ClientPlatform {
 
-    final FlowConsole console;
-    final ConsoleClient consoleClient;
-    final ClientShortcuts shortcuts;
+    final UiHost ui;
     final PlatformRuntime runtime;
     final WorldPerceptionService perception;
-    final WorldPerception consolePerception;
+    final WorldPerception diagnosticPerception;
     final PlatformMotorService motor;
     final ClientDiagnostics capture;
     private final MixinHookBinding hooks;
@@ -53,11 +49,6 @@ final class ClientPlatform {
 
     ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
         BlackBoxDiagnosticsSink diagnostics) {
-        this(clock, world, player, diagnostics, null);
-    }
-
-    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
-        BlackBoxDiagnosticsSink diagnostics, File gameDirectory) {
         this.clock = clock;
         capture = new ClientDiagnostics(diagnostics, clock);
         // Network hook failures go straight to the asynchronous event sink, never to live player suppliers.
@@ -66,7 +57,7 @@ final class ClientPlatform {
         // These callbacks are invoked only after construction. Only the kernel can issue permits.
         // No extra protocol adapter is enabled without its own verified receipt path.
         motor = new PlatformMotorService(clock, player, capture, this::renewLease, Collections.emptyList());
-        console = new FlowConsole(diagnostics, this::pauseAll);
+        ui = new UiHost(diagnostics, clock::clientTick, clock::monotonicNanos);
         runtime = new PlatformRuntime(
             clock,
             RuntimeConfig.defaults(),
@@ -74,11 +65,11 @@ final class ClientPlatform {
             motor,
             perception,
             capture,
-            console.registry(),
-            console.kit(),
+            ui.registry(),
+            ui.kit(),
             null);
-        consolePerception = runtime.readOnlyPerception();
-        capture.bind(consolePerception, player, motor::activeContainerSession);
+        diagnosticPerception = runtime.readOnlyPerception();
+        capture.bind(diagnosticPerception, player, motor::activeContainerSession);
         perception.bindStorageViews(
             runtime.storageViews()::contains,
             runtime.storageViews()::change,
@@ -88,24 +79,7 @@ final class ClientPlatform {
         // The probe port already receives world starts. The listener also handles a final disconnect.
         runtime.sessionManager()
             .addListener(perception);
-        shortcuts = new ClientShortcuts(runtime.shortcutRegistry());
-        consoleClient = new ConsoleClient(console, shortcuts::panelKey, shortcuts::restrictionsKey);
-        console.bind(
-            runtime.taskKernel(),
-            consolePerception,
-            runtime.i18nService(),
-            clock::clientTick,
-            clock::monotonicNanos,
-            () -> {
-                if (gameDirectory == null) {
-                    console.postFeedback("未设置游戏目录");
-                    return;
-                }
-                ConsoleClient.openLogDirectory(
-                    new File(gameDirectory, "logs/gtnhflow"),
-                    diagnostics.activeLogDirectoryPath(),
-                    console.feedbackReceiver());
-            });
+        ui.bind(runtime.i18nService(), runtime.taskKernel()::isEmergencyStopped);
     }
 
     void join(WorldKey profile, DimensionId dimension, String reason) {
@@ -117,7 +91,7 @@ final class ClientPlatform {
         perception.reloadSpatialPolicyFromConfig(profile);
         hooks.bindTelemetryHook(perception);
         hooks.bindContainerHook(new WindowEvents());
-        consoleClient.sessionChanged();
+        ui.sessionChanged(perception.currentSessionId(), dimension);
     }
 
     void leave(String reason) {
@@ -126,7 +100,7 @@ final class ClientPlatform {
         hooks.unbindAll();
         runtime.sessionManager()
             .endSession(reason);
-        consoleClient.sessionChanged();
+        ui.sessionChanged(null, null);
     }
 
     void tick() {
@@ -139,7 +113,6 @@ final class ClientPlatform {
         runtime.onClientTick(allowDispatch);
         invalidateUnboundWindow();
         capture.tick();
-        console.tick();
     }
 
     void cameraMotion(int dx, int dy) {

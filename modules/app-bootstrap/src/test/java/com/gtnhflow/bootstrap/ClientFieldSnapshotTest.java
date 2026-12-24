@@ -148,14 +148,12 @@ final class ClientFieldSnapshotTest {
     }
 
     @Test
-    void actualConsoleReceivesQueriesOnly() {
-        assertSame(platform.runtime.readOnlyPerception(), platform.consolePerception);
-        assertFalse(platform.consolePerception instanceof ActiveProbePort);
-        assertFalse(platform.consolePerception instanceof TelemetryPacketHook);
-        assertFalse(platform.consolePerception instanceof SessionLifecycleListener);
-        platform.console.open(false);
-        platform.tick(false);
-        assertEquals(platform.consolePerception.currentSessionId(), platform.console.model().session);
+    void diagnosticCaptureReceivesQueriesOnly() {
+        assertSame(platform.runtime.readOnlyPerception(), platform.diagnosticPerception);
+        assertFalse(platform.diagnosticPerception instanceof ActiveProbePort);
+        assertFalse(platform.diagnosticPerception instanceof TelemetryPacketHook);
+        assertFalse(platform.diagnosticPerception instanceof SessionLifecycleListener);
+        assertEquals(platform.perception.currentSessionId(), platform.diagnosticPerception.currentSessionId());
     }
 
     @Test
@@ -258,7 +256,7 @@ final class ClientFieldSnapshotTest {
         tick();
         triggered(snapshots(task), "UNCAUGHT_ERROR");
         ClientDiagnostics bridge = platform.capture;
-        SessionId session = platform.consolePerception.currentSessionId();
+        SessionId session = platform.diagnosticPerception.currentSessionId();
         int count = client.fieldCaptures;
         DiagnosticsEvent stale = DiagnosticsEvent
             .builder("stale", "test", DiagCategory.UNCAUGHT_ERROR, DiagSeverity.ERROR)

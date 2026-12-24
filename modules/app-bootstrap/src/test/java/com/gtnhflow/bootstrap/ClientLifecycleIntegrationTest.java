@@ -24,15 +24,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.lwjgl.input.Keyboard;
 
-import com.google.gson.JsonObject;
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.EvidenceRequirement;
 import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
-import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
@@ -43,12 +42,9 @@ import com.gtnhflow.api.publicapi.task.FlowPlugin;
 import com.gtnhflow.api.publicapi.task.FlowPluginContext;
 import com.gtnhflow.api.publicapi.task.TaskKernel;
 import com.gtnhflow.api.publicapi.task.TaskState;
-import com.gtnhflow.api.publicapi.ui.UiCommand;
 import com.gtnhflow.api.publicapi.ui.UiEntryKey;
-import com.gtnhflow.api.publicapi.ui.UiPanelModel;
 import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 import com.gtnhflow.api.publicapi.ui.UiSlotRegistration;
-import com.gtnhflow.api.publicapi.ui.UiViewHandle;
 import com.gtnhflow.platform.diagnostics.BlackBoxDiagnosticsSink;
 import com.gtnhflow.platform.diagnostics.DiagnosticsConfig;
 import com.gtnhflow.platform.diagnostics.DiagnosticsHealthListener;
@@ -58,13 +54,9 @@ import com.gtnhflow.platform.motor.MotorPlayerController.SimulatedInput;
 import com.gtnhflow.platform.perception.SpatialAccessPolicy;
 import com.gtnhflow.platform.perception.SpatialAccessPolicyCodec;
 import com.gtnhflow.platform.perception.SpatialAccessRule;
-import com.gtnhflow.platform.ui.ConsoleModel;
-import com.gtnhflow.platform.ui.ConsoleRenderer;
-import com.gtnhflow.platform.ui.FlowConsole;
-import com.gtnhflow.platform.ui.PanelCanvas;
 
-/** Console through the production client assembly. Only the game and server replies are simulated. */
-final class ConsoleIntegrationTest {
+/** Production assembly without any screen. Only the game and server replies are simulated. */
+final class ClientLifecycleIntegrationTest {
 
     private static final WorldKey PROFILE = new WorldKey(WorldKey.Mode.SINGLEPLAYER, "save-1", "player");
     private final SimulatedClient game = new SimulatedClient();
@@ -77,7 +69,6 @@ final class ConsoleIntegrationTest {
     private ClientPlatform platform;
     private ClientSession<Object, Object> session;
     private TaskKernel kernel;
-    private FlowConsole console;
 
     @BeforeEach
     void setUp(@TempDir Path directory) {
@@ -89,7 +80,6 @@ final class ConsoleIntegrationTest {
         platform = new ClientPlatform(clock, game, game, diagnostics);
         session = new ClientSession<>(platform, subscribed::add, subscribed::remove);
         kernel = platform.runtime.taskKernel();
-        console = platform.console;
     }
 
     @AfterEach
@@ -135,235 +125,101 @@ final class ConsoleIntegrationTest {
     private void ticks(int count) {
         for (int i = 0; i < count; i++) {
             now += 50_000_000L;
-            platform.tick(!console.isOpen());
+            platform.tick();
         }
     }
 
-    private static final class Screen implements PanelCanvas {
-
-        final ConsoleRenderer renderer = new ConsoleRenderer();
-        final StringBuilder visible = new StringBuilder();
-        final List<int[]> positions = new ArrayList<>();
-
-        Screen(ConsoleModel model) {
-            renderer.draw(this, model, 900, 560, -1, -1);
-        }
-
-        @Override
-        public void fill(int x, int y, int width, int height, int argb) {}
-
-        @Override
-        public void text(String value, int x, int y, int argb) {
-            visible.append(value);
-            // Hit test after draw so a modal can remove the controls underneath it.
-            positions.add(new int[] { x + width(value) / 2, y + lineHeight() / 2 });
-        }
-
-        @Override
-        public int width(String value) {
-            return value.length() * 6;
-        }
-
-        @Override
-        public int lineHeight() {
-            return 9;
-        }
-    }
-
-    private void click(String action) {
-        ConsoleModel drawn = console.model();
-        Screen screen = new Screen(drawn);
-        for (int[] point : screen.positions) {
-            String hit = screen.renderer.hit(point[0], point[1]);
-            if (action.equals(hit)) {
-                console.dispatch(hit, drawn);
-                return;
-            }
-        }
-        throw new AssertionError("Missing button " + action + " on " + screen.visible);
-    }
-
-    private void assertUiAction(String action) throws IOException {
-        assertTrue(diagnostics.flush(3000));
-        Path log = Paths.get(
-            diagnostics.activeLogDirectoryPath()
-                .get())
-            .resolve("timeline.jsonl");
-        for (JsonObject event : Stage1IntegrationTestHarness.readJsonLines(log)) {
-            if ("UI_ACTION".equals(
-                event.get("category")
-                    .getAsString())
-                && action.equals(
-                    event.get("reasonCode")
-                        .getAsString())) {
-                assertEquals(
-                    action,
-                    event.getAsJsonObject("details")
-                        .get("control")
-                        .getAsString());
-                return;
-            }
-        }
-        throw new AssertionError("Missing UI_ACTION " + action);
+    private void escape() {
+        assertTrue(platform.observeKey(Keyboard.KEY_ESCAPE, true));
+        assertFalse(platform.observeKey(Keyboard.KEY_ESCAPE, true));
+        assertFalse(platform.observeKey(Keyboard.KEY_ESCAPE, false));
     }
 
     @Test
-    void zeroPluginsCanPauseAndRecoverFromSystemStopWithoutSendingActions() throws IOException {
+    void zeroPluginsCanPauseAndRecoverFromSystemStopWithoutSendingActions() {
         session.observe(world, player, 0, () -> PROFILE);
-        console.open(false);
         assertTrue(
             platform.runtime.pluginLifecycleHost()
                 .registeredPluginIds()
                 .isEmpty());
-        assertTrue(console.model().entries.isEmpty());
-        click("page:MAP");
+        for (UiSlotKind kind : UiSlotKind.values()) assertTrue(
+            platform.ui.registry()
+                .entries(kind)
+                .isEmpty());
         ticks(1);
-        console.dispatch("cell:2:0");
-        assertEquals(ConsoleModel.Page.MAP, console.model().page);
-        assertEquals(game.playerFeet(), console.model().player);
-        assertEquals(2, console.model().dx);
-        click("page:DIAGNOSTICS");
-        assertTrue(console.model().health.canAcceptNewActions());
-        click("pauseAll");
+        assertTrue(
+            diagnostics.health()
+                .canAcceptNewActions());
+        escape();
         assertFalse(kernel.isEmergencyStopped());
         platform.emergencyStop();
         ticks(1);
         assertTrue(kernel.isEmergencyStopped());
-        click("reset");
-        assertTrue(kernel.isEmergencyStopped());
-        click("confirm");
+        assertTrue(kernel.resetEmergencyStop("test reset"));
         assertFalse(kernel.isEmergencyStopped());
         assertEquals(0, game.opens);
         assertTrue(game.clicks.isEmpty());
-        assertUiAction("pauseAll");
     }
 
     @Test
-    void fourSlotsRouteOnlyTheirOwnCommandsAndDisposeEvenAfterAnException() throws IOException {
+    void fourSlotsStayRegisteredWithoutCreatingViewsAcrossTicksAndSessions() {
         session.observe(world, player, 0, () -> PROFILE);
-        Panels plugin = new Panels();
+        FlowPlugin plugin = new FlowPlugin() {
+
+            public String pluginId() {
+                return "slots-test";
+            }
+
+            public String displayNameKey() {
+                return "test";
+            }
+
+            public void onDisable() {}
+
+            public void onEnable(FlowPluginContext context) {
+                for (UiSlotKind kind : UiSlotKind.values()) {
+                    UiEntryKey key = new UiEntryKey(pluginId(), kind.name());
+                    context.uiSlotRegistry()
+                        .register(
+                            new UiSlotRegistration(
+                                key,
+                                kind,
+                                kind.name(),
+                                0,
+                                (kit, dispatcher) -> { throw new AssertionError("Unexpected view creation"); }));
+                }
+            }
+        };
         platform.runtime.pluginLifecycleHost()
             .registerPlugin(plugin);
-        console.open(false);
-        assertEquals(4, console.model().entries.size());
         for (UiSlotKind kind : UiSlotKind.values()) {
             assertEquals(
                 1,
-                console.registry()
+                platform.ui.registry()
                     .entries(kind)
                     .size());
         }
-        for (int i = 0; i < 4; i++) {
-            UiSlotKind kind = console.model().entries.get(i).kind;
-            if (kind == UiSlotKind.STATUS_HUD) click("page:OVERVIEW");
-            if (kind == UiSlotKind.SETTINGS) click("page:SETTINGS");
-            click("entry:" + i);
-            assertEquals(ConsoleModel.Page.PLUGINS, console.model().page);
-            assertEquals(i, console.model().index);
-            UiEntryKey key = console.model().entries.get(i).key;
-            click("activate:0");
-            assertEquals(
-                key,
-                plugin.commands.get(i)
-                    .sourceEntry());
-            assertEquals(
-                "stop",
-                plugin.commands.get(i)
-                    .commandId());
-            assertFalse(kernel.isEmergencyStopped());
-        }
-        assertEquals(
-            Collections.singletonList(new UiEntryKey(plugin.pluginId(), UiSlotKind.SETTINGS.name())),
-            plugin.disposed);
-        ConsoleModel drawn = console.model();
+        ticks(5);
+        session.observe(world, new Object(), 1, () -> PROFILE);
+        ticks(5);
         assertTrue(
             platform.runtime.pluginLifecycleHost()
                 .unregisterPlugin(plugin.pluginId()));
-        assertEquals(4, plugin.disposed.size());
-        for (UiSlotKind kind : UiSlotKind.values()) {
-            assertTrue(
-                console.registry()
-                    .entries(kind)
-                    .isEmpty());
-            assertTrue(plugin.disposed.contains(new UiEntryKey(plugin.pluginId(), kind.name())));
-        }
-        console.dispatch("activate:0", drawn);
-        assertTrue(console.model().entries.isEmpty());
-        assertEquals(4, plugin.commands.size());
-        assertUiAction("activate");
-        assertUiAction("slot_command_failed");
-        assertUiAction("rejected");
-    }
-
-    private static final class Panels implements FlowPlugin {
-
-        final List<UiEntryKey> disposed = new ArrayList<>();
-        final List<UiCommand> commands = new ArrayList<>();
-
-        @Override
-        public String pluginId() {
-            return "console-test";
-        }
-
-        @Override
-        public String displayNameKey() {
-            return "test";
-        }
-
-        @Override
-        public void onDisable() {}
-
-        @Override
-        public void onEnable(FlowPluginContext context) {
-            for (UiSlotKind kind : UiSlotKind.values()) {
-                UiEntryKey key = new UiEntryKey(pluginId(), kind.name());
-                context.uiSlotRegistry()
-                    .register(
-                        new UiSlotRegistration(key, kind, kind.name(), 0, (kit, dispatcher) -> new UiViewHandle() {
-
-                            @Override
-                            public UiEntryKey entryKey() {
-                                return key;
-                            }
-
-                            @Override
-                            public UiPanelModel panel() {
-                                // Same ID as the host's emergency command. The slot must only call its own handler.
-                                return new UiPanelModel(
-                                    AsyncRequestVersion.INITIAL,
-                                    Collections.singletonList(kind.name()),
-                                    Collections.singletonMap("stop", "测试"));
-                            }
-
-                            @Override
-                            public void onCommand(UiCommand command) {
-                                commands.add(command);
-                                if (kind == UiSlotKind.SETTINGS)
-                                    throw new IllegalStateException("test command failure");
-                            }
-
-                            @Override
-                            public void onDispose() {
-                                disposed.add(key);
-                            }
-                        }));
-            }
-        }
+        for (UiSlotKind kind : UiSlotKind.values()) assertTrue(
+            platform.ui.registry()
+                .entries(kind)
+                .isEmpty());
+        assertTrue(game.clicks.isEmpty());
+        assertEquals(0, game.opens);
     }
 
     @Test
-    void panelKeepsQueuedTaskIntactUntilTheTickAfterClose() {
+    void foregroundScreenKeepsQueuedTaskIntactUntilDispatchIsAllowed() {
         start();
         game.verifiedWindow = true;
-        console.open(false);
         WindowTask task = new WindowTask("queued", target(CHEST));
         kernel.submitTask(task);
-        ticks(4);
-        click("page:TASKS");
-        assertEquals(
-            task.taskId(),
-            console.model().tasks.get(0)
-                .taskId());
+        for (int i = 0; i < 4; i++) platform.tick(false);
         assertEquals(
             TaskState.QUEUED,
             kernel.taskSnapshot(task.taskId())
@@ -373,9 +229,6 @@ final class ConsoleIntegrationTest {
             0,
             platform.runtime.resourceLockManager()
                 .activeLockCount());
-        assertEquals(0, game.opens);
-        click("close");
-        assertFalse(console.isOpen());
         assertEquals(0, game.opens);
         ticks(1);
         assertEquals(1, game.opens);
@@ -399,9 +252,7 @@ final class ConsoleIntegrationTest {
                     Collections.emptySet(),
                     view -> Optional.empty()));
         }
-        console.open(false);
-        console.dispatch("escape");
-        assertFalse(console.isOpen());
+        escape();
         ticks(2);
         assertEquals(
             TaskState.PAUSED,
@@ -413,10 +264,7 @@ final class ConsoleIntegrationTest {
             kernel.taskSnapshot(second)
                 .get()
                 .state());
-        console.open(false);
-        click("page:TASKS");
-        click("resume");
-        click("close");
+        kernel.resumeTask(first);
         ticks(1);
         assertEquals(
             TaskState.SUCCEEDED,
@@ -432,7 +280,7 @@ final class ConsoleIntegrationTest {
     }
 
     @Test
-    void pauseAllRevokesRealLeaseAndReleasesInputBeforeTheNextTick() throws IOException {
+    void pauseAllRevokesRealLeaseAndReleasesInputBeforeTheNextTick() {
         game.playerX = -12.5;
         start();
         TargetRef target = target(CHEST);
@@ -456,24 +304,20 @@ final class ConsoleIntegrationTest {
                         AccessCapability.VIEW,
                         EvidenceRequirement.NONE,
                         Collections.emptyMap()))));
-        console.open(false);
-        click("page:TASKS");
-        click("pause");
+        escape();
         assertEquals(
             TaskState.PAUSED,
             kernel.taskSnapshot(id)
                 .get()
                 .state());
-        click("resume");
-        click("close");
+        kernel.resumeTask(id);
         for (int i = 0; i < 16 && !game.inputs.contains(SimulatedInput.MOVE_FORWARD); i++) ticks(1);
         assertTrue(game.inputs.contains(SimulatedInput.MOVE_FORWARD));
         assertEquals(
             1,
             platform.runtime.runtimePermitIssuer()
                 .activeLeaseCount());
-        console.open(false);
-        click("pauseAll");
+        escape();
         assertTrue(game.inputs.isEmpty());
         assertEquals(
             0,
@@ -488,8 +332,7 @@ final class ConsoleIntegrationTest {
             kernel.taskSnapshot(id)
                 .get()
                 .state());
-        assertFalse(console.model().stopped);
-        assertUiAction("pauseAll");
+        assertFalse(kernel.isEmergencyStopped());
     }
 
     private WindowTask pendingTransfer() {
@@ -514,12 +357,9 @@ final class ConsoleIntegrationTest {
                 .isPresent());
         ticks(1);
         assertEquals(Collections.singletonList(26), game.clicks);
-        console.open(false);
-        click("page:TASKS");
-        assertEquals(
-            task.taskId(),
-            console.model().tasks.get(0)
-                .taskId());
+        assertTrue(
+            kernel.taskSnapshot(task.taskId())
+                .isPresent());
         return task;
     }
 
@@ -530,11 +370,11 @@ final class ConsoleIntegrationTest {
     }
 
     @Test
-    void aRunningTaskCannotBeCancelledByAnUnrelatedCommand() {
+    void ordinaryInputCannotCancelAPendingTransfer() {
         WindowTask task = pendingTransfer();
-        console.dispatch("cancel");
-        assertEquals("", console.model().confirm);
-        click("close");
+        assertFalse(platform.observeKey(Keyboard.KEY_G, true));
+        assertFalse(platform.observeKey(Keyboard.KEY_R, true));
+        platform.cameraMotion(4, -8);
         receipt();
         assertEquals(
             TaskState.SUCCEEDED,
@@ -543,19 +383,16 @@ final class ConsoleIntegrationTest {
                 .state());
         assertEquals(1, game.closes);
         assertEquals(Collections.singletonList(26), game.clicks);
-        assertTrue(console.model().restrictions.isEmpty());
+        assertTrue(
+            kernel.unresolvedRestrictions()
+                .isEmpty());
     }
 
     @Test
     void confirmedCancellationRejectsLateReceiptAndOnlyBlocksTheAffectedTarget() throws IOException {
         WindowTask task = pendingTransfer();
-        click("pause");
-        click("cancel");
-        assertEquals("cancel", console.model().confirm);
-        click("back");
-        click("cancel");
-        click("confirm");
-        click("close");
+        escape();
+        kernel.cancelTask(task.taskId(), "test confirmed cancellation");
         assertEquals(
             TaskState.CANCELLED,
             kernel.taskSnapshot(task.taskId())
@@ -612,23 +449,23 @@ final class ConsoleIntegrationTest {
             1,
             kernel.unresolvedRestrictions()
                 .size());
-        assertUiAction("cancel");
     }
 
     @Test
-    void timeoutRequiresFreshExplicitReviewEvenWhenReturningToTheSameWorld() throws IOException {
+    void timeoutRequiresFreshExplicitReviewEvenWhenReturningToTheSameWorld() {
         WindowTask task = pendingTransfer();
-        click("close");
         ticks(42);
         assertEquals(
             TaskState.RECONCILING,
             kernel.taskSnapshot(task.taskId())
                 .get()
                 .state());
-        console.open(false);
-        click("page:RESTRICTIONS");
-        assertEquals(1, console.model().restrictions.size());
-        UnresolvedRestriction restriction = console.model().restrictions.get(0);
+        assertEquals(
+            1,
+            kernel.unresolvedRestrictions()
+                .size());
+        UnresolvedRestriction restriction = kernel.unresolvedRestrictions()
+            .get(0);
         assertEquals(CHEST, restriction.location());
         assertEquals(target(CHEST).resourceKey(), restriction.resourceKey());
         assertTrue(
@@ -637,43 +474,19 @@ final class ConsoleIntegrationTest {
         assertFalse(
             restriction.observedSummary()
                 .isEmpty());
-        String visible = new Screen(console.model()).visible.toString()
-            .replace(" ", "");
-        assertTrue(visible.contains("维度0X2Y64Z0"), visible);
-        assertTrue(
-            visible.contains(
-                "预期" + restriction.expectedSummary()
-                    .replace(" ", "")),
-            visible);
-        assertTrue(
-            visible.contains(
-                "实测" + restriction.observedSummary()
-                    .replace(" ", "")),
-            visible);
-        click("clear");
-        ConsoleModel stale = console.model();
-        assertEquals("clear", stale.confirm);
+        Object previous = platform.perception.currentSessionId();
         assertEquals(Collections.singletonList(restriction), kernel.unresolvedRestrictions());
         session.observe(new Object(), player, 0, () -> new WorldKey(WorldKey.Mode.SINGLEPLAYER, "elsewhere", "player"));
-        assertFalse(console.isOpen());
         assertTrue(
             kernel.unresolvedRestrictions()
                 .isEmpty());
         session.observe(world, player, 0, () -> PROFILE);
-        console.open(true);
-        assertNotEquals(stale.session, console.model().session);
-        assertEquals(Collections.singletonList(restriction), console.model().restrictions);
-        click("clear");
-        console.dispatch("confirm", stale);
+        assertNotEquals(previous, platform.perception.currentSessionId());
         assertEquals(Collections.singletonList(restriction), kernel.unresolvedRestrictions());
-        click("clear");
-        click("confirm");
+        assertTrue(kernel.reconcileAndClearRestriction(restriction.resourceKey(), "test manual review"));
         assertTrue(
             kernel.unresolvedRestrictions()
                 .isEmpty());
-        assertTrue(console.model().restrictions.isEmpty());
         assertEquals(Collections.singletonList(26), game.clicks);
-        assertUiAction("rejected");
-        assertUiAction("confirm");
     }
 }
