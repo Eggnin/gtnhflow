@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
@@ -16,10 +17,11 @@ import com.gtnhflow.api.publicapi.task.TaskState;
 
 /**
  * Primary-cause-first analyzer for post-mortem task {@code summary.md} generation
- * (specs/platform-diagnostics.md §4, docs/ACCEPTANCE.md D01).
+ * (specs/platform-diagnostics.md §4, specs/platform-core.md §3, docs/ACCEPTANCE.md D01).
  *
  * <p>Locks onto the earliest decisive failure along correlated events so subsequent window-close,
- * teardown, or secondary exceptions never overwrite the true root cause.
+ * teardown, or secondary exceptions never overwrite the true root cause. Classification is driven
+ * strictly by explicit {@code causeCategory} metadata and domain-neutral platform reason codes.
  */
 final class RootCauseAnalyzer {
 
@@ -43,61 +45,51 @@ final class RootCauseAnalyzer {
     private static final String[] EXTERNAL_TOKENS = {
         "EXTERNAL_INVENTORY_MUTATION",
         "EXTERNAL_MUTATION",
-        "EXTERNAL_INTERFERENCE",
-        "EXTERNAL_PIPE",
-        "EXTERNAL_MOD"
+        "EXTERNAL_INTERFERENCE"
     };
 
     private static final String[] MACHINE_FAULT_TOKENS = {
-        "MACHINE_",
-        "MAINTENANCE",
-        "UNFORMED",
-        "STRUCTURE_INCOMPLETE",
-        "NO_POWER",
-        "POWER_INSUFFICIENT",
-        "LOW_POWER",
-        "MUFFLER_BLOCKED",
-        "EXHAUST_BLOCKED",
-        "MACHINE_DISABLED",
-        "NOT_ALLOWED_TO_WORK",
+        "MACHINE_FAULT",
         "DEVICE_FAULT",
-        "HARDWARE_FAULT",
-        "DEVICE_STALLED"
+        "DEVICE_NOT_READY",
+        "DEVICE_DISABLED",
+        "NOT_ALLOWED_TO_WORK",
+        "TARGET_UNHEALTHY",
+        "TARGET_FAULT"
     };
 
     private static final String[] WHITELIST_TOKENS = {
         "WHITELIST",
+        "ACTION_UNSUPPORTED",
         "UNSUPPORTED_",
         "OUT_OF_SCOPE",
         "BOUNDARY_EXCEEDED",
         "DISALLOWED_TARGET",
-        "UNBOUND_HATCH",
-        "UNBOUND_CHAMBER",
-        "UNBOUND_ENDPOINT",
-        "AMBIGUOUS_ROUTE"
+        "PLUGIN_NOT_REGISTERED"
     };
 
     private static final String[] PLAYER_ENV_TOKENS = {
-        "OBSTRUCT",
-        "BLOCKED",
-        "UNREACHABLE",
-        "ELEVATION",
-        "SUSPENDED",
         "ACCESS_DENIED",
         "UNAUTHORIZED",
         "READ_ONLY",
         "NO_PERMISSION",
+        "PROTECTED_REGION",
+        "PARTIAL_PROTECTION",
+        "SPATIAL_ACCESS",
+        "NAV_HIGH_ALTITUDE",
+        "NAV_ALL_FACES_BLOCKED",
+        "OBSTRUCT",
+        "PATH_BLOCKED",
+        "UNREACHABLE",
+        "ELEVATION",
+        "SUSPENDED",
         "OUT_OF_RANGE",
+        "NO_SOLID_GROUND",
+        "NO_CLEAR_FACE",
         "CHUNK_UNLOADED",
         "INVENTORY_FULL",
         "CURSOR_OCCUPIED",
-        "TARGET_MISSING",
-        "PATH_BLOCKED",
-        "NO_SOLID_GROUND",
-        "NO_CLEAR_FACE",
-        "SPATIAL_ACCESS",
-        "PROTECTED_REGION",
-        "PARTIAL_PROTECTION"
+        "TARGET_MISSING"
     };
 
     private static final String[] INTERNAL_ERROR_TOKENS = {
@@ -107,24 +99,31 @@ final class RootCauseAnalyzer {
         "DUPLICATE_RULE",
         "UNCAUGHT",
         "ASSERTION",
-        "NULL_POINTER",
-        "ILLEGAL_STATE"
+        "PERMIT_INVALID"
     };
 
-    private static final String[] UNRESOLVED_TOKENS = {
+    private static final String[] UNRESOLVED_OR_DEFERRED_TOKENS = {
         "MUTATION_UNRESOLVED",
-        "UNKNOWN",
-        "TIMEOUT",
+        "RESOURCE_BUSY",
+        "UNRESOLVED_EFFECT",
+        "DIAGNOSTICS_DEGRADED",
+        "DIAGNOSTICS_WRITE_FAILED",
+        "DIAGNOSTICS_HIGH_WATERMARK",
+        "SESSION_STALE",
+        "TASK_REVOKED",
+        "EMERGENCY_STOPPED",
+        "TARGET_CHANGED",
+        "WINDOW_CHANGED",
+        "REQUEST_CHANGED",
+        "PROBE_LIMIT",
         "EVIDENCE_UNKNOWN",
         "EVIDENCE_STALE",
         "EVIDENCE_CONFLICTING",
-        "UNRESOLVED"
+        "TIMEOUT",
+        "UNKNOWN"
     };
 
-    private final PrivacySanitizer sanitizer;
-
-    RootCauseAnalyzer(PrivacySanitizer sanitizer) {
-        this.sanitizer = sanitizer;
+    RootCauseAnalyzer() {
     }
 
     RootCauseAnalysis analyze(
@@ -135,7 +134,7 @@ final class RootCauseAnalyzer {
         if (terminalState == TaskState.SUCCEEDED) {
             String note = reportedSummaryText == null || reportedSummaryText.trim().isEmpty()
                 ? "任务已按预期正常完成，无决定性故障。"
-                : sanitizer.sanitizeFreeText(reportedSummaryText.trim());
+                : reportedSummaryText.trim();
             return new RootCauseAnalysis(
                 true,
                 RootCauseBucket.TO_BE_CONFIRMED,
@@ -201,7 +200,7 @@ final class RootCauseAnalyzer {
         }
 
         String fallbackCode = reportedRootCauseCode == null ? "" : reportedRootCauseCode.trim();
-        String fallbackText = reportedSummaryText == null ? "" : sanitizer.sanitizeFreeText(reportedSummaryText.trim());
+        String fallbackText = reportedSummaryText == null ? "" : reportedSummaryText.trim();
         RootCauseBucket bucket = fallbackCode.isEmpty() && fallbackText.isEmpty()
             ? RootCauseBucket.TO_BE_CONFIRMED
             : classify(null, fallbackCode, Collections.<String, String>emptyMap(), fallbackText);
@@ -259,7 +258,7 @@ final class RootCauseAnalyzer {
         }
         if (cat == DiagCategory.NAV_TRACE
             && (code.contains("BLOCKED") || code.contains("OBSTRUCT") || code.contains("UNREACHABLE")
-                || code.contains("ELEVATION") || code.contains("SUSPENDED"))) {
+                || code.contains("ELEVATION") || code.contains("SUSPENDED") || code.contains("HIGH_ALTITUDE"))) {
             return true;
         }
         if (cat == DiagCategory.TASK_LIFECYCLE
@@ -301,7 +300,6 @@ final class RootCauseAnalyzer {
         if (!matchesDeferral) {
             return false;
         }
-        // If a subsequent non-cleanup decisive failure happened later, treat the earlier refresh deferral as transient
         for (int j = index + 1; j < allEvents.size(); j++) {
             DiagnosticsEvent later = allEvents.get(j);
             if (isFailureSignal(later) && !isCleanupOrTeardownEvent(later)) {
@@ -327,13 +325,28 @@ final class RootCauseAnalyzer {
         Map<String, String> details,
         String message) {
         String upperCode = reasonCode == null ? "" : reasonCode.toUpperCase(Locale.ROOT);
-        String upperMessage = message == null ? "" : message.toUpperCase(Locale.ROOT);
 
         // Spec §2: MUTATION_UNRESOLVED must never arbitrarily blame external pipes
         if (upperCode.contains("MUTATION_UNRESOLVED")) {
             return RootCauseBucket.TO_BE_CONFIRMED;
         }
 
+        // 1. Explicit producer-supplied causeCategory takes precedence (clean domain-neutral extension point
+        //    for G05 plugin rules and adapters without leaking domain vocabulary into platform-diagnostics).
+        if (details != null && !details.isEmpty()) {
+            Optional<RootCauseBucket> explicit = RootCauseBucket.fromHint(details.get("causeCategory"));
+            if (explicit.isPresent()) {
+                return explicit.get();
+            }
+        }
+
+        // 2. Explicit unresolved / transient / non-blaming platform codes (includes G03 RESOURCE_BUSY,
+        //    UNRESOLVED_EFFECT, G02 DIAGNOSTICS_DEGRADED, G01 SESSION_STALE/EMERGENCY_STOPPED, etc.)
+        if (matchesAny(upperCode, UNRESOLVED_OR_DEFERRED_TOKENS)) {
+            return RootCauseBucket.TO_BE_CONFIRMED;
+        }
+
+        // 3. Domain-neutral platform category & reason-code classification
         if (category == DiagCategory.EXTERNAL_MUTATION || matchesAny(upperCode, EXTERNAL_TOKENS)) {
             return RootCauseBucket.EXTERNAL_INTERFERENCE;
         }
@@ -354,63 +367,16 @@ final class RootCauseAnalyzer {
             return RootCauseBucket.INTERNAL_MOD_ERROR;
         }
 
-        if (matchesAny(upperCode, UNRESOLVED_TOKENS)) {
-            return RootCauseBucket.TO_BE_CONFIRMED;
-        }
-
-        // Secondary check against explicit gate/detail hints
-        if (details != null && !details.isEmpty()) {
-            String detailGate = details.get("gateId");
-            if ("G02".equalsIgnoreCase(detailGate)) {
-                return RootCauseBucket.PLAYER_ENVIRONMENT;
-            }
-            if ("G03".equalsIgnoreCase(detailGate)) {
-                return RootCauseBucket.OUT_OF_WHITELIST;
-            }
-            if ("G05".equalsIgnoreCase(detailGate)) {
-                return RootCauseBucket.PLAYER_ENVIRONMENT;
-            }
-            String causeHint = details.get("causeCategory");
-            if (causeHint != null) {
-                String upperHint = causeHint.toUpperCase(Locale.ROOT);
-                if (matchesAny(upperHint, EXTERNAL_TOKENS)) {
-                    return RootCauseBucket.EXTERNAL_INTERFERENCE;
-                }
-                if (matchesAny(upperHint, MACHINE_FAULT_TOKENS)) {
-                    return RootCauseBucket.MACHINE_FAULT;
-                }
-                if (matchesAny(upperHint, WHITELIST_TOKENS)) {
-                    return RootCauseBucket.OUT_OF_WHITELIST;
-                }
-                if (matchesAny(upperHint, PLAYER_ENV_TOKENS)) {
-                    return RootCauseBucket.PLAYER_ENVIRONMENT;
-                }
-                if (matchesAny(upperHint, INTERNAL_ERROR_TOKENS)) {
-                    return RootCauseBucket.INTERNAL_MOD_ERROR;
-                }
-            }
-        }
-
-        if (matchesAny(upperMessage, MACHINE_FAULT_TOKENS)) {
-            return RootCauseBucket.MACHINE_FAULT;
-        }
-        if (matchesAny(upperMessage, WHITELIST_TOKENS)) {
-            return RootCauseBucket.OUT_OF_WHITELIST;
-        }
-        if (matchesAny(upperMessage, PLAYER_ENV_TOKENS)) {
-            return RootCauseBucket.PLAYER_ENVIRONMENT;
-        }
-
         return RootCauseBucket.TO_BE_CONFIRMED;
     }
 
     private String buildExplanation(DiagnosticsEvent primary, String reportedSummaryText) {
-        String primaryMsg = sanitizer.sanitizeFreeText(primary.message().trim());
+        String primaryMsg = primary.message().trim();
         if (!primaryMsg.isEmpty()) {
             return primaryMsg;
         }
         if (reportedSummaryText != null && !reportedSummaryText.trim().isEmpty()) {
-            return sanitizer.sanitizeFreeText(reportedSummaryText.trim());
+            return reportedSummaryText.trim();
         }
         return "事件 " + primary.eventId() + " (" + primary.category() + ":" + primary.reasonCode() + ") 触发任务中断。";
     }

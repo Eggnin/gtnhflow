@@ -67,7 +67,9 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
             Assertions.assertTrue(sink.flush(3_000L));
             Assertions.assertEquals(DiagnosticsHealthState.HEALTHY, sink.health().state());
 
-            // Inject disk write failure
+            // Inject disk write failure; callers intentionally pass colliding sequence numbers (1L)
+            // to prove BlackBoxDiagnosticsSink allocates strictly monotonic authoritative sequences
+            // without colliding with WORLD_SESSION_OPENED (seq=1) or corrupting FaultGapBuffer intervals.
             fs.setFailWrites(true);
 
             sink.record(DiagnosticsEvent.builder(
@@ -75,7 +77,7 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
                 "platform-runtime",
                 DiagCategory.ACTION_TRACE,
                 DiagSeverity.INFO)
-                .sequenceNumber(10L)
+                .sequenceNumber(1L)
                 .epochMillis(clock.epochMillis())
                 .sessionId(sessionId)
                 .reasonCode("ACTION_DISPATCHED")
@@ -86,35 +88,35 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
             DiagnosticsHealthSnapshot failedHealth = sink.health();
             Assertions.assertEquals(DiagnosticsHealthState.WRITE_FAILED, failedHealth.state());
             Assertions.assertFalse(failedHealth.canAcceptNewActions());
-            Assertions.assertTrue(failedHealth.gappedEventsCount() >= 1L);
+            Assertions.assertEquals(1L, failedHealth.gappedEventsCount());
             Assertions.assertFalse(alerts.isEmpty(), "Independent health alert listener must fire");
 
             // New action budget reservation MUST be rejected while WRITE_FAILED
             Assertions.assertFalse(sink.reserveBudget(new ActionId("act-blocked"), 4));
 
-            // Additional normal events are recorded as gaps without blocking
-            for (long seq = 11L; seq <= 14L; seq++) {
+            // Additional normal events (all passing colliding caller seq=1) get unique authoritative seqs 3..6
+            for (int i = 1; i <= 4; i++) {
                 sink.record(DiagnosticsEvent.builder(
-                    "evt-gapped-" + seq,
+                    "evt-gapped-" + i,
                     "platform-runtime",
                     DiagCategory.PERCEPTION_EVENT,
                     DiagSeverity.INFO)
-                    .sequenceNumber(seq)
+                    .sequenceNumber(1L)
                     .epochMillis(clock.epochMillis())
                     .sessionId(sessionId)
                     .reasonCode("PASSIVE_SAMPLE")
-                    .message("故障期间事件 #" + seq)
+                    .message("故障期间事件 #" + i)
                     .build());
             }
 
-            // Emergency stop MUST NEVER block even while disk write is failed!
+            // Emergency stop MUST NEVER block even while disk write is failed! (authoritative seq=7)
             long estopStart = System.nanoTime();
             sink.record(DiagnosticsEvent.builder(
                 "evt-emergency-stop",
                 "platform-runtime",
                 DiagCategory.TASK_LIFECYCLE,
                 DiagSeverity.CRITICAL)
-                .sequenceNumber(15L)
+                .sequenceNumber(1L)
                 .epochMillis(clock.epochMillis())
                 .sessionId(sessionId)
                 .reasonCode("EMERGENCY_STOP_TRIGGERED")
@@ -135,12 +137,17 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
                 .resolve("timeline.jsonl");
             List<JsonObject> lines = DiagnosticsTestSupport.readJsonLines(worldTimeline);
             boolean foundGapReconcile = false;
+            long prevSeq = 0L;
             for (JsonObject line : lines) {
+                long seq = line.get("sequenceNumber").getAsLong();
+                Assertions.assertTrue(seq > prevSeq, "Authoritative sequenceNumber must strictly increase: " + seq + " <= " + prevSeq);
+                prevSeq = seq;
                 if ("DIAGNOSTICS_GAP_RECONCILED".equals(line.get("reasonCode").getAsString())) {
                     foundGapReconcile = true;
                     JsonObject details = line.getAsJsonObject("details");
                     Assertions.assertEquals("false", details.get("autoResumeOldTasks").getAsString());
-                    Assertions.assertTrue(details.get("gapIntervals").getAsString().contains("10.."));
+                    Assertions.assertTrue(details.get("gapIntervals").getAsString().contains("2.."),
+                        "Gap interval must track authoritative sink sequences starting at 2, got " + details.get("gapIntervals"));
                 }
             }
             Assertions.assertTrue(foundGapReconcile, "Recovery must explicitly write missed gap intervals");
@@ -239,7 +246,7 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
         Files.createDirectories(crashedWorldDir.resolve("snapshots"));
         Files.createDirectories(crashedTaskDir.resolve("snapshots"));
 
-        DiagnosticsJsonCodec codec = new DiagnosticsJsonCodec(new PrivacySanitizer());
+        DiagnosticsJsonCodec codec = new DiagnosticsJsonCodec();
         String openWorldStatus = codec.encodeArchiveStatus(
             "OPEN", "WORLD_SESSION", "sess-crash", "", 1_766_536_000_000L, null, 3L, 0L, "", false, false, "ACTIVE");
         String openTaskStatus = codec.encodeArchiveStatus(
@@ -379,6 +386,52 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
                 "Newest completed task must be retained");
 
             sink.endArchiveExport(exportingDir);
+        }
+    }
+
+    @Test
+    void sinkAllocatesStrictlyMonotonicSessionSequencesEvenWhenCallerSequencesCollide() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(
+            1_766_536_400_000L, 80_000_000_000L);
+        DiagnosticsConfig config = DiagnosticsConfig.defaults(tempDir);
+
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            config, new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+
+            SessionId sessionId = new SessionId("sess-mono-seq");
+            sink.openWorldSession(sessionId, new DimensionId(0), clock.epochMillis());
+
+            // Caller repeatedly passes sequenceNumber=1 and 2 (colliding with internal WORLD_SESSION_OPENED=1)
+            for (int i = 0; i < 4; i++) {
+                long collidingCallerSeq = (i % 2) + 1L;
+                sink.record(DiagnosticsEvent.builder(
+                    "evt-collide-" + i,
+                    "platform-runtime",
+                    DiagCategory.PERCEPTION_EVENT,
+                    DiagSeverity.INFO)
+                    .sequenceNumber(collidingCallerSeq)
+                    .epochMillis(clock.epochMillis())
+                    .sessionId(sessionId)
+                    .reasonCode("SAMPLE")
+                    .message("序号单调性校验 #" + i)
+                    .build());
+            }
+
+            Assertions.assertTrue(sink.flush(3_000L));
+            Path timeline = Paths.get(sink.activeLogDirectoryPath().orElseThrow(AssertionError::new))
+                .resolve("timeline.jsonl");
+            List<JsonObject> lines = DiagnosticsTestSupport.readJsonLines(timeline);
+            Assertions.assertEquals(5, lines.size(), "Expected WORLD_SESSION_OPENED + 4 events");
+
+            for (int i = 0; i < lines.size(); i++) {
+                long expectedSeq = i + 1L;
+                JsonObject obj = lines.get(i);
+                Assertions.assertEquals(expectedSeq, obj.get("sequenceNumber").getAsLong());
+                if (i > 0) {
+                    long expectedCallerSeq = ((i - 1) % 2) + 1L;
+                    Assertions.assertEquals(expectedCallerSeq, obj.get("callerSequenceNumber").getAsLong());
+                }
+            }
         }
     }
 

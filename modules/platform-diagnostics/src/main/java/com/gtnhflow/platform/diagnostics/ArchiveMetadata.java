@@ -3,7 +3,9 @@ package com.gtnhflow.platform.diagnostics;
 import java.io.BufferedWriter;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 
@@ -24,6 +26,7 @@ final class ArchiveMetadata {
     private long gappedEventsCount;
     private boolean hasGaps;
     private final List<DiagnosticsEvent> recordedEventsForSummary;
+    private final Map<String, Long> authoritativeSequencesByEventId;
     private final List<String> snapshotSummaries;
 
     ArchiveMetadata(
@@ -43,6 +46,7 @@ final class ArchiveMetadata {
         this.openedAtEpochMillis = openedAtEpochMillis;
         this.directory = directory;
         this.recordedEventsForSummary = retainEventsForSummary ? new ArrayList<DiagnosticsEvent>() : null;
+        this.authoritativeSequencesByEventId = retainEventsForSummary ? new HashMap<String, Long>() : null;
         this.snapshotSummaries = new ArrayList<String>();
     }
 
@@ -108,14 +112,19 @@ final class ArchiveMetadata {
         return gappedEventsCount;
     }
 
-    void trackEventForSummary(DiagnosticsEvent event) {
+    void trackEventForSummary(DiagnosticsEvent event, long authoritativeSequence) {
         if (recordedEventsForSummary != null && recordedEventsForSummary.size() < 2048) {
             recordedEventsForSummary.add(event);
+            authoritativeSequencesByEventId.put(event.eventId(), Long.valueOf(authoritativeSequence));
         }
     }
 
     List<DiagnosticsEvent> recordedEventsForSummary() {
         return recordedEventsForSummary;
+    }
+
+    Map<String, Long> authoritativeSequencesByEventId() {
+        return authoritativeSequencesByEventId;
     }
 
     void addSnapshotSummary(String summaryLine) {

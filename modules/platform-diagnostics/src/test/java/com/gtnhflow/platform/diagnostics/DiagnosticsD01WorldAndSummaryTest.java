@@ -222,20 +222,20 @@ final class DiagnosticsD01WorldAndSummaryTest {
 
     @Test
     void rootCauseClassifierCoversAllSixCanonicalBucketsAndNeverBlamesUnresolvedMutation() {
-        RootCauseAnalyzer analyzer = new RootCauseAnalyzer(new PrivacySanitizer());
+        RootCauseAnalyzer analyzer = new RootCauseAnalyzer();
 
         Assertions.assertEquals(
             RootCauseBucket.PLAYER_ENVIRONMENT,
-            analyzer.classify(DiagCategory.GATE_REJECT, "ALL_FACES_OBSTRUCTED", Collections.<String, String>emptyMap(), ""));
+            analyzer.classify(DiagCategory.GATE_REJECT, "NAV_ALL_FACES_BLOCKED", Collections.<String, String>emptyMap(), ""));
         Assertions.assertEquals(
             RootCauseBucket.MACHINE_FAULT,
-            analyzer.classify(DiagCategory.PERCEPTION_EVENT, "MACHINE_MAINTENANCE_REQUIRED", Collections.<String, String>emptyMap(), ""));
+            analyzer.classify(DiagCategory.PERCEPTION_EVENT, "DEVICE_FAULT", Collections.<String, String>emptyMap(), ""));
         Assertions.assertEquals(
             RootCauseBucket.EXTERNAL_INTERFERENCE,
             analyzer.classify(DiagCategory.EXTERNAL_MUTATION, "EXTERNAL_INVENTORY_MUTATION", Collections.<String, String>emptyMap(), ""));
         Assertions.assertEquals(
             RootCauseBucket.OUT_OF_WHITELIST,
-            analyzer.classify(DiagCategory.GATE_REJECT, "UNSUPPORTED_CONTAINER", Collections.<String, String>emptyMap(), ""));
+            analyzer.classify(DiagCategory.GATE_REJECT, "ACTION_UNSUPPORTED", Collections.<String, String>emptyMap(), ""));
         Assertions.assertEquals(
             RootCauseBucket.INTERNAL_MOD_ERROR,
             analyzer.classify(DiagCategory.UNCAUGHT_ERROR, "GATE_RULE_EXCEPTION", Collections.<String, String>emptyMap(), ""));
@@ -243,5 +243,61 @@ final class DiagnosticsD01WorldAndSummaryTest {
         Assertions.assertEquals(
             RootCauseBucket.TO_BE_CONFIRMED,
             analyzer.classify(DiagCategory.CONTAINER_OP, "MUTATION_UNRESOLVED", Collections.<String, String>emptyMap(), ""));
+    }
+
+    @Test
+    void gateG03ResourceBusyAndG02DiagnosticsDegradedAreNotMisclassifiedAndCauseCategoryDrivesAttribution() {
+        RootCauseAnalyzer analyzer = new RootCauseAnalyzer();
+
+        // G03 is resource lock contention / unresolved effect — MUST NOT be misclassified as OUT_OF_WHITELIST
+        Map<String, String> g03Details = Collections.singletonMap("gateId", "G03");
+        Assertions.assertEquals(
+            RootCauseBucket.TO_BE_CONFIRMED,
+            analyzer.classify(DiagCategory.GATE_REJECT, "RESOURCE_BUSY", g03Details, "资源锁冲突"));
+        Assertions.assertEquals(
+            RootCauseBucket.TO_BE_CONFIRMED,
+            analyzer.classify(DiagCategory.GATE_REJECT, "UNRESOLVED_EFFECT", g03Details, "资源存在未决限制"));
+
+        // G02 covers diagnostics health, authorization, and whitelist — DIAGNOSTICS_DEGRADED MUST NOT be PLAYER_ENVIRONMENT
+        Map<String, String> g02Details = Collections.singletonMap("gateId", "G02");
+        Assertions.assertEquals(
+            RootCauseBucket.TO_BE_CONFIRMED,
+            analyzer.classify(DiagCategory.GATE_REJECT, "DIAGNOSTICS_DEGRADED", g02Details, "诊断管道降级"));
+        Assertions.assertEquals(
+            RootCauseBucket.PLAYER_ENVIRONMENT,
+            analyzer.classify(DiagCategory.GATE_REJECT, "ACCESS_DENIED", g02Details, "缺少目标授权"));
+        Assertions.assertEquals(
+            RootCauseBucket.OUT_OF_WHITELIST,
+            analyzer.classify(DiagCategory.GATE_REJECT, "ACTION_UNSUPPORTED", g02Details, "动作未在白名单注册"));
+
+        // G05 plugin rules drive attribution via explicit causeCategory without domain-specific words in base layer
+        Map<String, String> g05MachineFault = new LinkedHashMap<String, String>();
+        g05MachineFault.put("gateId", "G05");
+        g05MachineFault.put("causeCategory", "MACHINE_FAULT");
+        Assertions.assertEquals(
+            RootCauseBucket.MACHINE_FAULT,
+            analyzer.classify(DiagCategory.GATE_REJECT, "plugin.custom_health_check", g05MachineFault, "插件自定义检查失败"));
+
+        Map<String, String> g05Whitelist = new LinkedHashMap<String, String>();
+        g05Whitelist.put("gateId", "G05");
+        g05Whitelist.put("causeCategory", "OUT_OF_WHITELIST");
+        Assertions.assertEquals(
+            RootCauseBucket.OUT_OF_WHITELIST,
+            analyzer.classify(DiagCategory.GATE_REJECT, "plugin.custom_boundary_check", g05Whitelist, "插件边界检查失败"));
+
+        // G05 without explicit causeCategory and unrecognized plugin code falls back safely to TO_BE_CONFIRMED
+        Map<String, String> g05Unknown = Collections.singletonMap("gateId", "G05");
+        Assertions.assertEquals(
+            RootCauseBucket.TO_BE_CONFIRMED,
+            analyzer.classify(DiagCategory.GATE_REJECT, "plugin.opaque_rule", g05Unknown, "未知插件规则"));
+
+        // G06 physical reachability vs probe/window transient states
+        Map<String, String> g06Details = Collections.singletonMap("gateId", "G06");
+        Assertions.assertEquals(
+            RootCauseBucket.PLAYER_ENVIRONMENT,
+            analyzer.classify(DiagCategory.GATE_REJECT, "NAV_HIGH_ALTITUDE", g06Details, "目标悬空不可达"));
+        Assertions.assertEquals(
+            RootCauseBucket.TO_BE_CONFIRMED,
+            analyzer.classify(DiagCategory.GATE_REJECT, "PROBE_LIMIT", g06Details, "主动探测达到限频"));
     }
 }

@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import java.util.zip.GZIPOutputStream;
 
 import com.google.gson.JsonElement;
@@ -50,7 +51,8 @@ final class DiagnosticsWriteWorker {
     private final DiagnosticsFileSystem fileSystem;
     private final DiagnosticsClock clock;
     private final DiagnosticsHealthListener healthListener;
-    private final PrivacySanitizer sanitizer;
+    private final ArchivePathSanitizer pathSanitizer;
+    private final LongSupplier nextSessionSequence;
     private final DiagnosticsJsonCodec codec;
     private final RootCauseAnalyzer rootCauseAnalyzer;
     private final SummaryMarkdownRenderer summaryRenderer;
@@ -83,16 +85,18 @@ final class DiagnosticsWriteWorker {
         DiagnosticsFileSystem fileSystem,
         DiagnosticsClock clock,
         DiagnosticsHealthListener healthListener,
-        PrivacySanitizer sanitizer,
+        ArchivePathSanitizer pathSanitizer,
+        LongSupplier nextSessionSequence,
         DirectoryTracker directoryTracker) {
         this.config = config;
         this.fileSystem = fileSystem;
         this.clock = clock;
         this.healthListener = healthListener;
-        this.sanitizer = sanitizer;
-        this.codec = new DiagnosticsJsonCodec(sanitizer);
-        this.rootCauseAnalyzer = new RootCauseAnalyzer(sanitizer);
-        this.summaryRenderer = new SummaryMarkdownRenderer(config.timestampZone(), sanitizer);
+        this.pathSanitizer = pathSanitizer;
+        this.nextSessionSequence = nextSessionSequence;
+        this.codec = new DiagnosticsJsonCodec();
+        this.rootCauseAnalyzer = new RootCauseAnalyzer();
+        this.summaryRenderer = new SummaryMarkdownRenderer(config.timestampZone());
         this.retentionManager = new ArchiveRetentionManager(config, fileSystem, codec);
         this.faultGapBuffer = new FaultGapBuffer(config.faultBufferCapacity());
         this.directoryTracker = directoryTracker;
@@ -171,6 +175,10 @@ final class DiagnosticsWriteWorker {
             notifyHealthListenerSafely(alertSnapshot);
         }
         return accepted;
+    }
+
+    void markSessionSequenceBoundary() {
+        faultGapBuffer.markSessionBoundary();
     }
 
     void enqueueControl(WriteCommand command) {
@@ -531,7 +539,7 @@ final class DiagnosticsWriteWorker {
 
         try {
             appendLineToArchive(target, jsonLine);
-            target.trackEventForSummary(event);
+            target.trackEventForSummary(event, cmd.authoritativeSequence);
         } catch (IOException ioe) {
             onDiskWriteFailure(ioe, cmd.authoritativeSequence, target);
         }
@@ -556,7 +564,7 @@ final class DiagnosticsWriteWorker {
 
         writePendingGapRecoveryIfNeeded();
 
-        String safeSnapshotName = sanitizer.sanitizeIdForFilename(snapshot.snapshotId(), "snapshot");
+        String safeSnapshotName = pathSanitizer.sanitizeIdForFilename(snapshot.snapshotId(), "snapshot");
         Path snapshotsDir = target.directory().resolve(SNAPSHOTS_DIR);
         Path snapshotFile = snapshotsDir.resolve(safeSnapshotName + ".json.gz");
 
@@ -575,7 +583,7 @@ final class DiagnosticsWriteWorker {
 
             StringBuilder summary = new StringBuilder();
             summary.append("`snapshots/").append(safeSnapshotName).append(".json.gz`")
-                .append("（触发：`").append(sanitizer.sanitizeFreeText(snapshot.triggerReason())).append("`")
+                .append("（触发：`").append(snapshot.triggerReason()).append("`")
                 .append("，耗时 `").append(String.format(java.util.Locale.ROOT, "%.2f", snapshot.captureDurationNanos() / 1_000_000.0)).append(" ms`");
             if (cmd.effectiveDegradedSampling) {
                 summary.append("，已触发 5 ms 软预算降级采样");
@@ -686,7 +694,7 @@ final class DiagnosticsWriteWorker {
         details.put("overflowedIntervalMerges", Long.toString(drained.overflowedMerges()));
         details.put("autoResumeOldTasks", "false");
         if (previousError != null && !previousError.isEmpty()) {
-            details.put("previousError", sanitizer.sanitizeFreeText(previousError));
+            details.put("previousError", previousError);
         }
 
         DiagnosticsEvent recoveryEvent = DiagnosticsEvent.builder(
@@ -703,8 +711,9 @@ final class DiagnosticsWriteWorker {
 
         if (activeWorldArchive != null) {
             try {
-                long seq = activeWorldArchive.nextArchiveSequence();
-                String line = codec.encodeEventLine(recoveryEvent, seq, seq, false);
+                long authoritativeSeq = nextSessionSequence.getAsLong();
+                long archiveSeq = activeWorldArchive.nextArchiveSequence();
+                String line = codec.encodeEventLine(recoveryEvent, authoritativeSeq, archiveSeq, false);
                 appendLineToArchive(activeWorldArchive, line);
             } catch (IOException ioe) {
                 onDiskWriteFailure(ioe, 0L, activeWorldArchive);
@@ -713,8 +722,9 @@ final class DiagnosticsWriteWorker {
         for (ArchiveMetadata taskArchive : activeTaskArchives.values()) {
             if (taskArchive.hasGaps()) {
                 try {
-                    long seq = taskArchive.nextArchiveSequence();
-                    String line = codec.encodeEventLine(recoveryEvent, seq, seq, false);
+                    long authoritativeSeq = nextSessionSequence.getAsLong();
+                    long archiveSeq = taskArchive.nextArchiveSequence();
+                    String line = codec.encodeEventLine(recoveryEvent, authoritativeSeq, archiveSeq, false);
                     appendLineToArchive(taskArchive, line);
                 } catch (IOException ioe) {
                     onDiskWriteFailure(ioe, 0L, taskArchive);
@@ -753,6 +763,7 @@ final class DiagnosticsWriteWorker {
                     closedAtEpochMillis,
                     analysis,
                     meta.recordedEventsForSummary(),
+                    meta.authoritativeSequencesByEventId(),
                     meta.snapshotSummaries(),
                     hasGaps,
                     gapSummary);
@@ -880,7 +891,7 @@ final class DiagnosticsWriteWorker {
         lastWriteFailureEpochMillis = clock.epochMillis();
         String errMsg = ioe.getMessage() == null || ioe.getMessage().trim().isEmpty()
             ? ioe.getClass().getSimpleName()
-            : sanitizer.sanitizeFreeText(ioe.getMessage());
+            : ioe.getMessage().trim();
 
         DiagnosticsHealthSnapshot alertSnapshot = null;
         queueLock.lock();

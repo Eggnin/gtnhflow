@@ -35,17 +35,18 @@ import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
  * Gson-based JSON serializer/parser for black-box JSONL events, compressed field snapshots, and
  * archive integrity markers. Uses Gson's explicit tree API for full JDK 8–25 and Gson 2.2.4+
  * compatibility with zero reflection into JDK internals.
+ *
+ * <p>All reported diagnostic fields and raw coordinates are serialized verbatim to local disk
+ * without redacting or mutating payload keys/values.
  */
 final class DiagnosticsJsonCodec {
 
     private final Gson compactGson;
     private final Gson prettyGson;
-    private final PrivacySanitizer sanitizer;
 
-    DiagnosticsJsonCodec(PrivacySanitizer sanitizer) {
+    DiagnosticsJsonCodec() {
         this.compactGson = new GsonBuilder().disableHtmlEscaping().create();
         this.prettyGson = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
-        this.sanitizer = sanitizer;
     }
 
     String encodeEventLine(
@@ -57,6 +58,9 @@ final class DiagnosticsJsonCodec {
         root.addProperty("schemaVersion", Integer.valueOf(event.schemaVersion()));
         root.addProperty("eventId", event.eventId());
         root.addProperty("sequenceNumber", Long.valueOf(authoritativeSequence));
+        if (event.sequenceNumber() > 0L) {
+            root.addProperty("callerSequenceNumber", Long.valueOf(event.sequenceNumber()));
+        }
         root.addProperty("archiveSequence", Long.valueOf(archiveSequence));
         root.addProperty("epochMillis", Long.valueOf(event.epochMillis()));
         root.addProperty("monotonicNanos", Long.valueOf(event.monotonicNanos()));
@@ -65,7 +69,7 @@ final class DiagnosticsJsonCodec {
         root.addProperty("category", event.category().name());
         root.addProperty("severity", event.severity().name());
         root.addProperty("reasonCode", event.reasonCode());
-        root.addProperty("message", sanitizer.sanitizeFreeText(event.message()));
+        root.addProperty("message", event.message());
 
         if (event.sessionId().isPresent()) {
             root.addProperty("sessionId", event.sessionId().get().value());
@@ -96,10 +100,10 @@ final class DiagnosticsJsonCodec {
             root.addProperty("lateReceiptForSealedTask", Boolean.TRUE);
         }
 
-        Map<String, String> cleanDetails = sanitizer.sanitizeMap(event.details());
-        if (!cleanDetails.isEmpty()) {
+        Map<String, String> details = event.details();
+        if (!details.isEmpty()) {
             JsonObject detailsObj = new JsonObject();
-            for (Map.Entry<String, String> entry : cleanDetails.entrySet()) {
+            for (Map.Entry<String, String> entry : details.entrySet()) {
                 detailsObj.addProperty(entry.getKey(), entry.getValue());
             }
             root.add("details", detailsObj);
@@ -118,7 +122,7 @@ final class DiagnosticsJsonCodec {
         root.addProperty("schemaVersion", Integer.valueOf(DiagnosticsEvent.CURRENT_SCHEMA_VERSION));
         root.addProperty("snapshotId", snapshot.snapshotId());
         root.add("stamp", encodeStamp(snapshot.stamp()));
-        root.addProperty("triggerReason", sanitizer.sanitizeFreeText(snapshot.triggerReason()));
+        root.addProperty("triggerReason", snapshot.triggerReason());
 
         if (snapshot.taskId().isPresent()) {
             root.addProperty("taskId", snapshot.taskId().get().value());
@@ -170,10 +174,10 @@ final class DiagnosticsJsonCodec {
             root.addProperty("deferredSupplementEndNanos", snapshot.deferredSupplementEndNanos().get());
         }
 
-        Map<String, String> cleanMeta = sanitizer.sanitizeMap(snapshot.metadata());
-        if (!cleanMeta.isEmpty()) {
+        Map<String, String> metadata = snapshot.metadata();
+        if (!metadata.isEmpty()) {
             JsonObject metaObj = new JsonObject();
-            for (Map.Entry<String, String> entry : cleanMeta.entrySet()) {
+            for (Map.Entry<String, String> entry : metadata.entrySet()) {
                 metaObj.addProperty(entry.getKey(), entry.getValue());
             }
             root.add("metadata", metaObj);
@@ -215,7 +219,7 @@ final class DiagnosticsJsonCodec {
         root.addProperty("incomplete", Boolean.valueOf(incomplete));
         root.addProperty("unresolvedFault", Boolean.valueOf(unresolvedFault));
         if (reason != null && !reason.isEmpty()) {
-            root.addProperty("reason", sanitizer.sanitizeFreeText(reason));
+            root.addProperty("reason", reason);
         }
         return prettyGson.toJson(root);
     }
@@ -374,9 +378,6 @@ final class DiagnosticsJsonCodec {
         if (!t.attributes().isEmpty()) {
             JsonObject attrs = new JsonObject();
             for (Map.Entry<String, EvidenceValue<String>> entry : t.attributes().entrySet()) {
-                if (sanitizer.isSensitiveKey(entry.getKey())) {
-                    continue;
-                }
                 attrs.add(entry.getKey(), encodeEvidence(entry.getValue()));
             }
             obj.add("attributes", attrs);
@@ -394,11 +395,11 @@ final class DiagnosticsJsonCodec {
             } else if (v instanceof Number) {
                 obj.addProperty("value", (Number) v);
             } else {
-                obj.addProperty("value", sanitizer.sanitizeFreeText(String.valueOf(v)));
+                obj.addProperty("value", String.valueOf(v));
             }
         }
         if (!ev.detail().isEmpty()) {
-            obj.addProperty("detail", sanitizer.sanitizeFreeText(ev.detail()));
+            obj.addProperty("detail", ev.detail());
         }
         return obj;
     }

@@ -55,12 +55,12 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
 
     private final DiagnosticsConfig config;
     private final DiagnosticsClock clock;
-    private final PrivacySanitizer sanitizer;
+    private final ArchivePathSanitizer pathSanitizer;
     private final DateTimeFormatter dirTimestampFormatter;
     private final SnapshotThrottleTracker throttleTracker;
     private final DiagnosticsWriteWorker worker;
 
-    private final AtomicLong sequenceGenerator = new AtomicLong(0L);
+    private final AtomicLong sessionSequence = new AtomicLong(0L);
     private final AtomicInteger totalReservedEvents = new AtomicInteger(0);
     private final ConcurrentHashMap<ActionId, Integer> activeReservations = new ConcurrentHashMap<ActionId, Integer>();
     private final ConcurrentHashMap<TaskId, Path> taskArchivePaths = new ConcurrentHashMap<TaskId, Path>();
@@ -83,7 +83,7 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
         Objects.requireNonNull(fileSystem, "fileSystem");
         this.clock = Objects.requireNonNull(clock, "clock");
         DiagnosticsHealthListener listener = healthListener == null ? DiagnosticsHealthListener.noop() : healthListener;
-        this.sanitizer = new PrivacySanitizer();
+        this.pathSanitizer = new ArchivePathSanitizer();
         this.dirTimestampFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmssSSS")
             .withZone(config.timestampZone());
         this.throttleTracker = new SnapshotThrottleTracker(config.targetRejectThrottleMs());
@@ -113,7 +113,14 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
             }
         };
 
-        this.worker = new DiagnosticsWriteWorker(config, fileSystem, clock, listener, sanitizer, tracker);
+        this.worker = new DiagnosticsWriteWorker(
+            config,
+            fileSystem,
+            clock,
+            listener,
+            pathSanitizer,
+            sessionSequence::incrementAndGet,
+            tracker);
     }
 
     @Override
@@ -134,6 +141,8 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
         Path plannedDir = planArchiveDirectory("world-sessions", sessionId.value(), epochMillis);
         this.activeSessionId = sessionId;
         this.activeWorldDirectory = plannedDir;
+        sessionSequence.set(0L);
+        worker.markSessionSequenceBoundary();
         worker.enqueueControl(new DiagnosticsWriteWorker.OpenWorldSessionCommand(sessionId, epochMillis, plannedDir));
 
         Map<String, String> details = new LinkedHashMap<String, String>();
@@ -244,7 +253,7 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
     @Override
     public void submitSnapshot(FieldSnapshotRequest snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
-        long seq = sequenceGenerator.incrementAndGet();
+        long seq = sessionSequence.incrementAndGet();
 
         boolean topologyThrottled = false;
         String effectiveReusedTopologyId = snapshot.reusedTopologySnapshotId().orElse(null);
@@ -413,9 +422,10 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
     }
 
     private void recordInternal(DiagnosticsEvent event, boolean priority) {
-        long authoritativeSeq = event.sequenceNumber() > 0L
-            ? event.sequenceNumber()
-            : sequenceGenerator.incrementAndGet();
+        // Always allocate authoritative session-scoped monotonic sequence inside the sink so
+        // external caller sequence numbers never collide with internal black-box events or
+        // corrupt FaultGapBuffer intervals.
+        long authoritativeSeq = sessionSequence.incrementAndGet();
 
         if (event.actionId().isPresent()) {
             consumeReservationIfPresent(event.actionId().get());
@@ -505,7 +515,7 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
 
     private Path planArchiveDirectory(String tierDir, String rawEntityId, long epochMillis) {
         String safeTime = dirTimestampFormatter.format(Instant.ofEpochMilli(epochMillis));
-        String safeId = sanitizer.sanitizeIdForFilename(rawEntityId, "unknown");
+        String safeId = pathSanitizer.sanitizeIdForFilename(rawEntityId, "unknown");
         return config.rootDirectory()
             .resolve(tierDir)
             .resolve(safeTime + "_" + safeId)

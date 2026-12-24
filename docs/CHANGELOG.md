@@ -32,6 +32,27 @@
 
 ## 更新记录
 
+## [2026-12-24] 修复 `platform-diagnostics` 交叉审查发现的 3 项清洗/序号/首因归因缺陷
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：`platform-diagnostics`、`docs`（`CHANGELOG.md`）
+- **变更类型**：`Bug修复`、`清理旧代码`
+- **变更摘要**：
+  - **移除事件/快照字段宽泛子串清洗，仅保留路径安全清洗**（新增 `ArchivePathSanitizer` 替换 `PrivacySanitizer`；更新 `DiagnosticsJsonCodec`、`SummaryMarkdownRenderer`、`DiagnosticsWriteWorker`、`BlackBoxDiagnosticsSink`）：不再按 `token`/`auth`/`chat` 等子串删改已上报的 `DiagnosticsEvent` 或 `FieldSnapshotRequest` 字段，确保 `permitToken`、`holderTokenId` 等排障关键字段与原始坐标原样落盘；仅清洗归档目录与快照文件名字符以防止非法路径或路径穿越。
+  - **统一由 `BlackBoxDiagnosticsSink` 分配会话内单调递增权威序号**（`BlackBoxDiagnosticsSink`、`DiagnosticsWriteWorker`、`FaultGapBuffer`、`ArchiveMetadata`）：所有外部上报事件、黑匣子内部事件（会话/任务启停、软预算降级、缺口恢复）与现场快照均从唯一 `sessionSequence` 分配单调递增的权威 `sequenceNumber`（外部调用方自带序号保留于可选 `callerSequenceNumber`），并在切会话时标记 `FaultGapBuffer` 边界，彻底消除序号碰撞与缺口区间污染。
+  - **修正 `RootCauseAnalyzer` 门号映射并清理底座业务倾向词**（`RootCauseAnalyzer`、`RootCauseBucket`）：移除对 `gateId=G02/G03/G05` 的粗暴兜底归类，确保 `G03` 资源锁冲突（`RESOURCE_BUSY`/`UNRESOLVED_EFFECT`）不再错归 `[超出白名单边界]`、`G02` 的 `DIAGNOSTICS_DEGRADED` 不再错归 `[玩家环境/摆法问题]`；清理底座常量表中偏向 GT5U/合成业务的具体词（`MUFFLER_BLOCKED`、`EXHAUST_BLOCKED`、`MAINTENANCE`、`UNFORMED`、`UNBOUND_HATCH`、`UNBOUND_CHAMBER`、`AMBIGUOUS_ROUTE` 等），改为优先由 `causeCategory` 与通用平台原因码驱动归因。
+- **前置门禁链排查结论**：
+  - 分别定位并根治诊断模块上游问题：载荷字段误删位于 `PrivacySanitizer.sanitizeMap/sanitizeFreeText`；序号碰撞位于 `BlackBoxDiagnosticsSink.recordInternal` 混用外部 `event.sequenceNumber()` 与内部计数器及 `DiagnosticsWriteWorker.writeGapRecoveryNotice` 复用归档序号；首因误判位于 `RootCauseAnalyzer.classify` 对 `G02/G03` 的硬编码门号回退与含领域词的常量表。均从源头修正并清理冗余清洗代码。
+- **清理/删除的旧代码或死逻辑**：删除 `PrivacySanitizer.java` 及其中按子串删改载荷与正则替换逻辑；移除 `RootCauseAnalyzer` 中 `G02/G03/G05` 硬编码门号回退、自由文本关键词猜测及 GT5U/业务倾向词常量。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，仅改动 `modules/platform-diagnostics/` 与 `docs/CHANGELOG.md`，未触碰 `docs/ui-prototype/` 与其他模块
+  - [x] 保持纯 Java 8、零 MC/第三方依赖、零业务词、零 `static` 可变容器，通过 `B01` 字节码校验
+  - [x] 职责单一，黑匣子仅本地原样保存已上报排障字段与原始坐标，不主动采集凭据与聊天
+- **验证结果**：
+  - **文档审查**：已复核 `ARCHITECTURE_RULES.md`、`specs/platform-diagnostics.md` 与 `specs/platform-core.md` §3。
+  - **编译与字节码测试（`B01` 通过）**：`GRADLE_USER_HOME=D:\Antigravity\cache\gradle .\gradlew.bat verifyModuleBoundaries check --rerun-tasks --no-configuration-cache` 全量通过（10 模块物理边界与无环检查通过，`ArchitectureBoundaryB01Test` 12/12 通过）。
+  - **模拟单测（`platform-diagnostics` 13/13 通过）**：`DiagnosticsD01WorldAndSummaryTest` 4/4（新增 `G03 RESOURCE_BUSY`、`G02 DIAGNOSTICS_DEGRADED` 与 `causeCategory` 归因单测）、`DiagnosticsD02SnapshotBudgetThrottleTest` 3/3、`DiagnosticsD03FaultCircuitAndCrashTest` 5/5（新增外部碰撞序号下的单调权威序号与缺口区间校验）、`DiagnosticsU02PrivacyAndLayoutTest` 1/1（验证 `permitToken`/`holderTokenId`/原始坐标原样落盘与路径清洗）；全仓库 JUnit 5 合计 **49/49 通过**（0 失败 / 0 错误 / 0 跳过）。
+  - **GTNH 2.9 实机结果**：未执行（按规范未打正式包、未部署）。
+
 ## [2026-12-24] 修复 `platform-runtime` 交叉审查发现的 4 项预留/租约/同步探测/会话去重缺陷
 - **提交 / 分支**：`main` / 待提交
 - **涉及模块**：`platform-runtime`、`docs`（`CHANGELOG.md`）
