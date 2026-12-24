@@ -39,7 +39,7 @@ import com.gtnhflow.platform.motor.MotorWorldTopology;
  * <p>Executes under short-period {@link ControlLease}s (typically 10–20 ticks), renewing
  * lightweightly via the injected renewal callback on long walks without
  * per-tick gate/log spam, and releases ALL simulated inputs immediately on expiry, emergency stop,
- * player key takeover, path blockage, or session invalidation.
+ * path blockage, or session invalidation. Manual input yields the controls without ending the lease.
  */
 public final class ContinuousLeaseController {
 
@@ -91,9 +91,8 @@ public final class ContinuousLeaseController {
                 Collections.<String, String>emptyMap());
         }
 
-        if (activeSession != null || playerController.hasManualPlayerInput()) {
-            return new MotorPrecheckResult(false, activeSession != null ? MotorReasonCodes.LEASE_ACTIVE
-                : MotorReasonCodes.PLAYER_TAKEOVER, "控制权已占用", Collections.emptyMap());
+        if (activeSession != null) {
+            return new MotorPrecheckResult(false, MotorReasonCodes.LEASE_ACTIVE, "控制权已占用", Collections.emptyMap());
         }
         if (!supported(request.actionKind())) {
             return new MotorPrecheckResult(false, MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
@@ -168,11 +167,6 @@ public final class ContinuousLeaseController {
             return buildLeaseReport(lease, ControlLeaseState.EXPIRED, MotorReasonCodes.LEASE_EXPIRED,
                 "租约已使用或超出有效期", null, null, null, null, Collections.emptyMap(), now);
         }
-        if (playerController.hasManualPlayerInput()) {
-            return buildLeaseReport(lease, ControlLeaseState.REVOKED_PLAYER_TAKEOVER, MotorReasonCodes.PLAYER_TAKEOVER,
-                "玩家正在手动操作", null, null, null, null, Collections.emptyMap(), now);
-        }
-
         if (!playerController.isWorldLoaded()) {
             return buildLeaseReport(
                 lease,
@@ -328,16 +322,7 @@ public final class ContinuousLeaseController {
     private ControlLeaseReport advance(ActiveLeaseSession session, long nowMonotonicNanos) {
         ControlLease lease = session.lease;
 
-        // 1. Player takeover always wins immediately
-        if (playerController.hasManualPlayerInput()) {
-            return terminateLease(
-                session,
-                ControlLeaseState.REVOKED_PLAYER_TAKEOVER,
-                MotorReasonCodes.PLAYER_TAKEOVER,
-                "Player manual key input took over control; all simulated inputs released",
-                nowMonotonicNanos);
-        }
-
+        // Manual input never relaxes session, ownership or renewal checks.
         if (!playerController.isWorldLoaded()) {
             return terminateLease(
                 session,
@@ -347,10 +332,6 @@ public final class ContinuousLeaseController {
                 nowMonotonicNanos);
         }
 
-        if (playerController.currentOpenWindowId() != 0 || !SlotSnapshot.empty(0).equals(playerController.readCursorSlot())) {
-            return terminateLease(session, ControlLeaseState.REVOKED_PLAYER_TAKEOVER,
-                MotorReasonCodes.PLAYER_TAKEOVER, "窗口或光标变化，已交还玩家", nowMonotonicNanos);
-        }
         // 2. Check lease time / tick budget and perform lightweight renewal when approaching expiry
         session.totalTicks++;
         session.ticksSinceLastRenewal++;
@@ -410,11 +391,39 @@ public final class ContinuousLeaseController {
             return terminateLease(session, ControlLeaseState.EXPIRED, MotorReasonCodes.LEASE_EXPIRED,
                 "续租后已超过控制期限", clock.monotonicNanos());
         }
-        // 3. Dispatch by ActionKind
+        boolean yielding = session.yieldThisTick || playerController.hasManualPlayerInput();
+        session.yieldThisTick = false;
+        if (yielding) {
+            releaseForPlayer(session);
+            return null;
+        }
+        if (playerController.currentOpenWindowId() != 0 || !SlotSnapshot.empty(0).equals(playerController.readCursorSlot())) {
+            return terminateLease(session, ControlLeaseState.BLOCKED,
+                MotorReasonCodes.WINDOW_CHANGED, "窗口或临时持物已变化，停止本次移动", nowMonotonicNanos);
+        }
+        session.yielding = false;
+        // Revalidate the path before writing movement or rotation after a yield.
         if (lease.actionKind() == ActionKind.LOOK_AT_TARGET) {
             return tickLookAtTarget(session, nowMonotonicNanos);
         }
         return tickMoveToTarget(session, nowMonotonicNanos);
+    }
+
+    /** Immediate input handoff for a camera delta or a foreground screen. */
+    public void yieldForPlayerInput() {
+        ActiveLeaseSession session = activeSession;
+        if (session != null) {
+            session.yieldThisTick = true;
+            releaseForPlayer(session);
+        }
+    }
+
+    private void releaseForPlayer(ActiveLeaseSession session) {
+        if (!session.yielding) {
+            playerController.releaseAllSimulatedInputs("PLAYER_INPUT");
+            session.yielding = true;
+            recordNavTrace(session.lease, "INPUT_YIELDED", "保留任务并让出移动和视角输入", session.totalTicks);
+        }
     }
 
     /** The issuer owns settlement of this revocation. Never echo a second lease transition. */
@@ -814,6 +823,8 @@ public final class ContinuousLeaseController {
         int ticksSinceLastRenewal;
         int totalTicks;
         int renewalCount;
+        boolean yieldThisTick;
+        boolean yielding;
 
         ActiveLeaseSession(
             ControlLease lease,

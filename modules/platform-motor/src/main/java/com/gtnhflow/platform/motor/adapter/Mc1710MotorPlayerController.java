@@ -176,7 +176,7 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
             || m.gameSettings.keyBindSprint.getIsKeyPressed()
             || m.gameSettings.keyBindAttack.getIsKeyPressed()
             || m.gameSettings.keyBindUseItem.getIsKeyPressed()
-            || m.currentScreen != null;
+            || !m.inGameHasFocus || m.currentScreen != null;
     }
 
     @Override

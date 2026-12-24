@@ -159,6 +159,12 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         }
     }
 
+    /** Return only movement and camera control. In-flight window transactions remain bound. */
+    public void yieldForPlayerInput() {
+        requireClientThread();
+        leaseController.yieldForPlayerInput();
+    }
+
     @Override
     public void onClientTick(long nowMonotonicNanos) {
         requireClientThread();
@@ -242,9 +248,8 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
         requireClientThread();
-        if (leaseController.hasActiveLease()) {
-            releaseAllSimulatedInputs(MotorReasonCodes.PLAYER_TAKEOVER);
-        }
+        // A player opening the inventory takes the controls, not ownership of a navigation task.
+        leaseController.yieldForPlayerInput();
         List<MotorExecutionReport> reports = new ArrayList<MotorExecutionReport>(1);
         ContainerHookDecision decision = atomicCoordinator.onWindowOpen(event, reports);
         for (MotorExecutionReport report : reports) {

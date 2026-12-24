@@ -25,6 +25,7 @@ import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.platform.motor.container.FourFactorWindowVerifier;
 
@@ -345,14 +346,44 @@ final class MotorM05NavigationTest {
     }
 
     @Test
-    void manualInputImmediatelyReleasesOnlySimulatedKeys() {
+    void manualMovementYieldsOnlySimulatedKeysAndKeepsTheLease() {
         start();
         tick();
         player.manualInputActive = true;
         tick();
         assertTrue(player.activeInputs.isEmpty());
         assertTrue(player.manualInputActive);
-        assertEquals(REVOKED_PLAYER_TAKEOVER, listener.leaseReports.get(0).state());
+        assertTrue(listener.leaseReports.isEmpty());
+        player.manualInputActive = false;
+        tick();
+        assertTrue(player.activeInputs.containsKey(MotorPlayerController.SimulatedInput.MOVE_FORWARD));
+        motor.yieldForPlayerInput();
+        assertTrue(player.activeInputs.isEmpty());
+        tick();
+        assertTrue(player.activeInputs.isEmpty());
+        tick();
+        assertTrue(player.activeInputs.containsKey(MotorPlayerController.SimulatedInput.MOVE_FORWARD));
+        assertTrue(listener.leaseReports.isEmpty());
+    }
+
+    @Test
+    void playerInventoryYieldsMovementButDoesNotEndTheTask() {
+        start();
+        tick();
+        assertTrue(player.activeInputs.containsKey(MotorPlayerController.SimulatedInput.MOVE_FORWARD));
+        assertEquals(ContainerHookDecision.PASS_THROUGH, motor.onWindowOpen(
+            new ContainerWindowEvent(0, "ContainerPlayer", null, clock.monotonicNanos())));
+        assertTrue(player.activeInputs.isEmpty());
+        player.manualInputActive = true;
+        player.cursorSlot = SlotSnapshot.occupied(0, new ItemKey("test:item", 0), 2);
+        tick();
+        assertTrue(player.activeInputs.isEmpty());
+        assertTrue(listener.leaseReports.isEmpty());
+        player.cursorSlot = SlotSnapshot.empty(0);
+        player.manualInputActive = false;
+        tick();
+        assertTrue(player.activeInputs.containsKey(MotorPlayerController.SimulatedInput.MOVE_FORWARD));
+        assertTrue(listener.leaseReports.isEmpty());
     }
 
     @Test

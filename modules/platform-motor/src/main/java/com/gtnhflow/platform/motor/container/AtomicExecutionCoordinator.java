@@ -133,9 +133,7 @@ public final class AtomicExecutionCoordinator {
         if (pendingOperation != null) {
             return rejectPrecheck(MotorReasonCodes.IN_FLIGHT_CLICK_ACTIVE, "上一次操作仍在等待核对", null);
         }
-        if (playerController.hasManualPlayerInput()) {
-            return rejectPrecheck(MotorReasonCodes.PLAYER_TAKEOVER, "玩家正在操作", null);
-        }
+        // Input alone says nothing about a transaction. Verify identity, cursor, slots and reach below.
         if (!validTimeout(request.parameters.get(MotorParameterKeys.RECEIPT_TIMEOUT_MS))
             || !validTimeout(request.parameters.get(MotorParameterKeys.RESYNC_TIMEOUT_MS))) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "回执或重同步期限无效", null);
@@ -236,7 +234,7 @@ public final class AtomicExecutionCoordinator {
         if (pendingOperation != null && pendingOperation.command.kind == ActionKind.OPEN_CONTAINER
             && (event.receivedAtMonotonicNanos() > clock.monotonicNanos()
                 || clock.monotonicNanos() > pendingOperation.receiptDeadlineNanos
-                || !playerController.isWorldLoaded() || playerController.hasManualPlayerInput()
+                || !playerController.isWorldLoaded()
                 || event.windowId() != playerController.currentOpenWindowId()
                 || !FourFactorWindowVerifier.matchesContainerType(event.containerTypeName(),
                     playerController.currentOpenContainerType()))) {
@@ -635,8 +633,8 @@ public final class AtomicExecutionCoordinator {
         if (pendingOperation == null && !windowVerifier.activeSession().isPresent()) {
             return null;
         }
-        if (!playerController.isWorldLoaded() || playerController.hasManualPlayerInput()) {
-            return onEmergencyOrTakeover(MotorReasonCodes.PLAYER_TAKEOVER);
+        if (!playerController.isWorldLoaded()) {
+            return onEmergencyOrTakeover(MotorReasonCodes.SESSION_STALE);
         }
         ContainerSessionState session = windowVerifier.activeSession().orElse(null);
         if (session != null && (session.windowId() != playerController.currentOpenWindowId()
