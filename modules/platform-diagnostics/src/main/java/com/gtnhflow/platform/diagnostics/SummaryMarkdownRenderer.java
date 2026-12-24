@@ -131,13 +131,21 @@ final class SummaryMarkdownRenderer {
     }
 
     String renderIncompleteCrashBanner(String entityId, long detectedAtEpochMillis) {
+        return renderIncompleteBanner(entityId, detectedAtEpochMillis, "检测到异常强制退出或崩溃");
+    }
+
+    String renderInterruptedBanner(String entityId, long detectedAtEpochMillis) {
+        return renderIncompleteBanner(entityId, detectedAtEpochMillis, "会话结束时尚未收到任务终态");
+    }
+
+    private String renderIncompleteBanner(String entityId, long detectedAtEpochMillis, String reason) {
         StringBuilder sb = new StringBuilder(384);
         sb.append("# GTNH Flow 任务诊断摘要（不完整）\n\n");
-        sb.append("> **警告：检测到异常强制退出或崩溃，本归档未完成正常封存，已标记为【不完整】且禁止续写。**\n\n");
+        sb.append("> **警告：").append(reason).append("，本归档未完成正常封存，已标记为【不完整】且禁止续写。**\n\n");
         sb.append("- **任务编号**：`").append(entityId).append("`\n");
         sb.append("- **检测时间**：").append(formatTime(detectedAtEpochMillis)).append("\n");
         sb.append("- **归因分类**：**").append(RootCauseBucket.TO_BE_CONFIRMED.label()).append("**\n");
-        sb.append("- **说明**：重启后已自动隔离此残缺归档，不会自动续跑旧任务。\n");
+        sb.append("- **说明**：已隔离此残缺归档，不会自动续跑旧任务。\n");
         return sb.toString();
     }
 

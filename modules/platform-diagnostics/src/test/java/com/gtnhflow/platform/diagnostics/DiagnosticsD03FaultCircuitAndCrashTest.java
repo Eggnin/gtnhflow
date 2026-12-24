@@ -23,6 +23,7 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthSnapshot;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthState;
+import com.gtnhflow.api.publicapi.diagnostics.FieldSnapshotRequest;
 import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
@@ -435,10 +436,349 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
         }
     }
 
+    @Test
+    void queueLossBelongsToTheOriginalTaskAndWorldEvenWhenNextSessionIsAlreadyQueued() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_536_500_000L, 1L);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        BlockingFileSystem fs = new BlockingFileSystem(new NioDiagnosticsFileSystem(), entered, release);
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .queueCapacityEvents(12).highWatermarkEvents(4).lowWatermarkEvents(2).build();
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config, fs, clock, null)) {
+            SessionId first = new SessionId("first");
+            SessionId second = new SessionId("second");
+            TaskId task = new TaskId("affected");
+            TaskId other = new TaskId("unaffected");
+            sink.openWorldSession(first, new DimensionId(0), clock.epochMillis());
+            sink.openTaskArchive(task, first, "test", "affected", clock.epochMillis());
+            sink.openTaskArchive(other, first, "test", "other", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            Path worldDir = Paths.get(sink.activeLogDirectoryPath().get());
+            Path taskDir = Paths.get(sink.taskArchiveDirectoryPath(task).get());
+            Path otherDir = Paths.get(sink.taskArchiveDirectoryPath(other).get());
+            fs.armBlockOnNextWrite();
+            try {
+                sink.record(sampleEvent(first, null, "blocking"));
+                Assertions.assertTrue(entered.await(3L, TimeUnit.SECONDS));
+                for (int i = 0; i < 3; i++) {
+                    sink.record(sampleEvent(first, null, "queued-" + i));
+                }
+                sink.record(sampleEvent(first, task, "lost-event")); // #8
+                sink.submitSnapshot(FieldSnapshotRequest.builder("lost-snapshot",
+                    DiagnosticsTestSupport.sampleStamp(first, 10L, 1L), "REJECT").taskId(task).build()); // #9
+                sink.closeTaskArchive(task, TaskState.FAILED, "FAULT", "", clock.epochMillis());
+                sink.closeTaskArchive(other, TaskState.SUCCEEDED, "", "", clock.epochMillis());
+                sink.closeWorldSession(first, "LEFT", clock.epochMillis());
+                sink.openWorldSession(second, new DimensionId(1), clock.epochMillis());
+                Assertions.assertEquals(2L, sink.health().gappedEventsCount());
+            } finally {
+                release.countDown();
+            }
+            Assertions.assertTrue(sink.flush(3_000L));
+            Path newDir = Paths.get(sink.activeLogDirectoryPath().get());
+            sink.closeWorldSession(second, "LEFT", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            for (Path affected : new Path[] { worldDir, taskDir }) {
+                JsonObject status = readStatus(affected);
+                Assertions.assertEquals("COMPLETE_WITH_GAPS", status.get("status").getAsString());
+                Assertions.assertTrue(status.get("incomplete").getAsBoolean());
+                Assertions.assertEquals(2L, status.get("gappedEventsCount").getAsLong());
+                String intervals = "";
+                long previous = 0L;
+                for (JsonObject record : DiagnosticsTestSupport.readJsonLines(affected.resolve("timeline.jsonl"))) {
+                    long sequence = record.get("sequenceNumber").getAsLong();
+                    Assertions.assertTrue(previous < sequence);
+                    previous = sequence;
+                    if ("DIAGNOSTICS_GAP_RECONCILED".equals(record.get("reasonCode").getAsString())) {
+                        intervals = record.getAsJsonObject("details").get("gapIntervals").getAsString();
+                        Assertions.assertEquals(first.value(), record.get("sessionId").getAsString());
+                    }
+                }
+                Assertions.assertEquals("[8..9]", intervals);
+            }
+            Assertions.assertTrue(DiagnosticsTestSupport.readUtf8(taskDir.resolve("summary.md")).contains("不完整"));
+            Assertions.assertEquals("COMPLETE", readStatus(otherDir).get("status").getAsString());
+            Assertions.assertEquals("COMPLETE", readStatus(newDir).get("status").getAsString());
+            List<JsonObject> fresh = DiagnosticsTestSupport.readJsonLines(newDir.resolve("timeline.jsonl"));
+            Assertions.assertEquals(2, fresh.size());
+            Assertions.assertEquals(1L, fresh.get(0).get("sequenceNumber").getAsLong());
+            Assertions.assertEquals(2L, fresh.get(1).get("sequenceNumber").getAsLong());
+        }
+    }
+
+    @Test
+    void interleavedTaskOverflowKeepsExactCountsAndLabelsEstimatedRanges() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_536_500_000L, 1L);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        BlockingFileSystem fs = new BlockingFileSystem(new NioDiagnosticsFileSystem(), entered, release);
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .queueCapacityEvents(8).highWatermarkEvents(4).lowWatermarkEvents(2).faultBufferCapacity(8).build();
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config, fs, clock, null)) {
+            SessionId session = new SessionId("interleaved");
+            TaskId a = new TaskId("A");
+            TaskId b = new TaskId("B");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            sink.openTaskArchive(a, session, "test", "A", clock.epochMillis());
+            sink.openTaskArchive(b, session, "test", "B", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            fs.armBlockOnNextWrite();
+            try {
+                sink.record(sampleEvent(session, null, "blocking"));
+                Assertions.assertTrue(entered.await(3L, TimeUnit.SECONDS));
+                for (int i = 0; i < 3; i++) {
+                    sink.record(sampleEvent(session, null, "accepted-" + i));
+                }
+                for (int i = 0; i < 10; i++) {
+                    sink.record(sampleEvent(session, a, "drop-a-" + i));
+                    sink.record(sampleEvent(session, b, "drop-b-" + i));
+                }
+                Assertions.assertEquals(3, sink.health().queuedEvents());
+                Assertions.assertEquals(20L, sink.health().gappedEventsCount());
+            } finally {
+                release.countDown();
+            }
+            Path world = Paths.get(sink.activeLogDirectoryPath().get());
+            sink.closeTaskArchive(a, TaskState.FAILED, "FAULT", "", clock.epochMillis());
+            sink.closeTaskArchive(b, TaskState.FAILED, "FAULT", "", clock.epochMillis());
+            sink.closeWorldSession(session, "LEFT", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            JsonObject worldGaps = gapNotice(world).getAsJsonObject("details");
+            Assertions.assertEquals("[8..27]", worldGaps.get("gapIntervals").getAsString());
+            Assertions.assertFalse(worldGaps.get("gapIntervalsEstimated").getAsBoolean());
+            Assertions.assertEquals(20L, readStatus(world).get("gappedEventsCount").getAsLong());
+            for (TaskId task : new TaskId[] { a, b }) {
+                Path dir = Paths.get(sink.taskArchiveDirectoryPath(task).get());
+                Assertions.assertEquals(10L, readStatus(dir).get("gappedEventsCount").getAsLong());
+                JsonObject notice = gapNotice(dir);
+                Assertions.assertEquals(task.value(), notice.get("taskId").getAsString());
+                JsonObject gaps = notice.getAsJsonObject("details");
+                Assertions.assertTrue(gaps.get("gapIntervalsEstimated").getAsBoolean());
+                Assertions.assertEquals(2L, gaps.get("overflowedIntervalMerges").getAsLong());
+                Assertions.assertEquals(a.equals(task)
+                        ? "[8, 10, 12, 14, 16, 18, 20, 22..26]"
+                        : "[9, 11, 13, 15, 17, 19, 21, 23..27]",
+                    gaps.get("gapIntervals").getAsString());
+            }
+        }
+    }
+
+    @Test
+    void highWatermarkPreservesAlreadyReservedReportsAndEmergencyTail() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        BlockingFileSystem fs = new BlockingFileSystem(new NioDiagnosticsFileSystem(), entered, release);
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .queueCapacityEvents(6).highWatermarkEvents(4).lowWatermarkEvents(2).build();
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config, fs, DiagnosticsClock.systemClock(), null)) {
+            SessionId session = new SessionId("reserved-tail");
+            sink.openWorldSession(session, new DimensionId(0), 1L);
+            Assertions.assertTrue(sink.flush(3_000L));
+            ActionId action = new ActionId("admitted");
+            Assertions.assertTrue(sink.reserveBudget(action, 4));
+            fs.armBlockOnNextWrite();
+            try {
+                sink.record(sampleEvent(session, null, "blocking"));
+                Assertions.assertTrue(entered.await(3L, TimeUnit.SECONDS));
+                for (int i = 0; i < 3; i++) {
+                    sink.record(sampleEvent(session, null, "unreserved-" + i));
+                }
+                for (int i = 0; i < 4; i++) {
+                    sink.record(DiagnosticsEvent.builder("report-" + i, "test", DiagCategory.ACTION_TRACE, DiagSeverity.INFO)
+                        .sessionId(session).actionId(action).build());
+                }
+                sink.record(DiagnosticsEvent.builder("stop", "test", DiagCategory.TASK_LIFECYCLE, DiagSeverity.CRITICAL)
+                    .sessionId(session).reasonCode("EMERGENCY_STOPPED").build());
+                Assertions.assertEquals(6, sink.health().queuedEvents());
+                Assertions.assertEquals(2L, sink.health().gappedEventsCount());
+            } finally {
+                release.countDown();
+            }
+            Assertions.assertTrue(sink.flush(3_000L));
+            Path dir = Paths.get(sink.activeLogDirectoryPath().get());
+            String timeline = DiagnosticsTestSupport.readUtf8(dir.resolve("timeline.jsonl"));
+            for (int i = 0; i < 4; i++) {
+                Assertions.assertTrue(timeline.contains("report-" + i));
+            }
+            Assertions.assertTrue(timeline.contains("EMERGENCY_STOPPED"));
+            Assertions.assertEquals("[4..5]", gapNotice(dir).getAsJsonObject("details").get("gapIntervals").getAsString());
+        }
+    }
+
+    @Test
+    void blockedWriterBoundsLifecycleBacklogAndRecoversInLatestWorld() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_536_500_000L, 1L);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        BlockingFileSystem fs = new BlockingFileSystem(new NioDiagnosticsFileSystem(), entered, release);
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .queueCapacityEvents(8).highWatermarkEvents(4).lowWatermarkEvents(2).faultBufferCapacity(8).build();
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config, fs, clock, null)) {
+            SessionId current = new SessionId("initial");
+            sink.openWorldSession(current, new DimensionId(0), clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            fs.armBlockOnNextWrite();
+            try {
+                sink.record(sampleEvent(current, null, "blocking"));
+                Assertions.assertTrue(entered.await(3L, TimeUnit.SECONDS));
+                for (int i = 0; i < 100; i++) {
+                    sink.closeWorldSession(current, "LEFT", clock.epochMillis());
+                    current = new SessionId("world-" + i);
+                    sink.openWorldSession(current, new DimensionId(0), clock.epochMillis());
+                    sink.record(sampleEvent(current, null, "during-" + i));
+                }
+                Assertions.assertFalse(sink.health().canAcceptNewActions());
+                Assertions.assertTrue(sink.health().queuedEvents() <= config.queueCapacityEvents());
+            } finally {
+                release.countDown();
+            }
+            Assertions.assertTrue(sink.flush(5_000L));
+            Assertions.assertTrue(sink.health().canAcceptNewActions());
+            Path latest = Paths.get(sink.activeLogDirectoryPath().get());
+            sink.record(sampleEvent(current, null, "in-latest"));
+            sink.closeWorldSession(current, "LEFT", clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertTrue(new NioDiagnosticsFileSystem().listDirectories(tempDir.resolve("world-sessions")).size() < 20);
+            Assertions.assertEquals("COMPLETE_WITH_GAPS", readStatus(latest).get("status").getAsString());
+            Assertions.assertEquals(2L, readStatus(latest).get("gappedEventsCount").getAsLong());
+            Assertions.assertEquals("[1..2]", gapNotice(latest).getAsJsonObject("details").get("gapIntervals").getAsString());
+            List<JsonObject> events = DiagnosticsTestSupport.readJsonLines(latest.resolve("timeline.jsonl"));
+            Assertions.assertEquals("in-latest", events.get(1).get("eventId").getAsString());
+            for (JsonObject event : events) {
+                Assertions.assertEquals(current.value(), event.get("sessionId").getAsString());
+            }
+        }
+    }
+
+    @Test
+    void processShutdownDrainsWorldButNeverInventsAnActiveTaskOutcome() throws Exception {
+        DiagnosticsConfig config = DiagnosticsConfig.defaults(tempDir);
+        SessionId session = new SessionId("process-exit");
+        TaskId task = new TaskId("active");
+        Path worldDir;
+        Path taskDir;
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config)) {
+            sink.openWorldSession(session, new DimensionId(0), 1L);
+            sink.openTaskArchive(task, session, "test", "test", 2L);
+            worldDir = Paths.get(sink.activeLogDirectoryPath().get());
+            taskDir = Paths.get(sink.taskArchiveDirectoryPath(task).get());
+            sink.record(sampleEvent(session, task, "last-task-event"));
+            sink.record(sampleEvent(session, null, "last-world-event"));
+        }
+        Assertions.assertTrue(DiagnosticsTestSupport.readUtf8(worldDir.resolve("timeline.jsonl")).contains("last-world-event"));
+        Assertions.assertTrue(DiagnosticsTestSupport.readUtf8(taskDir.resolve("timeline.jsonl")).contains("last-task-event"));
+        Assertions.assertEquals("COMPLETE", readStatus(worldDir).get("status").getAsString());
+        Assertions.assertEquals("INCOMPLETE", readStatus(taskDir).get("status").getAsString());
+        Assertions.assertTrue(DiagnosticsTestSupport.readUtf8(taskDir.resolve("summary.md")).contains("不完整"));
+    }
+
+    @Test
+    void shutdownDuringWriteFailureLeavesOpenMarkersForCrashScan() throws Exception {
+        DiagnosticsConfig config = DiagnosticsConfig.defaults(tempDir);
+        FaultInjectingFileSystem fs = new FaultInjectingFileSystem(new NioDiagnosticsFileSystem());
+        SessionId session = new SessionId("fault-on-exit");
+        TaskId task = new TaskId("active");
+        Path worldDir;
+        Path taskDir;
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config, fs, DiagnosticsClock.systemClock(), null)) {
+            sink.openWorldSession(session, new DimensionId(0), 1L);
+            sink.openTaskArchive(task, session, "test", "test", 2L);
+            Assertions.assertTrue(sink.flush(3_000L));
+            worldDir = Paths.get(sink.activeLogDirectoryPath().get());
+            taskDir = Paths.get(sink.taskArchiveDirectoryPath(task).get());
+            fs.setFailWrites(true);
+            sink.record(sampleEvent(session, task, "failed-task-event"));
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertEquals(DiagnosticsHealthState.WRITE_FAILED, sink.health().state());
+        }
+        Assertions.assertEquals("OPEN", readStatus(worldDir).get("status").getAsString());
+        Assertions.assertEquals("OPEN", readStatus(taskDir).get("status").getAsString());
+        try (BlackBoxDiagnosticsSink restarted = new BlackBoxDiagnosticsSink(config)) {
+            Assertions.assertTrue(restarted.flush(3_000L));
+            Assertions.assertEquals("INCOMPLETE", readStatus(worldDir).get("status").getAsString());
+            Assertions.assertEquals("INCOMPLETE", readStatus(taskDir).get("status").getAsString());
+        }
+    }
+
+    private static JsonObject gapNotice(Path dir) throws IOException {
+        return DiagnosticsTestSupport.readJsonLines(dir.resolve("timeline.jsonl")).stream()
+            .filter(line -> "DIAGNOSTICS_GAP_RECONCILED".equals(line.get("reasonCode").getAsString()))
+            .findFirst().orElseThrow(AssertionError::new);
+    }
+
+    @Test
+    void failedNoticeRetainsIntervalsAndOrdinaryTrafficCanRecoverAfterCooldown() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(1_766_536_600_000L, 1L);
+        FaultInjectingFileSystem fs = new FaultInjectingFileSystem(new NioDiagnosticsFileSystem());
+        List<DiagnosticsHealthSnapshot> alerts = new CopyOnWriteArrayList<DiagnosticsHealthSnapshot>();
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            DiagnosticsConfig.defaults(tempDir), fs, clock, alerts::add)) {
+            SessionId session = new SessionId("notice-failure");
+            sink.openWorldSession(session, new DimensionId(0), clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            Path dir = Paths.get(sink.activeLogDirectoryPath().get());
+            fs.failAppendOnly.set(true);
+            sink.record(sampleEvent(session, null, "lost"));
+            Assertions.assertTrue(sink.flush(3_000L));
+            sink.requestRecoveryProbe(); // Marker and open succeed, timeline append still fails.
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertEquals(DiagnosticsHealthState.WRITE_FAILED, sink.health().state());
+            Assertions.assertFalse(alerts.get(alerts.size() - 1).canAcceptNewActions());
+            fs.failAppendOnly.set(false);
+            clock.advanceMillis(2_000L);
+            sink.record(sampleEvent(session, null, "after-cooldown"));
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertTrue(sink.health().canAcceptNewActions());
+            List<JsonObject> timeline = DiagnosticsTestSupport.readJsonLines(dir.resolve("timeline.jsonl"));
+            Assertions.assertEquals(3, timeline.size());
+            Assertions.assertEquals("DIAGNOSTICS_GAP_RECONCILED", timeline.get(1).get("reasonCode").getAsString());
+            Assertions.assertEquals("[2]", timeline.get(1).getAsJsonObject("details").get("gapIntervals").getAsString());
+            Assertions.assertEquals("after-cooldown", timeline.get(2).get("eventId").getAsString());
+            Assertions.assertTrue(timeline.get(1).get("sequenceNumber").getAsLong()
+                < timeline.get(2).get("sequenceNumber").getAsLong());
+        }
+    }
+
+    @Test
+    void oversizedSingleEventCannotStrandEmptyQueueOrDisappearOnShutdown() throws Exception {
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .maxQueuedBytes(2048L).highWatermarkBytes(1024L).build();
+        SessionId session = new SessionId("oversize");
+        BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(config);
+        Path dir;
+        try {
+            sink.openWorldSession(session, new DimensionId(0), 1L);
+            Assertions.assertTrue(sink.flush(3_000L));
+            dir = Paths.get(sink.activeLogDirectoryPath().get());
+            sink.record(DiagnosticsEvent.builder("oversize", "test", DiagCategory.PERCEPTION_EVENT, DiagSeverity.INFO)
+                .sessionId(session).message(new String(new char[1100])).build());
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertEquals(1L, sink.health().gappedEventsCount());
+            Assertions.assertTrue(sink.health().canAcceptNewActions());
+        } finally {
+            sink.close();
+        }
+        Assertions.assertEquals("COMPLETE_WITH_GAPS", readStatus(dir).get("status").getAsString());
+        Assertions.assertTrue(DiagnosticsTestSupport.readUtf8(dir.resolve("timeline.jsonl"))
+            .contains("DIAGNOSTICS_GAP_RECONCILED"));
+        Assertions.assertFalse(sink.reserveBudget(new ActionId("after-close"), 1));
+    }
+
+    private static DiagnosticsEvent sampleEvent(SessionId session, TaskId task, String id) {
+        return DiagnosticsEvent.builder(id, "test", DiagCategory.PERCEPTION_EVENT, DiagSeverity.INFO)
+            .sessionId(session).taskId(task).reasonCode("SAMPLE").build();
+    }
+
+    private static JsonObject readStatus(Path dir) throws IOException {
+        return new JsonParser().parse(DiagnosticsTestSupport.readUtf8(
+            dir.resolve(ArchiveRetentionManager.STATUS_FILE_NAME))).getAsJsonObject();
+    }
+
     private static final class FaultInjectingFileSystem implements DiagnosticsFileSystem {
 
         private final DiagnosticsFileSystem delegate;
         private final AtomicBoolean failWrites = new AtomicBoolean(false);
+        private final AtomicBoolean failAppendOnly = new AtomicBoolean(false);
 
         private FaultInjectingFileSystem(DiagnosticsFileSystem delegate) {
             this.delegate = delegate;
@@ -475,6 +815,9 @@ final class DiagnosticsD03FaultCircuitAndCrashTest {
                 @Override
                 public void write(byte[] b, int off, int len) throws IOException {
                     checkFail();
+                    if (failAppendOnly.get()) {
+                        throw new IOException("Simulated append failure");
+                    }
                     raw.write(b, off, len);
                 }
 

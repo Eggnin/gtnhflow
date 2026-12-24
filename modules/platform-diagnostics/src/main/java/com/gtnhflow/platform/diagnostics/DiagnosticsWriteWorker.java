@@ -19,7 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.function.LongSupplier;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPOutputStream;
 
 import com.google.gson.JsonElement;
@@ -52,17 +52,23 @@ final class DiagnosticsWriteWorker {
     private final DiagnosticsClock clock;
     private final DiagnosticsHealthListener healthListener;
     private final ArchivePathSanitizer pathSanitizer;
-    private final LongSupplier nextSessionSequence;
     private final DiagnosticsJsonCodec codec;
     private final RootCauseAnalyzer rootCauseAnalyzer;
     private final SummaryMarkdownRenderer summaryRenderer;
     private final ArchiveRetentionManager retentionManager;
-    private final FaultGapBuffer faultGapBuffer;
+    private final AtomicLong totalGappedEvents = new AtomicLong();
     private final DirectoryTracker directoryTracker;
 
     private final ReentrantLock queueLock = new ReentrantLock();
     private final Condition notEmpty = queueLock.newCondition();
     private final ArrayDeque<WriteCommand> queue = new ArrayDeque<WriteCommand>();
+    // Admission-side membership only. Unknown/late task IDs always belong to the world.
+    private final Set<TaskId> queuedOpenTasks = new HashSet<TaskId>();
+    private SessionId queuedSession;
+    private boolean probeQueued;
+    private int pendingFlushes;
+    private int pendingLossBatches;
+    private DeferredWorldCommand deferredWorld;
     private int queuedDataItems;
     private long queuedDataBytes;
     private boolean shutdownRequested;
@@ -73,6 +79,9 @@ final class DiagnosticsWriteWorker {
     private volatile boolean workerStopped;
 
     // Worker-thread-only state
+    // Allocate sequences in consumption order, including losses and writer-generated notices.
+    // A producer can already be in the next world while the writer is still draining this one.
+    private long sessionSequence;
     private ArchiveMetadata activeWorldArchive;
     private final Map<TaskId, ArchiveMetadata> activeTaskArchives = new HashMap<TaskId, ArchiveMetadata>();
     private final Set<TaskId> sealedTaskIds = new HashSet<TaskId>();
@@ -86,19 +95,16 @@ final class DiagnosticsWriteWorker {
         DiagnosticsClock clock,
         DiagnosticsHealthListener healthListener,
         ArchivePathSanitizer pathSanitizer,
-        LongSupplier nextSessionSequence,
         DirectoryTracker directoryTracker) {
         this.config = config;
         this.fileSystem = fileSystem;
         this.clock = clock;
         this.healthListener = healthListener;
         this.pathSanitizer = pathSanitizer;
-        this.nextSessionSequence = nextSessionSequence;
         this.codec = new DiagnosticsJsonCodec();
         this.rootCauseAnalyzer = new RootCauseAnalyzer();
         this.summaryRenderer = new SummaryMarkdownRenderer(config.timestampZone());
         this.retentionManager = new ArchiveRetentionManager(config, fileSystem, codec);
-        this.faultGapBuffer = new FaultGapBuffer(config.faultBufferCapacity());
         this.directoryTracker = directoryTracker;
 
         enqueueControl(new StartupScanCommand());
@@ -114,83 +120,142 @@ final class DiagnosticsWriteWorker {
         this.workerThread.start();
     }
 
-    boolean enqueueData(WriteCommand command, boolean priorityTail, long sequenceForGap) {
+    boolean enqueueData(WriteCommand command, boolean priorityTail, int protectedSlots) {
         DiagnosticsHealthSnapshot alertSnapshot = null;
         boolean accepted = false;
         queueLock.lock();
         try {
-            if (shutdownRequested) {
-                if (sequenceForGap > 0L) {
-                    faultGapBuffer.recordGap(sequenceForGap);
-                }
-            } else if (healthState == DiagnosticsHealthState.WRITE_FAILED && !priorityTail) {
-                if (sequenceForGap > 0L) {
-                    faultGapBuffer.recordGap(sequenceForGap);
-                }
-            } else {
-                int nextItems = queuedDataItems + 1;
-                long nextBytes = queuedDataBytes + command.estimatedBytes;
-
-                boolean overHardCap = nextItems > config.queueCapacityEvents() || nextBytes > config.maxQueuedBytes();
-                boolean overHighWatermark = nextItems >= config.highWatermarkEvents()
-                    || nextBytes >= config.highWatermarkBytes();
-
-                if (overHardCap) {
-                    if (sequenceForGap > 0L) {
-                        faultGapBuffer.recordGap(sequenceForGap);
-                    }
-                    if (healthState == DiagnosticsHealthState.HEALTHY) {
-                        healthState = DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK;
-                        lastErrorSummary = "Diagnostics queue full; recording gaps into fault buffer";
-                        alertSnapshot = snapshotHealthLocked();
-                    }
-                } else if (overHighWatermark) {
-                    if (healthState == DiagnosticsHealthState.HEALTHY) {
-                        healthState = DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK;
-                        lastErrorSummary = "Diagnostics queue reached high watermark";
-                        alertSnapshot = snapshotHealthLocked();
-                    }
-                    if (priorityTail) {
-                        queue.addLast(command);
-                        queuedDataItems = nextItems;
-                        queuedDataBytes = nextBytes;
-                        notEmpty.signal();
-                        accepted = true;
-                    } else if (sequenceForGap > 0L) {
-                        faultGapBuffer.recordGap(sequenceForGap);
-                    }
-                } else {
-                    queue.addLast(command);
-                    queuedDataItems = nextItems;
-                    queuedDataBytes = nextBytes;
-                    notEmpty.signal();
-                    accepted = true;
-                }
+            if (shutdownRequested || workerStopped) {
+                totalGappedEvents.incrementAndGet();
+                return false;
             }
+            int nextItems = queuedDataItems + 1;
+            long nextBytes = queuedDataBytes + command.estimatedBytes;
+            boolean full = (long) nextItems + protectedSlots > config.queueCapacityEvents()
+                || nextBytes > config.maxQueuedBytes();
+            boolean high = nextItems >= config.highWatermarkEvents() || nextBytes >= config.highWatermarkBytes();
+            boolean diskUnavailable = healthState == DiagnosticsHealthState.WRITE_FAILED && !recoveryDue();
+            if (deferredWorld != null || full || (!priorityTail && (high || diskUnavailable))) {
+                dropDataLocked(command.taskId());
+            } else {
+                queue.addLast(command);
+                queuedDataItems = nextItems;
+                queuedDataBytes = nextBytes;
+                accepted = true;
+            }
+            if ((high || full) && healthState == DiagnosticsHealthState.HEALTHY) {
+                healthState = DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK;
+                lastErrorSummary = full ? "Diagnostics queue full" : "Diagnostics queue reached high watermark";
+                alertSnapshot = snapshotHealthLocked();
+            }
+            notEmpty.signal();
         } finally {
             queueLock.unlock();
         }
-
         if (alertSnapshot != null) {
             notifyHealthListenerSafely(alertSnapshot);
         }
         return accepted;
     }
 
-    void markSessionSequenceBoundary() {
-        faultGapBuffer.markSessionBoundary();
+    private void dropDataLocked(TaskId owner) {
+        totalGappedEvents.incrementAndGet();
+        if (deferredWorld != null) {
+            deferredWorld.missed++;
+            return;
+        }
+        // Each run between accepted commands occupies a single slot without any payload.
+        WriteCommand tail = queue.peekLast();
+        DroppedDataCommand loss;
+        if (tail instanceof DroppedDataCommand) {
+            loss = (DroppedDataCommand) tail;
+        } else {
+            loss = new DroppedDataCommand();
+            queue.addLast(loss);
+            pendingLossBatches++;
+        }
+        loss.add(queuedOpenTasks.contains(owner) ? owner : null, config.faultBufferCapacity());
     }
 
-    void enqueueControl(WriteCommand command) {
+    // Allow room for a loss batch per data command and an independent control budget.
+    // Above this bound, only matching closes, bounded barriers and shutdown can add work.
+    private boolean controlBacklogFull() {
+        return queue.size() >= 2L * config.queueCapacityEvents() + config.faultBufferCapacity();
+    }
+
+    private boolean recoveryDue() {
+        return clock.epochMillis() - lastWriteFailureEpochMillis >= config.writeRecoveryCooldownMs();
+    }
+
+    boolean enqueueControl(WriteCommand command) {
+        DiagnosticsHealthSnapshot alert = null;
         queueLock.lock();
         try {
-            if (shutdownRequested && !(command instanceof FlushCommand)) {
-                return;
+            if (shutdownRequested || workerStopped) {
+                return false;
+            }
+            boolean openWorld = command instanceof OpenWorldSessionCommand;
+            boolean openTask = command instanceof OpenTaskArchiveCommand;
+            if ((openWorld || openTask) && (deferredWorld != null || controlBacklogFull()
+                || (openTask && queuedOpenTasks.size() >= config.queueCapacityEvents()))) {
+                if (openWorld) {
+                    if (deferredWorld == null) {
+                        deferredWorld = new DeferredWorldCommand();
+                        queue.addLast(deferredWorld);
+                    }
+                    deferredWorld.latest = (OpenWorldSessionCommand) command;
+                    deferredWorld.missed = 0L;
+                    queuedSession = deferredWorld.latest.sessionId;
+                    queuedOpenTasks.clear();
+                } else {
+                    dropDataLocked(null); // The synthetic TASK_ARCHIVE_OPENED event is missing.
+                }
+                if (healthState == DiagnosticsHealthState.HEALTHY) {
+                    healthState = DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK;
+                    lastErrorSummary = "Diagnostics archive control backlog full";
+                    alert = snapshotHealthLocked();
+                }
+                notEmpty.signal();
+                return openWorld;
+            }
+            if (command instanceof OpenTaskArchiveCommand) {
+                queuedOpenTasks.add(((OpenTaskArchiveCommand) command).taskId);
+            } else if (command instanceof CloseTaskArchiveCommand) {
+                if (!queuedOpenTasks.remove(((CloseTaskArchiveCommand) command).taskId)) {
+                    return false;
+                }
+            } else if (command instanceof OpenWorldSessionCommand) {
+                queuedSession = ((OpenWorldSessionCommand) command).sessionId;
+                queuedOpenTasks.clear();
+            } else if (command instanceof CloseWorldSessionCommand) {
+                if (!((CloseWorldSessionCommand) command).sessionId.equals(queuedSession)) {
+                    return false;
+                }
+                queuedSession = null;
+                queuedOpenTasks.clear();
+                if (deferredWorld != null) {
+                    deferredWorld.latest = null;
+                    return false;
+                }
+            } else if (command instanceof ProbeRecoveryCommand) {
+                if (probeQueued) {
+                    return false;
+                }
+                probeQueued = true;
+            } else if (command instanceof FlushCommand) {
+                if (pendingFlushes >= config.faultBufferCapacity()) {
+                    return false;
+                }
+                pendingFlushes++;
             }
             queue.addLast(command);
             notEmpty.signal();
+            return true;
         } finally {
             queueLock.unlock();
+            if (alert != null) {
+                notifyHealthListenerSafely(alert);
+            }
         }
     }
 
@@ -203,21 +268,14 @@ final class DiagnosticsWriteWorker {
         }
     }
 
-    int queuedEventsCount() {
-        queueLock.lock();
-        try {
-            return queuedDataItems;
-        } finally {
-            queueLock.unlock();
-        }
-    }
-
     boolean flush(long timeoutMillis) {
         if (workerStopped) {
             return true;
         }
         CountDownLatch latch = new CountDownLatch(1);
-        enqueueControl(new FlushCommand(latch));
+        if (!enqueueControl(new FlushCommand(latch))) {
+            return workerStopped;
+        }
         try {
             return latch.await(Math.max(1L, timeoutMillis), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -249,11 +307,11 @@ final class DiagnosticsWriteWorker {
 
     private DiagnosticsHealthSnapshot snapshotHealthLocked() {
         return new DiagnosticsHealthSnapshot(
-            healthState,
+            shutdownRequested || workerStopped ? DiagnosticsHealthState.WRITE_FAILED : healthState,
             queuedDataItems,
             config.queueCapacityEvents(),
-            faultGapBuffer.totalGappedEvents(),
-            lastErrorSummary);
+            totalGappedEvents.get(),
+            shutdownRequested || workerStopped ? "Diagnostics writer closed" : lastErrorSummary);
     }
 
     private void runLoop() {
@@ -268,6 +326,7 @@ final class DiagnosticsWriteWorker {
                     return;
                 }
                 executeCommandSafely(cmd);
+                recoverLowWatermark();
             }
         } finally {
             workerStopped = true;
@@ -275,7 +334,6 @@ final class DiagnosticsWriteWorker {
     }
 
     private WriteCommand pollNextCommand() {
-        DiagnosticsHealthSnapshot recoveredSnapshot = null;
         WriteCommand cmd;
         queueLock.lock();
         try {
@@ -287,29 +345,62 @@ final class DiagnosticsWriteWorker {
                 }
             }
             cmd = queue.pollFirst();
+            if (cmd instanceof ProbeRecoveryCommand) {
+                probeQueued = false;
+            } else if (cmd instanceof FlushCommand) {
+                pendingFlushes--;
+            } else if (cmd instanceof DeferredWorldCommand) {
+                deferredWorld = null;
+            } else if (cmd instanceof DroppedDataCommand) {
+                pendingLossBatches--;
+            }
             if (cmd != null && cmd.countsTowardDataBudget) {
                 queuedDataItems = Math.max(0, queuedDataItems - 1);
                 queuedDataBytes = Math.max(0L, queuedDataBytes - cmd.estimatedBytes);
-                if (healthState == DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK
-                    && queuedDataItems <= config.lowWatermarkEvents()
-                    && queuedDataBytes <= config.highWatermarkBytes() / 2L) {
-                    healthState = DiagnosticsHealthState.HEALTHY;
-                    lastErrorSummary = "";
-                    recoveredSnapshot = snapshotHealthLocked();
-                }
             }
         } finally {
             queueLock.unlock();
         }
-        if (recoveredSnapshot != null) {
-            notifyHealthListenerSafely(recoveredSnapshot);
-        }
         return cmd;
+    }
+
+    private void recoverLowWatermark() {
+        if (healthState != DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK) {
+            return;
+        }
+        DiagnosticsHealthSnapshot recovered = null;
+        queueLock.lock();
+        try {
+            if (pendingLossBatches == 0 && deferredWorld == null && !controlBacklogFull()
+                && queuedDataItems <= config.lowWatermarkEvents()
+                && queuedDataBytes <= config.highWatermarkBytes() / 2L) {
+                healthState = DiagnosticsHealthState.HEALTHY;
+                lastErrorSummary = "";
+                recovered = snapshotHealthLocked();
+            }
+        } finally {
+            queueLock.unlock();
+        }
+        if (recovered != null) {
+            notifyHealthListenerSafely(recovered);
+        }
     }
 
     private void executeCommandSafely(WriteCommand cmd) {
         try {
-            if (cmd instanceof StartupScanCommand) {
+            if (cmd.countsTowardDataBudget) {
+                // A successful probe may itself append notices before this record.
+                if (healthState == DiagnosticsHealthState.WRITE_FAILED && recoveryDue()) {
+                    attemptRecovery();
+                }
+                cmd.gapSequenceNumber = ++sessionSequence;
+            }
+            if (cmd instanceof DroppedDataCommand) {
+                handleDroppedData((DroppedDataCommand) cmd);
+                writePendingGapRecoveryIfNeeded();
+            } else if (cmd instanceof DeferredWorldCommand) {
+                handleDeferredWorld((DeferredWorldCommand) cmd);
+            } else if (cmd instanceof StartupScanCommand) {
                 handleStartupScan();
             } else if (cmd instanceof OpenWorldSessionCommand) {
                 handleOpenWorldSession((OpenWorldSessionCommand) cmd);
@@ -326,17 +417,15 @@ final class DiagnosticsWriteWorker {
             } else if (cmd instanceof ProbeRecoveryCommand) {
                 handleProbeRecovery();
             } else if (cmd instanceof FlushCommand) {
-                flushOpenWritersQuietly();
-                ((FlushCommand) cmd).latch.countDown();
+                writePendingGapRecoveryIfNeeded();
+                flushOpenWriters();
             }
         } catch (IOException ioe) {
-            onDiskWriteFailure(ioe, cmd.gapSequenceNumber, null);
-            if (cmd instanceof FlushCommand) {
-                ((FlushCommand) cmd).latch.countDown();
-            }
+            onDiskWriteFailure(ioe, cmd.gapSequenceNumber, activeTaskArchives.get(cmd.taskId()));
         } catch (RuntimeException re) {
             onDiskWriteFailure(new IOException("Unexpected diagnostics writer error: " + re.getMessage(), re),
-                cmd.gapSequenceNumber, null);
+                cmd.gapSequenceNumber, activeTaskArchives.get(cmd.taskId()));
+        } finally {
             if (cmd instanceof FlushCommand) {
                 ((FlushCommand) cmd).latch.countDown();
             }
@@ -416,11 +505,28 @@ final class DiagnosticsWriteWorker {
         }
     }
 
+    private void handleDeferredWorld(DeferredWorldCommand deferred) throws IOException {
+        if (activeWorldArchive != null) {
+            handleCloseWorldSession(new CloseWorldSessionCommand(null, "REPLACED_BY_NEW_SESSION", clock.epochMillis()));
+        }
+        if (deferred.latest != null) {
+            handleOpenWorldSession(deferred.latest);
+            if (deferred.missed > 0L) {
+                activeWorldArchive.recordMissingRange(1L, deferred.missed);
+                sessionSequence = deferred.missed;
+                writePendingGapRecoveryIfNeeded();
+            }
+        }
+    }
+
     private void handleOpenWorldSession(OpenWorldSessionCommand cmd) throws IOException {
         if (activeWorldArchive != null) {
+            writePendingGapRecoveryIfNeeded();
+            markUnfinishedTasks(cmd.epochMillis);
             finalizeArchive(activeWorldArchive, "REPLACED_BY_NEW_SESSION", cmd.epochMillis, null, null, null);
             activeWorldArchive = null;
         }
+        sessionSequence = 0L;
         Path resolvedDir = resolveUniqueFreshDirectory(cmd.plannedDirectory);
         directoryTracker.updateWorldSessionDirectory(cmd.sessionId, resolvedDir);
 
@@ -432,7 +538,8 @@ final class DiagnosticsWriteWorker {
             "",
             cmd.epochMillis,
             resolvedDir,
-            false);
+            false,
+            config.faultBufferCapacity());
         activeWorldArchive = meta;
 
         if (!ensureWritableOrRecordGap(0L, meta)) {
@@ -454,6 +561,7 @@ final class DiagnosticsWriteWorker {
             return;
         }
         writePendingGapRecoveryIfNeeded();
+        markUnfinishedTasks(cmd.epochMillis);
         ArchiveMetadata closing = activeWorldArchive;
         activeWorldArchive = null;
         finalizeArchive(closing, cmd.reason, cmd.epochMillis, null, null, null);
@@ -473,7 +581,8 @@ final class DiagnosticsWriteWorker {
             cmd.title,
             cmd.epochMillis,
             resolvedDir,
-            true);
+            true,
+            config.faultBufferCapacity());
         activeTaskArchives.put(cmd.taskId, meta);
 
         if (!ensureWritableOrRecordGap(0L, meta)) {
@@ -524,24 +633,22 @@ final class DiagnosticsWriteWorker {
             return;
         }
 
-        if (!ensureWritableOrRecordGap(cmd.authoritativeSequence, target)) {
+        if (!ensureWritableOrRecordGap(cmd.gapSequenceNumber, target)) {
             return;
         }
 
-        writePendingGapRecoveryIfNeeded();
-
-        long archiveSeq = target.nextArchiveSequence();
+        long archiveSeq = target.eventCount() + 1L;
         String jsonLine = codec.encodeEventLine(
             event,
-            cmd.authoritativeSequence,
+            cmd.gapSequenceNumber,
             archiveSeq,
             lateReceiptForSealedTask);
 
         try {
             appendLineToArchive(target, jsonLine);
-            target.trackEventForSummary(event, cmd.authoritativeSequence);
+            target.trackEventForSummary(event, cmd.gapSequenceNumber);
         } catch (IOException ioe) {
-            onDiskWriteFailure(ioe, cmd.authoritativeSequence, target);
+            onDiskWriteFailure(ioe, cmd.gapSequenceNumber, target);
         }
     }
 
@@ -561,8 +668,6 @@ final class DiagnosticsWriteWorker {
         if (!ensureWritableOrRecordGap(cmd.gapSequenceNumber, target)) {
             return;
         }
-
-        writePendingGapRecoveryIfNeeded();
 
         String safeSnapshotName = pathSanitizer.sanitizeIdForFilename(snapshot.snapshotId(), "snapshot");
         Path snapshotsDir = target.directory().resolve(SNAPSHOTS_DIR);
@@ -598,67 +703,118 @@ final class DiagnosticsWriteWorker {
         }
     }
 
-    private void handleProbeRecovery() {
-        if (healthState != DiagnosticsHealthState.WRITE_FAILED) {
-            return;
+    private void handleDroppedData(DroppedDataCommand cmd) {
+        long offset = sessionSequence;
+        sessionSequence += cmd.count;
+        if (activeWorldArchive != null) {
+            activeWorldArchive.recordMissingRange(offset + 1L, sessionSequence);
         }
-        attemptRecovery(true);
+        for (Map.Entry<TaskId, FaultGapBuffer> entry : cmd.byTask.entrySet()) {
+            ArchiveMetadata task = activeTaskArchives.get(entry.getKey());
+            if (task != null) {
+                FaultGapBuffer missing = entry.getValue();
+                task.markGap(missing.count());
+                missing.appendTo(task.pendingGaps(), offset);
+            }
+        }
+    }
+
+    private void handleProbeRecovery() {
+        if (healthState == DiagnosticsHealthState.WRITE_FAILED) {
+            attemptRecovery();
+        }
     }
 
     private void handleShutdown(ShutdownCommand cmd) {
         try {
-            flushOpenWritersQuietly();
-            closeAllWritersQuietly();
+            writePendingGapRecoveryIfNeeded();
+            long now = clock.epochMillis();
+            markUnfinishedTasks(now);
+            if (activeWorldArchive != null) {
+                finalizeArchive(activeWorldArchive, "PROCESS_SHUTDOWN", now, null, null, null);
+            }
         } finally {
+            closeAllWritersQuietly();
             cmd.doneLatch.countDown();
         }
+    }
+
+    // The process may exit before a normal disconnect. An unfinished task has no known outcome.
+    private void markUnfinishedTasks(long now) {
+        for (ArchiveMetadata task : activeTaskArchives.values()) {
+            if (healthState == DiagnosticsHealthState.WRITE_FAILED) {
+                closeWriterQuietly(task);
+                continue; // Keep OPEN for the next startup scan.
+            }
+            try {
+                closeWriter(task);
+                String status = codec.encodeArchiveStatus(
+                    "INCOMPLETE", task.archiveType(), task.entityId(), task.parentSessionId(),
+                    task.openedAtEpochMillis(), Long.valueOf(now), task.eventCount(), task.gappedEventsCount(),
+                    "", true, true, "SESSION_ENDED_WITH_ACTIVE_TASK");
+                fileSystem.writeBytes(task.directory().resolve(SUMMARY_FILE),
+                    summaryRenderer.renderInterruptedBanner(task.entityId(), now).getBytes(StandardCharsets.UTF_8));
+                fileSystem.writeBytes(task.directory().resolve(ArchiveRetentionManager.STATUS_FILE_NAME),
+                    status.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ioe) {
+                onDiskWriteFailure(ioe, 0L, task);
+            }
+        }
+        activeTaskArchives.clear();
     }
 
     private boolean ensureWritableOrRecordGap(long sequenceNumber, ArchiveMetadata affectedArchive) {
         if (healthState != DiagnosticsHealthState.WRITE_FAILED) {
             return true;
         }
-        long now = clock.epochMillis();
-        boolean cooldownElapsed = (now - lastWriteFailureEpochMillis) >= config.writeRecoveryCooldownMs();
-        if (cooldownElapsed && attemptRecovery(false)) {
+        if (sequenceNumber == 0L && recoveryDue() && attemptRecovery()) {
             return true;
         }
-        if (sequenceNumber > 0L) {
-            faultGapBuffer.recordGap(sequenceNumber);
-        }
-        if (affectedArchive != null) {
-            affectedArchive.markGap(1L);
-        }
+        recordWriteLoss(sequenceNumber, affectedArchive);
         return false;
     }
 
-    private boolean attemptRecovery(boolean forceProbe) {
-        if (!forceProbe && healthState != DiagnosticsHealthState.WRITE_FAILED) {
-            return true;
+    private void recordWriteLoss(long sequence, ArchiveMetadata archive) {
+        if (sequence > 0L) {
+            totalGappedEvents.incrementAndGet();
+            if (activeWorldArchive != null) {
+                activeWorldArchive.recordMissingRange(sequence, sequence);
+            }
+            if (archive != null && archive != activeWorldArchive) {
+                archive.recordMissingRange(sequence, sequence);
+            }
+        } else if (archive != null) {
+            archive.markIncomplete();
         }
-        ArchiveMetadata probeArchive = activeWorldArchive;
-        if (probeArchive == null && !activeTaskArchives.isEmpty()) {
-            probeArchive = activeTaskArchives.values().iterator().next();
+    }
+
+    private boolean attemptRecovery() {
+        ArchiveMetadata probe = activeWorldArchive;
+        if (probe == null && !activeTaskArchives.isEmpty()) {
+            probe = activeTaskArchives.values().iterator().next();
+        }
+        if (probe == null) {
+            // A directory that already exists is not evidence that a timeline can be written.
+            return false;
         }
         try {
-            if (probeArchive != null) {
-                fileSystem.createDirectories(probeArchive.directory());
-                fileSystem.createDirectories(probeArchive.directory().resolve(SNAPSHOTS_DIR));
-                writeOpenStatusMarker(probeArchive);
-                openTimelineWriter(probeArchive);
-            } else {
-                fileSystem.createDirectories(config.rootDirectory());
-            }
+            fileSystem.createDirectories(probe.directory().resolve(SNAPSHOTS_DIR));
+            writeOpenStatusMarker(probe);
+            openTimelineWriter(probe);
         } catch (IOException ioe) {
-            lastWriteFailureEpochMillis = clock.epochMillis();
+            onDiskWriteFailure(ioe, 0L, probe);
             return false;
         }
 
-        String previousError = lastErrorSummary;
+        // Keep G02/G07 closed for the entire probe, including the actual timeline writes.
+        if (!writeGapRecoveryNotices(lastErrorSummary)) {
+            return false;
+        }
         DiagnosticsHealthSnapshot recoveredSnapshot;
         queueLock.lock();
         try {
-            if (queuedDataItems >= config.highWatermarkEvents() || queuedDataBytes >= config.highWatermarkBytes()) {
+            if (pendingLossBatches != 0 || deferredWorld != null || controlBacklogFull()
+                || queuedDataItems >= config.highWatermarkEvents() || queuedDataBytes >= config.highWatermarkBytes()) {
                 healthState = DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK;
                 lastErrorSummary = "Disk recovered but queue still at high watermark";
             } else {
@@ -669,67 +825,68 @@ final class DiagnosticsWriteWorker {
         } finally {
             queueLock.unlock();
         }
-
-        writeGapRecoveryNotice(previousError);
         notifyHealthListenerSafely(recoveredSnapshot);
         return true;
     }
 
     private void writePendingGapRecoveryIfNeeded() {
-        if (!faultGapBuffer.hasPendingIntervals() || healthState == DiagnosticsHealthState.WRITE_FAILED) {
-            return;
+        if (healthState != DiagnosticsHealthState.WRITE_FAILED) {
+            writeGapRecoveryNotices(lastErrorSummary);
         }
-        writeGapRecoveryNotice(lastErrorSummary);
     }
 
-    private void writeGapRecoveryNotice(String previousError) {
-        FaultGapBuffer.DrainResult drained = faultGapBuffer.drainPendingIntervals();
-        if (drained.intervals().isEmpty()) {
-            return;
+    private boolean writeGapRecoveryNotices(String previousError) {
+        if (activeWorldArchive != null && !writeGapRecoveryNotice(activeWorldArchive, previousError)) {
+            return false;
         }
-        String formattedIntervals = FaultGapBuffer.formatIntervals(drained.intervals());
+        for (ArchiveMetadata task : activeTaskArchives.values()) {
+            if (!writeGapRecoveryNotice(task, previousError)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean writeGapRecoveryNotice(ArchiveMetadata archive, String previousError) {
+        FaultGapBuffer gaps = archive.pendingGaps();
+        if (!gaps.hasPendingIntervals()) {
+            return true;
+        }
         Map<String, String> details = new LinkedHashMap<String, String>();
-        details.put("gapIntervals", formattedIntervals);
-        details.put("cumulativeGappedEvents", Long.toString(drained.cumulativeGappedEvents()));
-        details.put("overflowedIntervalMerges", Long.toString(drained.overflowedMerges()));
+        details.put("gapIntervals", gaps.formatIntervals());
+        details.put("gapIntervalsEstimated", Boolean.toString(gaps.overflowedMerges() > 0L));
+        details.put("cumulativeGappedEvents", Long.toString(archive.gappedEventsCount()));
+        details.put("overflowedIntervalMerges", Long.toString(gaps.overflowedMerges()));
         details.put("autoResumeOldTasks", "false");
         if (previousError != null && !previousError.isEmpty()) {
             details.put("previousError", previousError);
         }
-
-        DiagnosticsEvent recoveryEvent = DiagnosticsEvent.builder(
-            "diag-gap-recovery-" + clock.epochMillis(),
-            "platform-diagnostics",
-            DiagCategory.DIAGNOSTICS_HEALTH,
-            DiagSeverity.WARN)
+        boolean task = !archive.parentSessionId().isEmpty();
+        String sessionId = task ? archive.parentSessionId() : archive.entityId();
+        long seq = sessionSequence + 1L;
+        DiagnosticsEvent.Builder event = DiagnosticsEvent.builder(
+            "diag-gap-recovery-" + sessionId + "-" + seq,
+            "platform-diagnostics", DiagCategory.DIAGNOSTICS_HEALTH, DiagSeverity.WARN)
             .epochMillis(clock.epochMillis())
             .monotonicNanos(clock.monotonicNanos())
+            .sessionId(new SessionId(sessionId))
             .reasonCode("DIAGNOSTICS_GAP_RECONCILED")
-            .message("黑匣子记录恢复，已补记缺失序号区间，不自动续跑旧任务")
-            .details(details)
-            .build();
-
-        if (activeWorldArchive != null) {
-            try {
-                long authoritativeSeq = nextSessionSequence.getAsLong();
-                long archiveSeq = activeWorldArchive.nextArchiveSequence();
-                String line = codec.encodeEventLine(recoveryEvent, authoritativeSeq, archiveSeq, false);
-                appendLineToArchive(activeWorldArchive, line);
-            } catch (IOException ioe) {
-                onDiskWriteFailure(ioe, 0L, activeWorldArchive);
-            }
+            .message(gaps.overflowedMerges() > 0L
+                ? "黑匣子已补记缺口，缓冲区满，合并区间为估算范围，不自动续跑旧任务"
+                : "黑匣子记录恢复，已补记缺失序号区间，不自动续跑旧任务")
+            .details(details);
+        if (task) {
+            event.taskId(new TaskId(archive.entityId()));
         }
-        for (ArchiveMetadata taskArchive : activeTaskArchives.values()) {
-            if (taskArchive.hasGaps()) {
-                try {
-                    long authoritativeSeq = nextSessionSequence.getAsLong();
-                    long archiveSeq = taskArchive.nextArchiveSequence();
-                    String line = codec.encodeEventLine(recoveryEvent, authoritativeSeq, archiveSeq, false);
-                    appendLineToArchive(taskArchive, line);
-                } catch (IOException ioe) {
-                    onDiskWriteFailure(ioe, 0L, taskArchive);
-                }
-            }
+        try {
+            String line = codec.encodeEventLine(event.build(), seq, archive.eventCount() + 1L, false);
+            appendLineToArchive(archive, line);
+            sessionSequence = seq;
+            gaps.acknowledge();
+            return true;
+        } catch (IOException ioe) {
+            onDiskWriteFailure(ioe, 0L, archive);
+            return false;
         }
     }
 
@@ -740,12 +897,12 @@ final class DiagnosticsWriteWorker {
         TaskState terminalState,
         String rootCauseCode,
         String summaryText) {
-        closeWriterQuietly(meta);
         if (healthState == DiagnosticsHealthState.WRITE_FAILED) {
-            meta.markGap(1L);
+            closeWriterQuietly(meta);
             return;
         }
         try {
+            closeWriter(meta);
             fileSystem.createDirectories(meta.directory());
             boolean hasGaps = meta.hasGaps();
             String gapSummary = hasGaps ? ("gappedEvents=" + meta.gappedEventsCount()) : "";
@@ -831,6 +988,7 @@ final class DiagnosticsWriteWorker {
         writer.write(jsonLine);
         writer.write('\n');
         writer.flush();
+        meta.eventWritten();
     }
 
     private Path resolveUniqueFreshDirectory(Path plannedDirectory) {
@@ -871,23 +1029,7 @@ final class DiagnosticsWriteWorker {
     }
 
     private void onDiskWriteFailure(IOException ioe, long failedSequence, ArchiveMetadata affectedArchive) {
-        if (failedSequence > 0L) {
-            faultGapBuffer.recordGap(failedSequence);
-        }
-        if (affectedArchive != null) {
-            affectedArchive.markGap(1L);
-            closeWriterQuietly(affectedArchive);
-        } else {
-            if (activeWorldArchive != null) {
-                activeWorldArchive.markGap(1L);
-                closeWriterQuietly(activeWorldArchive);
-            }
-            for (ArchiveMetadata taskMeta : activeTaskArchives.values()) {
-                taskMeta.markGap(1L);
-                closeWriterQuietly(taskMeta);
-            }
-        }
-
+        recordWriteLoss(failedSequence, affectedArchive);
         lastWriteFailureEpochMillis = clock.epochMillis();
         String errMsg = ioe.getMessage() == null || ioe.getMessage().trim().isEmpty()
             ? ioe.getClass().getSimpleName()
@@ -908,6 +1050,12 @@ final class DiagnosticsWriteWorker {
         if (alertSnapshot != null) {
             notifyHealthListenerSafely(alertSnapshot);
         }
+        // Gate checks must see the failure even if closing the failed stream stalls.
+        if (affectedArchive != null) {
+            closeWriterQuietly(affectedArchive);
+        } else {
+            closeAllWritersQuietly();
+        }
     }
 
     private void notifyHealthListenerSafely(DiagnosticsHealthSnapshot snapshot) {
@@ -918,20 +1066,28 @@ final class DiagnosticsWriteWorker {
         }
     }
 
-    private void flushOpenWritersQuietly() {
-        flushWriterQuietly(activeWorldArchive);
-        for (ArchiveMetadata taskMeta : activeTaskArchives.values()) {
-            flushWriterQuietly(taskMeta);
+    private void flushOpenWriters() {
+        flushWriter(activeWorldArchive);
+        for (ArchiveMetadata task : activeTaskArchives.values()) {
+            flushWriter(task);
         }
     }
 
-    private void flushWriterQuietly(ArchiveMetadata meta) {
+    private void flushWriter(ArchiveMetadata meta) {
         if (meta != null && meta.timelineWriter() != null) {
             try {
                 meta.timelineWriter().flush();
-            } catch (IOException ignored) {
-                // handled on next write
+            } catch (IOException ioe) {
+                onDiskWriteFailure(ioe, 0L, meta);
             }
+        }
+    }
+
+    private void closeWriter(ArchiveMetadata meta) throws IOException {
+        BufferedWriter writer = meta.timelineWriter();
+        if (writer != null) {
+            meta.setTimelineWriter(null);
+            writer.close();
         }
     }
 
@@ -943,18 +1099,12 @@ final class DiagnosticsWriteWorker {
     }
 
     private void closeWriterQuietly(ArchiveMetadata meta) {
-        if (meta != null && meta.timelineWriter() != null) {
+        if (meta != null) {
             try {
-                meta.timelineWriter().flush();
+                closeWriter(meta);
             } catch (IOException ignored) {
-                // best effort
+                // Only for cleanup after a reported writer failure; leave the OPEN marker intact.
             }
-            try {
-                meta.timelineWriter().close();
-            } catch (IOException ignored) {
-                // best effort
-            }
-            meta.setTimelineWriter(null);
         }
     }
 
@@ -999,19 +1149,33 @@ final class DiagnosticsWriteWorker {
 
         final boolean countsTowardDataBudget;
         final long estimatedBytes;
-        final long gapSequenceNumber;
+        long gapSequenceNumber;
 
-        WriteCommand(boolean countsTowardDataBudget, long estimatedBytes, long gapSequenceNumber) {
+        TaskId taskId() {
+            return null;
+        }
+
+        WriteCommand(boolean countsTowardDataBudget, long estimatedBytes) {
             this.countsTowardDataBudget = countsTowardDataBudget;
             this.estimatedBytes = Math.max(0L, estimatedBytes);
-            this.gapSequenceNumber = gapSequenceNumber;
         }
     }
 
     static final class StartupScanCommand extends WriteCommand {
 
         StartupScanCommand() {
-            super(false, 0L, 0L);
+            super(false, 0L);
+        }
+    }
+
+    // During extreme lifecycle churn retain one pending world, never append its data to
+    // the previous world. The queue lock hands off the latest identity and its own losses.
+    private static final class DeferredWorldCommand extends WriteCommand {
+        private OpenWorldSessionCommand latest;
+        private long missed;
+
+        DeferredWorldCommand() {
+            super(false, 0L);
         }
     }
 
@@ -1022,7 +1186,7 @@ final class DiagnosticsWriteWorker {
         final Path plannedDirectory;
 
         OpenWorldSessionCommand(SessionId sessionId, long epochMillis, Path plannedDirectory) {
-            super(false, 0L, 0L);
+            super(false, 0L);
             this.sessionId = sessionId;
             this.epochMillis = epochMillis;
             this.plannedDirectory = plannedDirectory;
@@ -1036,7 +1200,7 @@ final class DiagnosticsWriteWorker {
         final long epochMillis;
 
         CloseWorldSessionCommand(SessionId sessionId, String reason, long epochMillis) {
-            super(false, 0L, 0L);
+            super(false, 0L);
             this.sessionId = sessionId;
             this.reason = reason;
             this.epochMillis = epochMillis;
@@ -1059,7 +1223,7 @@ final class DiagnosticsWriteWorker {
             String title,
             long epochMillis,
             Path plannedDirectory) {
-            super(false, 0L, 0L);
+            super(false, 0L);
             this.taskId = taskId;
             this.sessionId = sessionId;
             this.pluginId = pluginId;
@@ -1083,7 +1247,7 @@ final class DiagnosticsWriteWorker {
             String rootCauseCode,
             String summaryText,
             long epochMillis) {
-            super(false, 0L, 0L);
+            super(false, 0L);
             this.taskId = taskId;
             this.terminalState = terminalState;
             this.rootCauseCode = rootCauseCode;
@@ -1095,12 +1259,15 @@ final class DiagnosticsWriteWorker {
     static final class RecordEventCommand extends WriteCommand {
 
         final DiagnosticsEvent event;
-        final long authoritativeSequence;
 
-        RecordEventCommand(DiagnosticsEvent event, long authoritativeSequence, long estimatedBytes) {
-            super(true, estimatedBytes, authoritativeSequence);
+        RecordEventCommand(DiagnosticsEvent event, long estimatedBytes) {
+            super(true, estimatedBytes);
             this.event = event;
-            this.authoritativeSequence = authoritativeSequence;
+        }
+
+        @Override
+        TaskId taskId() {
+            return event.taskId().orElse(null);
         }
     }
 
@@ -1118,21 +1285,44 @@ final class DiagnosticsWriteWorker {
             String effectiveReusedTopologyId,
             boolean softBudgetExceeded,
             boolean effectiveDegradedSampling,
-            long estimatedBytes,
-            long gapSequenceNumber) {
-            super(true, estimatedBytes, gapSequenceNumber);
+            long estimatedBytes) {
+            super(true, estimatedBytes);
             this.snapshot = snapshot;
             this.topologyThrottled = topologyThrottled;
             this.effectiveReusedTopologyId = effectiveReusedTopologyId;
             this.softBudgetExceeded = softBudgetExceeded;
             this.effectiveDegradedSampling = effectiveDegradedSampling;
         }
+
+        @Override
+        TaskId taskId() {
+            return snapshot.taskId().orElse(null);
+        }
+    }
+
+    // Adjacent losses occupy one FIFO slot. Only currently open tasks can allocate an interval
+    // buffer. Within the batch, offsets are relative to the writer's sequence at dequeue time.
+    private static final class DroppedDataCommand extends WriteCommand {
+
+        private long count;
+        private final Map<TaskId, FaultGapBuffer> byTask = new HashMap<TaskId, FaultGapBuffer>();
+
+        DroppedDataCommand() {
+            super(false, 0L);
+        }
+
+        void add(TaskId owner, int capacity) {
+            count++;
+            if (owner != null) {
+                byTask.computeIfAbsent(owner, id -> new FaultGapBuffer(capacity)).recordRange(count, count);
+            }
+        }
     }
 
     static final class ProbeRecoveryCommand extends WriteCommand {
 
         ProbeRecoveryCommand() {
-            super(false, 0L, 0L);
+            super(false, 0L);
         }
     }
 
@@ -1141,7 +1331,7 @@ final class DiagnosticsWriteWorker {
         final CountDownLatch latch;
 
         FlushCommand(CountDownLatch latch) {
-            super(false, 0L, 0L);
+            super(false, 0L);
             this.latch = latch;
         }
     }
@@ -1151,7 +1341,7 @@ final class DiagnosticsWriteWorker {
         final CountDownLatch doneLatch;
 
         ShutdownCommand(CountDownLatch doneLatch) {
-            super(false, 0L, 0L);
+            super(false, 0L);
             this.doneLatch = doneLatch;
         }
     }

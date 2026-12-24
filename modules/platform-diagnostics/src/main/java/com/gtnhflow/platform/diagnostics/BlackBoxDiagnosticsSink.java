@@ -13,7 +13,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
@@ -60,7 +59,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
     private final SnapshotThrottleTracker throttleTracker;
     private final DiagnosticsWriteWorker worker;
 
-    private final AtomicLong sessionSequence = new AtomicLong(0L);
     private final AtomicInteger totalReservedEvents = new AtomicInteger(0);
     private final ConcurrentHashMap<ActionId, Integer> activeReservations = new ConcurrentHashMap<ActionId, Integer>();
     private final ConcurrentHashMap<TaskId, Path> taskArchivePaths = new ConcurrentHashMap<TaskId, Path>();
@@ -119,7 +117,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
             clock,
             listener,
             pathSanitizer,
-            sessionSequence::incrementAndGet,
             tracker);
     }
 
@@ -141,8 +138,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
         Path plannedDir = planArchiveDirectory("world-sessions", sessionId.value(), epochMillis);
         this.activeSessionId = sessionId;
         this.activeWorldDirectory = plannedDir;
-        sessionSequence.set(0L);
-        worker.markSessionSequenceBoundary();
         worker.enqueueControl(new DiagnosticsWriteWorker.OpenWorldSessionCommand(sessionId, epochMillis, plannedDir));
 
         Map<String, String> details = new LinkedHashMap<String, String>();
@@ -197,13 +192,16 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
         Path plannedDir = planArchiveDirectory("sessions", taskId.value(), epochMillis);
         taskArchivePaths.put(taskId, plannedDir);
 
-        worker.enqueueControl(new DiagnosticsWriteWorker.OpenTaskArchiveCommand(
+        if (!worker.enqueueControl(new DiagnosticsWriteWorker.OpenTaskArchiveCommand(
             taskId,
             sessionId,
             safePlugin,
             safeTitle,
             epochMillis,
-            plannedDir));
+            plannedDir))) {
+            taskArchivePaths.remove(taskId, plannedDir);
+            return;
+        }
 
         Map<String, String> details = new LinkedHashMap<String, String>();
         details.put("pluginId", safePlugin);
@@ -253,7 +251,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
     @Override
     public void submitSnapshot(FieldSnapshotRequest snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
-        long seq = sessionSequence.incrementAndGet();
 
         boolean topologyThrottled = false;
         String effectiveReusedTopologyId = snapshot.reusedTopologySnapshotId().orElse(null);
@@ -269,11 +266,6 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
             if (reusable.isPresent()) {
                 topologyThrottled = true;
                 effectiveReusedTopologyId = reusable.get();
-            } else if (snapshot.topology().isPresent()) {
-                throttleTracker.recordTopologyCapture(
-                    target,
-                    snapshot.snapshotId(),
-                    snapshot.stamp().capturedAtMonotonicNanos());
             }
         }
 
@@ -281,19 +273,23 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
         boolean effectiveDegraded = snapshot.degradedSampling() || softBudgetExceeded;
         long estimatedBytes = estimateSnapshotBytes(snapshot, topologyThrottled);
 
-        worker.enqueueData(
+        boolean accepted = worker.enqueueData(
             new DiagnosticsWriteWorker.WriteSnapshotCommand(
                 snapshot,
                 topologyThrottled,
                 effectiveReusedTopologyId,
                 softBudgetExceeded,
                 effectiveDegraded,
-                estimatedBytes,
-                seq),
+                estimatedBytes),
             false,
-            seq);
+            totalReservedEvents.get() + 1);
 
-        if (softBudgetExceeded || effectiveDegraded) {
+        if (accepted && !topologyThrottled && snapshot.targetRef().isPresent() && snapshot.topology().isPresent()
+            && !snapshot.metadata().containsKey("supplementSliceIndex")) {
+            throttleTracker.recordTopologyCapture(
+                snapshot.targetRef().get(), snapshot.snapshotId(), snapshot.stamp().capturedAtMonotonicNanos());
+        }
+        if (accepted && (softBudgetExceeded || effectiveDegraded)) {
             emitSoftBudgetDegradedEvent(snapshot, softBudgetExceeded, effectiveDegraded);
         }
     }
@@ -316,7 +312,7 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
         if (activeReservations.containsKey(actionId)) {
             return false;
         }
-        int projected = currentHealth.queuedEvents() + totalReservedEvents.get() + estimatedEvents;
+        long projected = (long) currentHealth.queuedEvents() + totalReservedEvents.get() + estimatedEvents;
         if (projected > config.highWatermarkEvents()) {
             return false;
         }
@@ -422,20 +418,16 @@ public final class BlackBoxDiagnosticsSink implements DiagnosticsSink, SessionLi
     }
 
     private void recordInternal(DiagnosticsEvent event, boolean priority) {
-        // Always allocate authoritative session-scoped monotonic sequence inside the sink so
-        // external caller sequence numbers never collide with internal black-box events or
-        // corrupt FaultGapBuffer intervals.
-        long authoritativeSeq = sessionSequence.incrementAndGet();
-
-        if (event.actionId().isPresent()) {
+        boolean reserved = event.actionId().isPresent() && activeReservations.containsKey(event.actionId().get());
+        if (reserved) {
             consumeReservationIfPresent(event.actionId().get());
         }
 
+        // Unrelated traffic cannot consume outstanding result slots or the last emergency slot.
+        boolean critical = event.severity() == DiagSeverity.CRITICAL || event.reasonCode().contains("EMERGENCY_STOP");
+        int protectedSlots = totalReservedEvents.get() + (reserved || critical ? 0 : 1);
         long estimatedBytes = estimateEventBytes(event);
-        worker.enqueueData(
-            new DiagnosticsWriteWorker.RecordEventCommand(event, authoritativeSeq, estimatedBytes),
-            priority,
-            authoritativeSeq);
+        worker.enqueueData(new DiagnosticsWriteWorker.RecordEventCommand(event, estimatedBytes), priority, protectedSlots);
     }
 
     private boolean isPriorityEvent(DiagnosticsEvent event) {

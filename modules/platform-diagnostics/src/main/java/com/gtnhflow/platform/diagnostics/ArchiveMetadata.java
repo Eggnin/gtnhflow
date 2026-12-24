@@ -25,6 +25,7 @@ final class ArchiveMetadata {
     private long eventCount;
     private long gappedEventsCount;
     private boolean hasGaps;
+    private final FaultGapBuffer pendingGaps;
     private final List<DiagnosticsEvent> recordedEventsForSummary;
     private final Map<String, Long> authoritativeSequencesByEventId;
     private final List<String> snapshotSummaries;
@@ -37,7 +38,8 @@ final class ArchiveMetadata {
         String title,
         long openedAtEpochMillis,
         Path directory,
-        boolean retainEventsForSummary) {
+        boolean retainEventsForSummary,
+        int faultBufferCapacity) {
         this.archiveType = archiveType;
         this.entityId = entityId;
         this.parentSessionId = parentSessionId == null ? "" : parentSessionId;
@@ -45,6 +47,7 @@ final class ArchiveMetadata {
         this.title = title == null ? "" : title;
         this.openedAtEpochMillis = openedAtEpochMillis;
         this.directory = directory;
+        this.pendingGaps = new FaultGapBuffer(faultBufferCapacity);
         this.recordedEventsForSummary = retainEventsForSummary ? new ArrayList<DiagnosticsEvent>() : null;
         this.authoritativeSequencesByEventId = retainEventsForSummary ? new HashMap<String, Long>() : null;
         this.snapshotSummaries = new ArrayList<String>();
@@ -90,9 +93,8 @@ final class ArchiveMetadata {
         this.timelineWriter = writer;
     }
 
-    long nextArchiveSequence() {
+    void eventWritten() {
         eventCount++;
-        return eventCount;
     }
 
     long eventCount() {
@@ -100,8 +102,21 @@ final class ArchiveMetadata {
     }
 
     void markGap(long additionalGaps) {
+        markIncomplete();
+        gappedEventsCount += additionalGaps;
+    }
+
+    void markIncomplete() {
         hasGaps = true;
-        gappedEventsCount += Math.max(1L, additionalGaps);
+    }
+
+    void recordMissingRange(long first, long last) {
+        markGap(last - first + 1L);
+        pendingGaps.recordRange(first, last);
+    }
+
+    FaultGapBuffer pendingGaps() {
+        return pendingGaps;
     }
 
     boolean hasGaps() {
