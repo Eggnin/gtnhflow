@@ -1,8 +1,11 @@
 package com.gtnhflow.api.internal.hook;
 
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+
 /**
- * Restricted mixin forwarding hook implemented by {@code platform-motor} for silent container
- * session verification and transaction confirmation receipts.
+ * Restricted hook for container session verification and transaction receipts.
+ * The optional observation callbacks are for local diagnostics only. They cannot authorize
+ * an action, establish window ownership or confirm an outcome.
  */
 public interface ContainerWindowHook {
 
@@ -11,4 +14,16 @@ public interface ContainerWindowHook {
     void onWindowClosed(int windowId, long closedAtMonotonicNanos);
 
     void onTransactionConfirmed(int windowId, short actionNumber, boolean accepted, long receivedAtMonotonicNanos);
+
+    default void onBlockUseObserved(BlockPos3 position, int face, long monotonicNanos) {}
+
+    default void onWindowIdObserved(int windowId, int windowType, int containerSlots, long monotonicNanos) {}
+
+    default void onWindowItemsObserved(int windowId, WindowItemCounts counts, long monotonicNanos) {}
+
+    /** The count uses the same encoding as {@link WindowItemCounts}. */
+    default void onSlotUpdateObserved(int windowId, int slotIndex, int count, long monotonicNanos) {}
+
+    default void onWindowClickObserved(int windowId, int slotIndex, int button, int mode, short actionNumber,
+        long monotonicNanos) {}
 }

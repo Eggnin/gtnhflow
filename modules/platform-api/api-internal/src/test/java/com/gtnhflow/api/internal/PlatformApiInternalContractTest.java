@@ -7,7 +7,11 @@ import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.gtnhflow.api.internal.hook.ContainerHookDecision;
+import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.ContainerWindowHook;
 import com.gtnhflow.api.internal.hook.TelemetryPacketPayload;
+import com.gtnhflow.api.internal.hook.WindowItemCounts;
 import com.gtnhflow.api.internal.motor.ControlLeaseReport;
 import com.gtnhflow.api.internal.motor.ControlLeaseState;
 import com.gtnhflow.api.internal.permit.ActionPermit;
@@ -29,6 +33,45 @@ import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.perception.FaceObstructionState;
 
 final class PlatformApiInternalContractTest {
+
+    @Test
+    void windowCountsPreserveUnknownEmptyAndZeroAfterSourceChanges() {
+        int[] source = { -2, -1, 0, Integer.MAX_VALUE };
+        WindowItemCounts counts = new WindowItemCounts(source);
+        source[0] = 12;
+        Assertions.assertEquals(4, counts.size());
+        Assertions.assertEquals(WindowItemCounts.UNKNOWN, counts.countAt(0));
+        Assertions.assertEquals(WindowItemCounts.EMPTY, counts.countAt(1));
+        Assertions.assertEquals(0, counts.countAt(2));
+        Assertions.assertEquals(Integer.MAX_VALUE, counts.countAt(3));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new WindowItemCounts(new int[] { 0, -3 }));
+        Assertions.assertThrows(NullPointerException.class, () -> new WindowItemCounts(null));
+    }
+
+    @Test
+    void passiveObservationsDoNotTriggerLegacyWindowCallbacks() {
+        ContainerWindowHook hook = new ContainerWindowHook() {
+            @Override
+            public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
+                throw new AssertionError("Observation requested a window decision");
+            }
+
+            @Override
+            public void onWindowClosed(int windowId, long closedAtMonotonicNanos) {
+                Assertions.fail("Observation closed a window");
+            }
+
+            @Override
+            public void onTransactionConfirmed(int windowId, short actionNumber, boolean accepted, long receivedAt) {
+                Assertions.fail("Observation confirmed a transaction");
+            }
+        };
+        hook.onBlockUseObserved(new BlockPos3(1, 70, 2), 1, 10L);
+        hook.onWindowIdObserved(3, 0, 1, 11L);
+        hook.onWindowItemsObserved(3, new WindowItemCounts(new int[] { 1 }), 12L);
+        hook.onWindowClickObserved(3, 0, 0, 1, (short) 4, 13L);
+        hook.onSlotUpdateObserved(3, 0, WindowItemCounts.EMPTY, 14L);
+    }
 
     @Test
     void actionPermitAndControlLeaseEnforceModeExpiryAndImmutability() {
