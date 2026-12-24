@@ -465,6 +465,8 @@ final class MotorTestHarness {
         short nextActionNumber = 1;
         RuntimeException failNextClickWith;
         RuntimeException failNextCapture;
+        RuntimeException releaseFailure;
+        int failInventoryReadAt;
 
         FakeMotorPlayerController(MotorWorldTopology topology) {
             this.topology = topology;
@@ -599,6 +601,9 @@ final class MotorTestHarness {
 
         @Override
         public void releaseAllSimulatedInputs(String reason) {
+            if (releaseFailure != null) {
+                throw releaseFailure;
+            }
             activeInputs.clear();
             releaseInputsCallCount++;
             lastReleaseReason = reason;
@@ -621,6 +626,9 @@ final class MotorTestHarness {
 
         @Override
         public List<SlotSnapshot> readPlayerInventorySlots() {
+            if (failInventoryReadAt > 0 && --failInventoryReadAt == 0) {
+                throw new IllegalStateException("inventory read failed");
+            }
             return playerInventorySlots;
         }
 

@@ -32,6 +32,65 @@ final class MotorM03CursorAndWindowSafetyTest {
     private static final ItemKey DIAMOND = new ItemKey("minecraft:diamond", 0);
 
     @Test
+    void releaseFailureCannotBindALateWindowAfterCancellation() {
+        OpenFixture f = new OpenFixture();
+        Assertions.assertEquals(ActionOutcomeState.PENDING,
+            f.motor.executeAtomic(MotorTestHarness.permitFrom(f.open, f.clock)).state());
+        f.player.releaseFailure = new IllegalStateException("input unavailable");
+        Assertions.assertThrows(IllegalStateException.class, () -> f.motor.releaseAllSimulatedInputs("CANCELLED"));
+        f.assertWindowRemainsWithPlayer();
+        Assertions.assertEquals(1, f.player.openRightClickCount);
+        Assertions.assertEquals(1, f.reports.atomicReports.size());
+        Assertions.assertEquals(ActionOutcomeState.UNKNOWN, f.reports.atomicReports.get(0).state());
+    }
+
+    @Test
+    void failedSnapshotBeforeSendingDoesNotArmWindowBinding() {
+        OpenFixture f = new OpenFixture();
+        f.player.failInventoryReadAt = 2; // G07 precheck succeeds, then the send-time snapshot fails.
+        Assertions.assertEquals(ActionOutcomeState.NOT_SENT,
+            f.motor.executeAtomic(MotorTestHarness.permitFrom(f.open, f.clock)).state());
+        f.assertWindowRemainsWithPlayer();
+        Assertions.assertEquals(0, f.player.openRightClickCount);
+        Assertions.assertTrue(f.reports.atomicReports.isEmpty());
+    }
+
+    private static final class OpenFixture {
+        final MotorTestHarness.FakeMotorClock clock = new MotorTestHarness.FakeMotorClock();
+        final BlockPos3 chest = new BlockPos3(2, 64, 0);
+        final MotorTestHarness.FakeMotorPlayerController player = new MotorTestHarness.FakeMotorPlayerController(
+            new MotorTestHarness.GridWorldTopology().withFlatFloor(63, -2, 6, -4, 4)
+                .withChest(chest, MotorWorldTopology.ChestKind.NORMAL_CHEST));
+        final MotorTestHarness.RecordingMotorReportListener reports = new MotorTestHarness.RecordingMotorReportListener();
+        final PlatformMotorService motor = new PlatformMotorService(clock, player,
+            new MotorTestHarness.RecordingDiagnosticsSink(), new MotorTestHarness.FakePermitIssuer()::renewLease,
+            MotorTestHarness.availableTestAdapters());
+        final ActionRequest open;
+
+        OpenFixture() {
+            SessionId session = new SessionId("sess-late");
+            motor.setReportListener(reports);
+            motor.onSessionStarted(session, new DimensionId(0), clock.epochMillis());
+            open = MotorTestHarness.atomicRequest("open", new TaskId("task-late"), ActionKind.OPEN_CONTAINER,
+                MotorTestHarness.target(session, chest, "chest:2,64,0"), null,
+                Collections.singletonMap(MotorParameterKeys.EXPECTED_CONTAINER_TYPE, "ContainerChest"));
+            Assertions.assertTrue(motor.evaluateFeasibility(open).feasible());
+        }
+
+        void assertWindowRemainsWithPlayer() {
+            player.openWindowId = 7;
+            player.openContainerType = "ContainerChest";
+            Assertions.assertEquals(ContainerHookDecision.PASS_THROUGH,
+                motor.onWindowOpen(new ContainerWindowEvent(7, "ContainerChest", chest, clock.monotonicNanos())));
+            motor.onWindowItemsSynced(7, Collections.singletonList(SlotSnapshot.occupied(0, DIAMOND, 1)),
+                player.playerInventorySlots, player.cursorSlot, clock.monotonicNanos());
+            Assertions.assertFalse(motor.activeContainerSession().isPresent());
+            Assertions.assertEquals(0, player.windowClickCount);
+            Assertions.assertEquals(0, player.closeWindowCount);
+        }
+    }
+
+    @Test
     void emergencyStopWithItemOnCursorPreservesCursorAndSendsZeroFollowupPackets() {
         MotorTestHarness.FakeMotorClock clock = new MotorTestHarness.FakeMotorClock();
         BlockPos3 chestPos = new BlockPos3(2, 64, 0);

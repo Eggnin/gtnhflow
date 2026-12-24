@@ -973,8 +973,21 @@ public final class AtomicExecutionCoordinator {
         long timeoutMs = parseLong(command.parameters.get(MotorParameterKeys.RECEIPT_TIMEOUT_MS), DEFAULT_RECEIPT_TIMEOUT_MS);
         long deadline = deadline(now, timeoutMs);
         String expectedType = command.parameters.getOrDefault(MotorParameterKeys.EXPECTED_CONTAINER_TYPE, "");
+        List<SlotSnapshot> inventory;
+        SlotSnapshot cursor;
+        try {
+            inventory = playerController.readPlayerInventorySlots();
+            cursor = playerController.readCursorSlot();
+        } catch (RuntimeException failure) {
+            return immediateReport(command, ActionOutcomeState.NOT_SENT, MotorReasonCodes.WINDOW_BASELINE_NOT_SYNCED,
+                "开窗前读取背包或光标失败：" + failure.getClass().getSimpleName(), 0L, now);
+        }
+        if (!SlotDeltaVerifier.completeInventory(inventory) || isCursorUnsafe(cursor)) {
+            return immediateReport(command, ActionOutcomeState.NOT_SENT, MotorReasonCodes.WINDOW_BASELINE_NOT_SYNCED,
+                "开窗前背包基线不完整或光标不为空", 0L, now);
+        }
         long expectedSeq = windowVerifier.nextOpenSequence();
-        windowVerifier.armPendingOpen(new FourFactorWindowVerifier.PendingOpenExpectation(
+        FourFactorWindowVerifier.PendingOpenExpectation expectation = new FourFactorWindowVerifier.PendingOpenExpectation(
             command.actionId,
             command.taskId,
             command.generation,
@@ -982,7 +995,7 @@ public final class AtomicExecutionCoordinator {
             expectedType,
             expectedSeq,
             now,
-            deadline));
+            deadline);
 
         pendingOperation = new PendingAtomicOperation(
             command,
@@ -993,11 +1006,13 @@ public final class AtomicExecutionCoordinator {
             null,
             null,
             Collections.<SlotSnapshot>emptyList(),
-            playerController.readPlayerInventorySlots(),
-            playerController.readCursorSlot(),
+            inventory,
+            cursor,
             Collections.<FluidSlotSnapshot>emptyList(),
             now, deadline);
 
+        // Arm only after all game reads succeeded and the corresponding operation exists.
+        windowVerifier.armPendingOpen(expectation);
         try {
             playerController.sendOpenContainerRightClick(target, reachReport.selectedFace().get(), forceSneak);
         } catch (RuntimeException ex) {

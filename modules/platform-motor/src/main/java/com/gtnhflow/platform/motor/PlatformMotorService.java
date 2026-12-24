@@ -161,10 +161,15 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
     public void releaseAllSimulatedInputs(String reason) {
         // Emergency stop & player takeover MUST immediately release all simulated inputs and
         // preserve cursor items / player windows without depending on diagnostics or network.
-        ControlLeaseReport leaseReport = leaseController.releaseAllSimulatedInputs(reason);
-        MotorExecutionReport atomicReport = atomicCoordinator.onEmergencyOrTakeover(reason);
-        if (atomicReport != null) {
-            deliverAtomicReport(atomicReport);
+        ControlLeaseReport leaseReport;
+        try {
+            leaseReport = leaseController.releaseAllSimulatedInputs(reason);
+        } finally {
+            // A failed input adapter must not leave a late window eligible for silent binding.
+            MotorExecutionReport atomicReport = atomicCoordinator.onEmergencyOrTakeover(reason);
+            if (atomicReport != null) {
+                deliverAtomicReport(atomicReport);
+            }
         }
         if (leaseReport != null) {
             deliverLeaseReport(leaseReport);
@@ -310,8 +315,8 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         this.activeSessionId = Objects.requireNonNull(sessionId, "sessionId");
         this.activeDimensionId = Objects.requireNonNull(dimensionId, "dimensionId");
         observations.reset(sessionId, dimensionId);
-        leaseController.onSessionInvalidated("NEW_SESSION_STARTED");
         atomicCoordinator.onSessionInvalidated("NEW_SESSION_STARTED");
+        leaseController.onSessionInvalidated("NEW_SESSION_STARTED");
     }
 
     @Override
@@ -323,8 +328,8 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         this.activeDimensionId = null;
         observations.reset(null, null);
         String effective = reason == null ? MotorReasonCodes.SESSION_STALE : reason;
-        leaseController.onSessionInvalidated(effective);
         atomicCoordinator.onSessionInvalidated(effective);
+        leaseController.onSessionInvalidated(effective);
     }
 
     public Optional<SessionId> activeSessionId() {
