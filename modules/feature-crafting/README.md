@@ -5,3 +5,4 @@
 - **允许依赖**：仅 `platform-api`（`api-public`）；`adapter/` 内 `compileOnly` 目标配方接口。
 - **核心禁区**：严禁接触受限执行端口、平台实现类或其他插件；严禁私自扩大支持白名单或绕过门禁调用第三方多连点点击。
 - **主规格与验收**：[specs/feature-crafting.md](../../specs/feature-crafting.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)
+- **当前进度**：[配方来源、预留、离线备料与交接](../../docs/crafting.md)。正式客户端尚未注册此插件或放行操作。

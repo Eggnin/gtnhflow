@@ -6,9 +6,9 @@
 - **业务插件（`modules/feature-*`）**：平级独立插件，彼此零依赖；1 号插件为自动合成（`feature-crafting`）。
 - **唯一装配点（`modules/app-bootstrap`）**：负责生命周期接线、依赖注入与插件注册；零插件也能正常启动、急停与诊断。
 
-> **当前进度**　当前只开发底层能力。游戏内没有 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 仍暂停全部任务，当前没有游戏内恢复入口。详见[客户端交互现状](docs/in-game-ui.md)。
+> **当前进度**　游戏内没有 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 仍暂停全部任务，当前没有游戏内恢复入口。详见[客户端交互现状](docs/in-game-ui.md)。
 
-> 真实单箱取物仍缺少可靠的窗口身份依据，自动操作继续关闭。[离线交互原型](docs/ui-prototype/README.md)中的配方树与下单流程使用模拟数据，自动合成插件尚未实现。详见[验收清单](docs/ACCEPTANCE.md)。
+> [自动合成插件](docs/crafting.md)已有离线配方规划、整堆备料任务和填格核对逻辑。客户端尚未注册插件，真实单箱取物仍缺少可靠的窗口身份依据，自动操作继续关闭。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
 
 ## 本地检查
 
