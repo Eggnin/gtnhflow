@@ -20,12 +20,18 @@ import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
@@ -53,11 +59,11 @@ class ConsolePreviewTest {
 
     private void gallery(int width, int height) throws IOException {
         State s = example();
-        render(width, height, "overview", s, "stop", "logs", "page:RESTRICTIONS", "cell:0:0");
+        render(width, height, "overview", s, "stop", "logs", "page:RESTRICTIONS", "task:0", "review:0");
         hud(width, height, s);
-        s.links = true;
-        render(width, height, "links", s, "stop", "task:0", "review:0", "links");
-        s.links = false;
+        s.page = Page.STORAGE;
+        render(width, height, "storage", s, "page:OVERVIEW", "page:TASKS", "stop");
+        s.page = Page.OVERVIEW;
         s.layout = s.layout.toggleFill().resize("lower", 51).toggleLock();
         render(width, height, "locked", s, "stop", "lock");
         s.layout = PanelPreferences.DEFAULT;
@@ -69,8 +75,8 @@ class ConsolePreviewTest {
         s.health = new DiagnosticsHealthSnapshot(DiagnosticsHealthState.WRITE_FAILED, 98, 100, 8, "无法写入本地目录");
         render(width, height, "fault", s, "logs", "stop");
         s.health = healthy;
-        s.page = Page.MAP;
-        render(width, height, "map", s, "center", "cell:0:0");
+        s.page = Page.DEVICES;
+        render(width, height, "devices", s, "next", "select:0", "select:1");
         s.page = Page.RESTRICTIONS;
         render(width, height, "restrictions", s, "clear");
         s.confirm = "clear";
@@ -84,16 +90,21 @@ class ConsolePreviewTest {
         s.theme = ConsoleThemes.byId("alloy");
         render(width, height, "alloy", s, "stop", "page:SETTINGS");
         s.theme = ConsoleThemes.next(s.theme.themeId());
-        s.page = Page.MAP;
-        render(width, height, "cryogenic-map", s, "center", "above", "below");
+        s.page = Page.DEVICES;
+        render(width, height, "cryogenic", s, "prev", "next", "select:0");
         s.theme = ConsoleThemes.next(s.theme.themeId());
         s.page = Page.OVERVIEW;
         render(width, height, "quartz", s, "stop", "logs");
         State empty = example();
         empty.tasks = Collections.emptyList();
         empty.restrictions = Collections.emptyList();
+        empty.inventories = Collections.emptyList();
         render(width, height, "empty", empty, "stop", "page:TASKS");
         empty.topology = null;
+        empty.devices = Collections.emptyList();
+        empty.page = Page.STORAGE;
+        render(width, height, "empty-storage", empty, "stop", "logs");
+        empty.page = Page.DEVICES;
         render(width, height, "waiting", empty, "stop", "logs");
         empty.page = Page.PLUGINS;
         render(width, height, "empty-plugins", empty, "stop", "logs");
@@ -196,17 +207,24 @@ class ConsolePreviewTest {
             "SYNC_TIMEOUT", "状态已更新", "未收到同步回执", s.dimension, target, 100));
         Map<BlockPos3, BlockTopologyState> cells = new LinkedHashMap<>();
         int r = ConsoleModel.RADIUS;
-        for (int i = -r; i <= r; i++) {
-            if (i != 1 && i != 2) cells.put(s.player.offset(i, 0, -4), BlockTopologyState.SOLID);
-            if (i < 3) cells.put(s.player.offset(-4, 0, i), BlockTopologyState.SOLID);
-            if (i > -2) cells.put(s.player.offset(i, 0, 4), BlockTopologyState.PASSABLE_NON_AIR);
-        }
+        cells.put(s.player.offset(1, 1, -2), BlockTopologyState.INTERACTABLE);
         cells.put(target, BlockTopologyState.INTERACTABLE);
         cells.put(s.player.offset(-2, 0, 2), BlockTopologyState.INTERACTABLE);
         s.topology = new SparseTopologySnapshot(
             new SnapshotStamp(s.session, s.dimension, TelemetrySource.CLIENT_WORLD, 120, s.tick, 1),
-            s.player.offset(-r, 0, -r), s.player.offset(r, 0, r), cells,
+            s.player.offset(-r, -r, -r), s.player.offset(r, r, r), cells,
             Collections.singleton(s.player.offset(r, 0, r)), false);
+        s.devices = ConsoleSources.devices(s);
+        TargetRef ref = new TargetRef(s.session, s.dimension, target, null, 1,
+            new ResourceKey("preview", s.dimension, "A-01"));
+        s.inventories = Collections.singletonList(new ContainerInventorySnapshot(ref,
+            new SnapshotStamp(s.session, s.dimension, TelemetrySource.CONTAINER_SYNC, 120, s.tick - 3, 1), true,
+            Arrays.asList(SlotSnapshot.occupied(0, new ItemKey("sample:alpha", 0), 32),
+                SlotSnapshot.occupied(1, new ItemKey("sample:beta", 1), 48),
+                SlotSnapshot.unknown(2), SlotSnapshot.empty(3),
+                SlotSnapshot.zeroQuantity(4, new ItemKey("sample:gamma", 0)),
+                SlotSnapshot.occupied(5, new ItemKey("sample:delta", 0), 64)),
+            Collections.singletonList(FluidSlotSnapshot.occupied(0, new FluidKey("sample"), 750, 1000))));
         return s;
     }
 }

@@ -20,9 +20,10 @@ final class ConsoleCommand {
             switch (parts[0]) {
                 case "page":
                     if (parts.length != 2) return null;
-                    args.put("page", Page.valueOf(parts[1]).name());
+                    // Older clients use MAP for the nearby-target shortcut.
+                    args.put("page", "MAP".equals(parts[1]) ? Page.DEVICES.name() : Page.valueOf(parts[1]).name());
                     break;
-                case "task": case "review": case "slice": case "select": case "entry": case "activate": case "detail":
+                case "task": case "review": case "select": case "entry": case "activate": case "detail":
                     if (parts.length != 2) return null;
                     int index = Integer.parseInt(parts[1]);
                     if (index < 0 || index > 1_000_000) return null;
@@ -48,10 +49,9 @@ final class ConsoleCommand {
                     args.put("dx", Integer.toString(x));
                     args.put("dz", Integer.toString(z));
                     break;
-                case "prev": case "next": case "up": case "down": case "left": case "right":
-                case "above": case "below": case "center": case "pause": case "resume": case "cancel":
+                case "prev": case "next": case "pause": case "resume": case "cancel":
                 case "clear": case "reset": case "confirm": case "back": case "stop": case "logs":
-                case "theme": case "hud": case "close": case "links": case "lock": case "fill": case "defaults":
+                case "theme": case "hud": case "close": case "lock": case "fill": case "defaults":
                     if (parts.length != 1) return null;
                     break;
                 default: return null;

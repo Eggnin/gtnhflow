@@ -1,19 +1,20 @@
 package com.gtnhflow.platform.ui;
 
-/** Shared prototype sprites (docs/ui-prototype/icons.js), plus map and connection symbols.
+/** Shared prototype sprites (docs/ui-prototype/icons.js), plus connection and status symbols.
  * Sprite ink is independent of the text theme so light palettes retain dark outlines. */
 enum PanelIcon {
-    OVERVIEW(
+    PRESS(
+        "....................", "....................", "..kkkkkkkkkkkkkkkk..", "..kwwwwlllllllsssk..",
+        "..klllllllllllsssk..", "..kssggsssggsssggk..", "..kssggsssggsssggk..", "..kssggsssggsssggk..",
+        "..kkkkkkkkkkkkkkkk..", "....kk..kmmk..kk....", "....kk..kmmk..kk....", "....kk..kkkk..kk....",
+        "....kk.gyyygg.kk....", "....kkaggggggakk....", "....kkaaaaaaaakk....", ".kkkkkkkkkkkkkkkkkk.",
+        ".klllllllllllllmmmk.", ".kmmmmmmmmmmmmmmmmk.", ".kkkkkkkkkkkkkkkkkk.", "...................."),
+    DEVICE(
         "....................", "....................", ".kkkkkkkkkkkkkkkkkk.", ".kwwwwwwwwwwwwwwllk.",
         ".klmmmmmmmmmmmmmmmk.", ".klmkkkkkkkkkkkkmmk.", ".klmkcccccccbbbkmmk.", ".klmkbbbbbbbbbbkmmk.",
         ".klmkbwwbcccccbkmmk.", ".klmkbwwbbbbbbbkmmk.", ".klmkbwwbcccbbbkmmk.", ".klmkbbbbbbbbbbkmmk.",
         ".klmkkkkkkkkkkkkmmk.", ".klmmmmmmmmmmmmmmmk.", ".klmkkkkkkkmmtttmmk.", ".klskkkkkkksstttssk.",
         ".klsssssssssssssssk.", ".kkkkkkkkkkkkkkkkkk.", "...kkk........kkk...", "...................."),
-    MAP(
-        "....k....kk.....", "..kkwkk.kttkkk..", "kkgwwwwktttttlkk", "kgywwbbkttwwlllk",
-        "kgywbcckwwlllllk", "kgywbcckwlllgtlk", "kgtwwbckwllggtlk", "kgttwwbkwlgggtlk",
-        "kgtttwwkwlggtlbk", "kgtgtwwkwlltlbbk", "kgggwwlkwlllcbbk", "kggwwllkwlllcbbk",
-        "kklwlllkwwlllbkk", "..kklllktttlkk..", "....kkk.kttk....", ".........kk....."),
     TASKS(
         "....................", "......kkkkkkkk......", "..kkkkkmllllmkkkkk..", "..kaaakmmmmmmkaaak..",
         "..kawwkmmmmmmkwwak..", "..kawwkkkkkkkkwwak..", "..kawwwwwwwwwwwwak..", "..kawttwsssssswwak..",
@@ -42,12 +43,17 @@ enum PanelIcon {
         ".ktwttttttttttk.", ".ktwtttttttwwtk.", ".kttttttttwwttk.", ".kttwwtttwwtttk.",
         "..kttwwtwwtttk..", "..ktttwwwttttk..", "...ktttwttttk...", "....kttttttk....",
         ".....kttttk.....", "......kttk......", ".......kk.......", "................"),
-    LOGS(
+    STORAGE(
         "....................", "....................", "....................", ".kkkkkkkkkkkkkkkkkk.",
         ".kyyyyyyyyyyyyyyyyk.", ".kggggggggggggggggk.", ".kgaggggggggggggagk.", ".kgagggkkkkkkgggagk.",
         ".kkkkkkkwwwwkkkkkkk.", ".kkkkkkklsslkkkkkkk.", ".kgaaaaklsslkaaaagk.", ".kmagggkllllkgggamk.",
         ".kmagggkkkkkkgggamk.", ".kmaggggggggggggamk.", ".kmaaaaaaaaaaaaaamk.", ".kmaaaaaaaaaaaaaamk.",
         ".kkkkkkkkkkkkkkkkkk.", ".kkkkkkkkkkkkkkkkkk.", "...kkk........kkk...", "...................."),
+    LOGS(
+        "................", "................", ".kkkkkkk........", ".kyyyyykkkkkkkk.",
+        ".kggggggggggggk.", ".kakkkkkkkkkkkk.", ".kakwwwwwwwwkkk.", ".kaklllllllkgyk.",
+        ".kkkkkkkkkkkygk.", ".kyyyyyyyyyyygk.", ".kggggggggggggk.", ".kggggggggggggk.",
+        ".kaaaaaaaaaaaak.", ".kkkkkkkkkkkkkk.", "................", "................"),
     DIAGNOSTICS(
         "....................", "....................", ".kkkkkkkkkkkkkkkkkk.", ".kwwwwwwwwwwwwwwllk.",
         ".klmkkkkkkkkkkkkmmk.", ".klmksssssssssskmmk.", ".klmkswwwwwwwsskmmk.", ".klmkswwwwwwwsskmmk.",
@@ -88,10 +94,10 @@ enum PanelIcon {
         ".....kk.....", "...kkwwkk...", "..kwwwwwwk..", "kkwwllllllkk",
         "klkkllllkkmk", "klmlkkkkmsmk", "klmmlmksmsmk", "klmmmlksmsmk",
         "kkllmlkssmkk", "..kkmlkskk..", "....kkkk....", "............"),
-    SOFT(
-        "............", "......k...k.", "......kt.kck", "....kkktkctk",
-        "..k.kctktkk.", "..kt.ktktk..", "...ktktktk..", "....ktttk...",
-        "....ktktk...", "...kktktkk..", "..ktktttttk.", "...kkkkkkk..");
+    FLUID(
+        ".....kk.....", ".....kwk....", "....kwwk....", "...kwccck...",
+        "...kwccck...", "..kwccccck..", "..kwccccbk..", "..kcccbbbk..",
+        "..kcbbbbbk..", "...kbbbbk...", "....kkkk....", "............");
 
     private final String[] rows;
 

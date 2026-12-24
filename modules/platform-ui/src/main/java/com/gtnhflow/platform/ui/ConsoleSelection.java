@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
 import com.gtnhflow.platform.ui.ConsoleModel.Page;
@@ -23,16 +24,13 @@ final class ConsoleSelection {
 
     void draw(PanelRect panel) {
         ui.box(panel, "panel", false);
-        PanelRect area = panel.pad(6);
-        int height = Math.min(26, area.h / 8);
-        PanelRect bar = area.top(height);
         String heading = m.page == Page.TASKS ? "任务队列" : m.page == Page.RESTRICTIONS ? "待核对资源" : "插件入口";
-        PanelIcon.valueOf(m.page.name()).paint(ui, bar.left(height));
-        ui.label(bar.after(height + 4).before(112), heading, "ink");
-        ui.button(bar.before(79).right(24), "<", count > 1 ? "prev" : null);
-        ui.center(bar.before(24).right(55), (count == 0 ? 0 : m.index + 1) + " / " + count, "mid");
-        ui.button(bar.right(24), ">", count > 1 ? "next" : null);
-        PanelRect body = area.below(height + 5);
+        PanelRect body = header(ui, panel, PanelIcon.valueOf(m.page.name()), heading, m.index, count);
+        int height = Math.min(26, (panel.h - 12) / 8);
+        if (m.page == Page.PLUGINS) {
+            PanelRect back = panel.pad(6).top(height).before(111).right(50);
+            ui.button(back, "返回终端", "page:OVERVIEW");
+        }
         if (count == 0) {
             empty(body);
             return;
@@ -54,6 +52,18 @@ final class ConsoleSelection {
             ui.button(controls.column(1, 2, 4), "取消任务", state.isTerminal() ? null : "cancel", "bad");
         }
         details(m.page == Page.PLUGINS ? body : body.above(height + 4));
+    }
+
+    static PanelRect header(PanelWidgets ui, PanelRect panel, PanelIcon icon, String title, int index, int count) {
+        PanelRect area = panel.pad(6);
+        int height = Math.min(26, area.h / 8);
+        PanelRect bar = area.top(height);
+        icon.paint(ui, bar.left(height));
+        ui.label(bar.after(height + 4).before(icon == PanelIcon.PLUGINS ? 163 : 112), title, "ink");
+        ui.button(bar.before(79).right(24), "<", count > 1 ? "prev" : null);
+        ui.center(bar.before(24).right(55), (count == 0 ? 0 : index + 1) + " / " + count, "mid");
+        ui.button(bar.right(24), ">", count > 1 ? "next" : null);
+        return area.below(height + 5);
     }
 
     private void list(PanelRect rail) {
@@ -78,7 +88,7 @@ final class ConsoleSelection {
         String title = m.page == Page.TASKS ? "暂无活动任务"
             : m.page == Page.RESTRICTIONS ? "没有待核对的资源" : "暂无插件入口";
         String help = m.page == Page.TASKS ? "任务开始后，可在这里暂停、恢复或取消。"
-            : m.page == Page.RESTRICTIONS ? "结果不明确的操作会在这里列出。" : "当前仍可查看现场地图与本地诊断。";
+            : m.page == Page.RESTRICTIONS ? "结果不明确的操作会在这里列出。" : "可从设置查看已注册的插件和工具。";
         ui.center(center.below(30).top(20), title, "white");
         ui.center(center.below(52), help, "pale");
     }
@@ -175,7 +185,8 @@ final class ConsoleSelection {
     }
 
     private static String location(UnresolvedRestriction item) {
-        return "维度 " + item.dimensionId().value() + "    " + TopologyPanel.position(item.location());
+        BlockPos3 p = item.location();
+        return "维度 " + item.dimensionId().value() + "    X " + p.x() + "  Y " + p.y() + "  Z " + p.z();
     }
 
     static void dialog(PanelWidgets ui, ConsoleModel model, PanelRect veil) {

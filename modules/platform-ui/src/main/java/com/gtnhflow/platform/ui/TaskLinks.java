@@ -2,6 +2,7 @@ package com.gtnhflow.platform.ui;
 
 import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
+import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 
 /** A read-only projection of real ownership. Missing or unrelated parents never acquire an edge. */
 final class TaskLinks {
@@ -17,17 +18,23 @@ final class TaskLinks {
         ui.box(panel, "screen", true);
         PanelRect field = panel.pad(5);
         PanelRect head = field.top(20);
-        ui.button(head.left(46), "现场地图", "links");
-        ui.button(head.after(48).left(46), "任务关系", "page:TASKS", "accent");
-        if (head.w > 170) ui.right(head.after(98), "活动 " + model.tasks.size(), "pale");
+        int nav = ConsoleRenderer.firstSlot(model, UiSlotKind.NAVIGATION);
+        if (nav >= 0) {
+            ui.button(head.before(58), model.entries.get(nav).title, "entry:" + nav, "accent");
+        } else {
+            PanelIcon.PRESS.paint(ui, head.left(20));
+            ui.label(head.after(24).before(58), ConsoleTab.WORKBENCH.title, "white");
+        }
+        ui.button(head.right(55), "队列  " + model.tasks.size(), "page:TASKS");
+        ui.fill(field.below(22).top(1), "mesh");
         PanelRect body = field.below(24).above(19);
         for (int x = 3; x < body.w; x += 10) {
             for (int y = 3; y < body.h; y += 10) ui.fill(body.after(x).below(y).left(1).top(1), "mesh");
         }
         int count = Math.min(model.tasks.size(), Math.max(1, body.w / 80));
         if (count == 0) {
-            PanelIcon.TASKS.paint(ui, body.center(30, 30));
-            ui.center(body.bottom(body.h / 2 - 16).top(19), "暂无活动任务", "pale");
+            PanelIcon.PRESS.paint(ui, body.center(30, 30));
+            ui.center(body.bottom(body.h / 2 - 16).top(19), nav < 0 ? "暂无终端插件" : "暂无活动任务", "pale");
         } else {
             int height = Math.min(43, (body.h - 24) / 3);
             int space = Math.min(28, (body.h - height * 3) / 2);
@@ -82,7 +89,7 @@ final class TaskLinks {
             node(bottom, "待核对 " + pending, item.reasonCode(), "review:" + related, "gold", PanelIcon.RESTRICTIONS);
         } else {
             node(bottom, "当前步骤", task.currentStepId().isPresent() ? task.currentStepId().get().value() : "未提供",
-                "task:" + index, "cyan", PanelIcon.OVERVIEW);
+                "task:" + index, "cyan", PanelIcon.DEVICE);
         }
     }
 

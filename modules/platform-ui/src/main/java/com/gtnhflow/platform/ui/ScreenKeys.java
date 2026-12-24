@@ -32,23 +32,16 @@ final class ScreenKeys {
         if (key == panel.getAsInt()) return "close";
         if (confirming) return null;
         switch (key) {
-            case Keyboard.KEY_TAB:
-                Page[] pages = Page.values();
-                return "page:" + pages[Math.floorMod(page.ordinal() + (shift ? -1 : 1), pages.length)].name();
-            case Keyboard.KEY_PRIOR: return scroll(page, true);
-            case Keyboard.KEY_NEXT: return scroll(page, false);
-            case Keyboard.KEY_UP: return page == Page.MAP ? "up" : scroll(page, true);
-            case Keyboard.KEY_DOWN: return page == Page.MAP ? "down" : scroll(page, false);
-            case Keyboard.KEY_LEFT: return page == Page.MAP ? "left" : null;
-            case Keyboard.KEY_RIGHT: return page == Page.MAP ? "right" : null;
-            case Keyboard.KEY_HOME: return page == Page.MAP ? "center" : null;
+            case Keyboard.KEY_TAB: return ConsoleTab.cycle(page, shift);
+            case Keyboard.KEY_PRIOR: case Keyboard.KEY_UP: return scroll(page, true);
+            case Keyboard.KEY_NEXT: case Keyboard.KEY_DOWN: return scroll(page, false);
             default: return null;
         }
     }
 
     static String scroll(Page page, boolean previous) {
         switch (page) {
-            case MAP: return previous ? "above" : "below";
+            case DEVICES: case STORAGE:
             case TASKS: case RESTRICTIONS: case PLUGINS: return previous ? "prev" : "next";
             default: return null;
         }

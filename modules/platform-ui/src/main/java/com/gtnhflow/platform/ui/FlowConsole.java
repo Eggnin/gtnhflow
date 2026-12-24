@@ -18,6 +18,7 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthSnapshot;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthState;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.service.I18nService;
@@ -141,7 +142,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         if (!open) return;
         open = false;
         safety.disarm();
-        state.topology = null;
+        clearSources();
         state.entries = Collections.emptyList();
         audit("close", "关闭控制台", Collections.emptyMap(), false);
         publish();
@@ -193,20 +194,10 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
             }
             if (open) {
                 BlockPos3 player = state.session == null ? null : world.playerPosition().orElse(null);
-                if (!Objects.equals(player, state.player)) {
-                    state.topology = null;
-                    state.slicePage = 0;
-                }
+                if (!Objects.equals(player, state.player)) clearSources();
                 state.player = player;
                 state.entries = slots.snapshot();
-                if (sample && (state.page == Page.OVERVIEW || state.page == Page.MAP)
-                    && player != null && state.dimension != null) {
-                    state.topology = null;
-                    SparseTopologySnapshot snapshot = world.latestTopology(state.dimension, player, ConsoleModel.RADIUS)
-                        .orElse(null);
-                    if (snapshot != null && state.session.equals(snapshot.stamp().sessionId())
-                        && state.dimension.equals(snapshot.stamp().dimensionId())) state.topology = snapshot;
-                }
+                if (sample && player != null && state.dimension != null) refreshSources(player);
             }
             if (state.index >= state.size() && state.index != 0) select(Math.max(0, state.size() - 1));
             if (safety.expired(nanos.getAsLong())) {
@@ -215,10 +206,44 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 audit("expired", state.message, Collections.emptyMap(), true);
             }
         } catch (RuntimeException | LinkageError failure) {
-            state.topology = null;
+            clearSources();
             reportFailure("refresh", failure);
         }
         publish();
+    }
+
+    private void clearSources() {
+        state.topology = null;
+        state.devices = Collections.emptyList();
+        state.inventories = Collections.emptyList();
+        state.dx = state.dy = state.dz = 0;
+        if (state.page == Page.DEVICES || state.page == Page.STORAGE) select(0);
+    }
+
+    private void refreshSources(BlockPos3 player) {
+        if (state.page == Page.OVERVIEW || state.page == Page.STORAGE) {
+            List<ContainerInventorySnapshot> previous = state.inventories;
+            state.inventories = ConsoleSources.inventories(world, state);
+            if (state.page == Page.STORAGE && state.index < previous.size()) {
+                ContainerInventorySnapshot old = previous.get(state.index);
+                int index = 0;
+                while (index < state.inventories.size()
+                    && !old.targetRef().equals(state.inventories.get(index).targetRef())) index++;
+                if (index == state.inventories.size()) select(0);
+                else state.index = index;
+            }
+        } else if (state.page == Page.DEVICES) {
+            SparseTopologySnapshot snapshot = world.latestTopology(state.dimension, player, ConsoleModel.RADIUS)
+                .orElse(null);
+            if (snapshot != null && (!state.session.equals(snapshot.stamp().sessionId())
+                || !state.dimension.equals(snapshot.stamp().dimensionId()))) snapshot = null;
+            if (snapshot == state.topology) return;
+            BlockPos3 selected = state.index < state.devices.size() ? state.devices.get(state.index) : null;
+            state.topology = snapshot;
+            state.devices = ConsoleSources.devices(state);
+            if (state.devices.isEmpty()) state.dx = state.dy = state.dz = 0;
+            select(selected == null ? 0 : Math.max(0, state.devices.indexOf(selected)));
+        }
     }
 
     private void publish() {
@@ -254,8 +279,8 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 if (command == null || drawn == null || drawn.screenVersion != state.screenVersion
                     || drawn.page != state.page
                     || !Objects.equals(drawn.session, state.session) || !Objects.equals(drawn.dimension, state.dimension)
-                    || !drawn.theme.equals(state.theme) || drawn.layout != state.layout || drawn.links != state.links
-                    || drawn.detailPage != state.detailPage || drawn.slicePage != state.slicePage
+                    || !drawn.theme.equals(state.theme) || drawn.layout != state.layout
+                    || drawn.detailPage != state.detailPage
                     || !drawn.confirm.equals(state.confirm) || drawn.index != state.index) {
                     reject();
                 } else {
@@ -286,14 +311,15 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 else if ("fill".equals(id)) state.layout = state.layout.toggleFill();
                 else state.layout = state.layout.resize(args.get("side"), Integer.parseInt(args.get("ratio")));
                 return true;
-            case "slice":
-                int side = 2 * ConsoleModel.RADIUS + 1;
-                if (state.page != Page.OVERVIEW || index >= side * side || state.dy != drawn.dy) return false;
-                state.slicePage = index;
-                return true;
-            case "links":
-                if (state.page != Page.OVERVIEW) return false;
-                state.links = !state.links;
+            case "cell":
+                // Compatibility with clients selecting a same-height position by relative coordinates.
+                if (state.page != Page.DEVICES || state.player == null || !Objects.equals(drawn.player, state.player)
+                    || !state.player.equals(world.playerPosition().orElse(null))) return false;
+                state.dx = Integer.parseInt(args.get("dx"));
+                state.dz = Integer.parseInt(args.get("dz"));
+                state.dy = 0;
+                int found = state.devices.indexOf(state.player.offset(state.dx, 0, state.dz));
+                if (found >= 0) select(found);
                 return true;
             case "task": case "review":
                 if (state.page != Page.OVERVIEW) return false;
@@ -352,16 +378,17 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 return true;
             case "reset": case "clear": case "pause": case "resume": case "cancel": case "confirm":
                 return safety.apply(id, now, drawn);
-            default:
-                if ("cell".equals(id) && (!Objects.equals(drawn.player, state.player)
-                    || !Objects.equals(state.player, world.playerPosition().orElse(null))
-                    || drawn.dy != state.dy)) return false;
-                return browseMap(id, args);
+            default: return false;
         }
     }
 
     private boolean sameRow(ConsoleModel drawn, Page page, int index) {
         if (page == Page.PLUGINS) return sameEntry(drawn, index);
+        if (page == Page.STORAGE) return index < drawn.inventories.size() && index < state.inventories.size()
+            && drawn.inventories.get(index).equals(state.inventories.get(index));
+        if (page == Page.DEVICES) return index < drawn.devices.size() && index < state.devices.size()
+            && Objects.equals(drawn.player, state.player) && Objects.equals(state.player, world.playerPosition().orElse(null))
+            && drawn.devices.get(index).equals(state.devices.get(index));
         if (page == Page.TASKS) return index < drawn.tasks.size() && index < state.tasks.size()
             && drawn.tasks.get(index).taskId().equals(state.tasks.get(index).taskId())
             && drawn.tasks.get(index).generation().equals(state.tasks.get(index).generation());
@@ -381,40 +408,19 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
     private void select(int index) {
         state.index = index;
         state.detailPage = 0;
+        if (state.page == Page.DEVICES && state.player != null && index < state.devices.size()) {
+            BlockPos3 p = state.devices.get(index);
+            state.dx = p.x() - state.player.x();
+            state.dy = p.y() - state.player.y();
+            state.dz = p.z() - state.player.z();
+        }
     }
 
     private void changePage(Page page) {
         safety.disarm();
+        if (page != state.page) clearSources();
         state.page = page;
         select(0);
-    }
-
-    private boolean browseMap(String id, Map<String, String> args) {
-        if (state.page != Page.MAP && state.page != Page.OVERVIEW) return false;
-        switch (id) {
-            case "cell":
-                state.dx = Integer.parseInt(args.get("dx"));
-                state.dz = Integer.parseInt(args.get("dz"));
-                state.page = Page.MAP;
-                break;
-            case "left": state.dx--; break;
-            case "right": state.dx++; break;
-            case "up": state.dz--; break;
-            case "down": state.dz++; break;
-            case "above": state.dy++; break;
-            case "below": state.dy--; break;
-            case "center": state.dx = state.dy = state.dz = 0; break;
-            default: return false;
-        }
-        state.dx = clamp(state.dx);
-        if ("above".equals(id) || "below".equals(id) || "center".equals(id)) state.slicePage = 0;
-        state.dy = clamp(state.dy);
-        state.dz = clamp(state.dz);
-        return true;
-    }
-
-    private static int clamp(int offset) {
-        return Math.max(-ConsoleModel.RADIUS, Math.min(ConsoleModel.RADIUS, offset));
     }
 
     private void reject() {

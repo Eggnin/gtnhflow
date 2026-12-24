@@ -35,7 +35,8 @@ public final class ConsoleRenderer {
             case OVERVIEW:
                 new OverviewPanels(ui, model, layout).draw();
                 break;
-            case MAP: new TopologyPanel(ui, model).draw(layout.page); break;
+            case STORAGE: new StoragePanel(ui, model).draw(layout.page); break;
+            case DEVICES: new DevicePanel(ui, model).draw(layout.page); break;
             case SETTINGS: pages.settings(layout.page); break;
             case DIAGNOSTICS: pages.diagnostics(layout.page); break;
             default: new ConsoleSelection(ui, model).draw(layout.page);
@@ -107,34 +108,19 @@ public final class ConsoleRenderer {
         ui.center(number, count > 99 ? "!" : Integer.toString(count), "white");
     }
 
-    static String title(Page page) {
-        switch (page) {
-            case OVERVIEW: return "总览";
-            case MAP: return "地图";
-            case TASKS: return "任务";
-            case RESTRICTIONS: return "待核对";
-            case DIAGNOSTICS: return "诊断";
-            case SETTINGS: return "设置";
-            default: return "插件";
-        }
-    }
-
     private void navigation(PanelWidgets ui, ConsoleModel m, ConsoleLayout layout) {
         PanelRect rail = layout.navigation;
         ui.box(rail, "shell", false);
-        Page[] pages = {Page.OVERVIEW, Page.MAP, Page.TASKS, Page.PLUGINS};
-        for (int i = 0; i < pages.length; i++) {
-            Page page = pages[i];
-            PanelRect cell = tabAt(rail, layout.key, i);
-            boolean active = page == m.page;
-            boolean caption = layout.key >= 28;
+        for (ConsoleTab tab : ConsoleTab.values()) {
+            PanelRect cell = tabAt(rail, layout.key, tab.ordinal());
+            boolean active = tab.page == m.page;
             ui.box(cell, active || ui.over(cell) ? "high" : "tile", false);
-            if (active) ui.border(cell.pad(1), "accent");
-            PanelIcon.valueOf(page.name()).paint(ui, caption ? cell.above(11).below(2) : cell.pad(2));
-            if (caption) ui.center(cell.bottom(12).above(2), title(page), "ink");
-            else if (page == Page.TASKS && !m.tasks.isEmpty()) badge(ui, cell, m.tasks.size());
-            if (ui.over(cell)) ui.hint = title(page) + "   Tab 切页";
-            ui.target(cell, "page:" + page.name());
+            if (active || ui.over(cell)) ui.border(cell.pad(1), "accent");
+            int pixels = cell.w >= 24 && cell.w <= 28 ? 20 : cell.w - 2 * Math.max(2, cell.w / 10);
+            tab.icon.paint(ui, cell.center(pixels, pixels));
+            if (tab == ConsoleTab.QUEUE && !m.tasks.isEmpty()) badge(ui, cell, m.tasks.size());
+            if (ui.over(cell)) ui.hint = tab.help(m) + "   Tab 切页";
+            ui.target(cell, "page:" + tab.page.name());
         }
     }
 

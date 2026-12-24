@@ -41,6 +41,8 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
     private boolean broken;
     private long now;
     private int samples;
+    private boolean canView;
+    private List<ContainerInventorySnapshot> inventories = Collections.emptyList();
     private int commands;
     private FlowConsole console;
 
@@ -58,13 +60,16 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
         assertEquals(ConsoleModel.Page.OVERVIEW, console.model().page);
         assertNull(console.model().topology);
         console.tick();
+        assertEquals(0, samples);
+        console.dispatch("page:DEVICES");
+        console.tick();
         ConsoleModel before = console.model();
         assertNotNull(before.topology);
         console.dispatch("cell:3:-4");
-        console.dispatch("above");
+        assertNull(ConsoleCommand.parse("above", now));
         assertEquals(3, console.model().dx);
         assertEquals(-4, console.model().dz);
-        assertEquals(1, console.model().dy);
+        assertEquals(0, console.model().dy);
         assertEquals(0, before.dy);
         assertEquals(1, samples);
         sampleSession = new SessionId("other");
@@ -76,6 +81,47 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
         assertTrue(console.model().stopped);
         assertEquals(2, samples);
         assertTrue(events.stream().allMatch(e -> e.category() == DiagCategory.UI_ACTION));
+    }
+
+    @Test
+    void inventoryRowsRequireCurrentViewPermissionAndCannotCarryAcrossSessions() {
+        console.open(false);
+        TargetRef target = new TargetRef(session, dimension, player, null, 1, resource);
+        ContainerInventorySnapshot visible = inventory(target, session, TelemetrySource.CONTAINER_SYNC);
+        inventories = java.util.Arrays.asList(visible,
+            inventory(target, new SessionId("foreign"), TelemetrySource.CLIENT_WORLD),
+            inventory(target, session, TelemetrySource.FINDIT_HINT),
+            inventory(new TargetRef(session, new DimensionId(1), player, null, 1, resource),
+                session, TelemetrySource.CONTAINER_SYNC));
+        console.tick();
+        assertTrue(console.model().inventories.isEmpty());
+        canView = true;
+        console.tick();
+        assertEquals(Collections.singletonList(visible), console.model().inventories);
+        console.dispatch("page:STORAGE");
+        console.tick();
+        ConsoleModel drawn = console.model();
+        assertThrows(UnsupportedOperationException.class, drawn.inventories::clear);
+        console.dispatch("detail:1");
+        assertEquals(1, console.model().detailPage);
+        canView = false;
+        console.tick();
+        assertEquals(0, console.model().detailPage);
+        console.dispatch("detail:1", drawn);
+        assertTrue(console.model().inventories.isEmpty());
+        assertEquals(0, console.model().detailPage);
+        canView = true;
+        session = new SessionId("second");
+        console.sessionChanged();
+        console.open(false);
+        console.tick();
+        assertTrue(console.model().inventories.isEmpty());
+        assertEquals(0, samples);
+    }
+
+    private ContainerInventorySnapshot inventory(TargetRef target, SessionId owner, TelemetrySource source) {
+        return new ContainerInventorySnapshot(target, new SnapshotStamp(owner, dimension, source, now, 15, 1),
+            true, Collections.emptyList(), Collections.emptyList());
     }
 
     @Test
@@ -108,7 +154,7 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
     }
 
     @Test
-    void overviewRowsRejectReplacedTaskOrUnresolvedActionAndStaleMapLayer() {
+    void overviewRowsRejectReplacedTaskOrUnresolvedActionAndRetiredControls() {
         restrictions.add(restriction("first"));
         task = snapshot(TaskState.RUNNING, 1);
         console.open(false);
@@ -119,13 +165,11 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
         console.dispatch("task:0", old);
         console.dispatch("review:0", old);
         assertEquals(ConsoleModel.Page.OVERVIEW, console.model().page);
-        old = console.model();
-        console.dispatch("above");
-        console.dispatch("cell:1:1", old);
+        console.dispatch("cell:1:1");
         assertEquals(ConsoleModel.Page.OVERVIEW, console.model().page);
         assertEquals(0, console.model().dx);
-        console.dispatch("links");
-        assertTrue(console.model().links);
+        assertNull(ConsoleCommand.parse("links", now));
+        assertNull(ConsoleCommand.parse("slice:1", now));
         console.dispatch("task:0");
         assertEquals(ConsoleModel.Page.TASKS, console.model().page);
         console.dispatch("page:OVERVIEW");
@@ -309,8 +353,16 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
     public Optional<ResourceKey> canonicalResourceKey(DimensionId d, BlockPos3 p) { throw new AssertionError(); }
     public Optional<TargetTelemetrySnapshot> latestTelemetry(TargetRef t) { throw new AssertionError(); }
     public Optional<ContainerInventorySnapshot> latestInventory(TargetRef t, TelemetrySource s) { throw new AssertionError(); }
-    public List<ContainerInventorySnapshot> knownInventories(DimensionId d) { throw new AssertionError(); }
-    public SpatialAccessDecision evaluateSpatialAccess(TargetRef t, AccessCapability c) { throw new AssertionError(); }
+    public List<ContainerInventorySnapshot> knownInventories(DimensionId d) {
+        assertEquals(dimension, d);
+        return inventories;
+    }
+    public SpatialAccessDecision evaluateSpatialAccess(TargetRef t, AccessCapability c) {
+        assertEquals(AccessCapability.VIEW, c);
+        assertEquals(session, t.sessionId());
+        assertEquals(dimension, t.dimensionId());
+        return new SpatialAccessDecision(c, canView, "", "test");
+    }
     public boolean isAdapterAvailable(String id) { throw new AssertionError(); }
     public TaskSnapshot submitTask(FlowTask task) { throw new AssertionError(); }
     public GateDecision previewGates(ActionRequest r, List<GateCheck> c) { throw new AssertionError(); }

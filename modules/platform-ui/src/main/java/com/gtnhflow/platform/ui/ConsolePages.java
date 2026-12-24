@@ -51,7 +51,7 @@ final class ConsolePages {
         PanelRect detail = body.below(strip.h + 3);
         ui.label(detail.top(step), health.lastErrorSummary().isEmpty()
             ? "暂无错误摘要" : health.lastErrorSummary(), health.lastErrorSummary().isEmpty() ? "dim" : "bad");
-        ui.label(detail.below(step).top(step), new TopologyPanel(ui, m).evidence() + "   当前 T " + m.tick, "mid");
+        ui.label(detail.below(step).top(step), "当前 T " + m.tick + "   活动任务 " + m.tasks.size(), "mid");
         ui.label(detail.below(step * 2).top(step), "世界会话  world-sessions/     任务  sessions/", "mid");
         ui.label(detail.below(step * 3).top(step - 3), "日志仅保存在本机，包含现场坐标。", "dim");
         ui.button(body.bottom(step), "打开本地日志目录", "logs", "accent");

@@ -33,14 +33,14 @@ class ConsoleClientTest {
     @Test
     void keyboardCannotConfirmAndEmergencyAlwaysWins() {
         ScreenKeys custom = new ScreenKeys(() -> Keyboard.KEY_G, () -> Keyboard.KEY_F6, () -> Keyboard.KEY_INSERT);
-        assertEquals("stop", custom.shortcut(Page.MAP, true, Keyboard.KEY_END, false));
-        assertEquals("stop", custom.shortcut(Page.MAP, true, Keyboard.KEY_G, false));
-        assertEquals("close", custom.shortcut(Page.MAP, false, Keyboard.KEY_F6, false));
-        assertEquals("page:RESTRICTIONS", custom.shortcut(Page.MAP, false, Keyboard.KEY_INSERT, false));
-        assertEquals("page:RESTRICTIONS", custom.shortcut(Page.MAP, false, Keyboard.KEY_R, false));
+        assertEquals("stop", custom.shortcut(Page.DEVICES, true, Keyboard.KEY_END, false));
+        assertEquals("stop", custom.shortcut(Page.DEVICES, true, Keyboard.KEY_G, false));
+        assertEquals("close", custom.shortcut(Page.DEVICES, false, Keyboard.KEY_F6, false));
+        assertEquals("page:RESTRICTIONS", custom.shortcut(Page.DEVICES, false, Keyboard.KEY_INSERT, false));
+        assertEquals("page:RESTRICTIONS", custom.shortcut(Page.DEVICES, false, Keyboard.KEY_R, false));
         ScreenKeys unbound = new ScreenKeys(() -> 0, () -> -99, () -> 0);
-        assertNull(unbound.shortcut(Page.MAP, false, 0, false));
-        assertNull(unbound.shortcut(Page.MAP, false, -99, false));
+        assertNull(unbound.shortcut(Page.DEVICES, false, 0, false));
+        assertNull(unbound.shortcut(Page.DEVICES, false, -99, false));
         assertEquals("back", key(Page.TASKS, true, Keyboard.KEY_ESCAPE));
         assertEquals("close", key(Page.TASKS, false, Keyboard.KEY_ESCAPE));
         assertEquals("close", key(Page.TASKS, false, Keyboard.KEY_G));
@@ -48,9 +48,15 @@ class ConsoleClientTest {
         assertNull(key(Page.TASKS, true, Keyboard.KEY_R));
         assertEquals("page:RESTRICTIONS", key(Page.TASKS, false, Keyboard.KEY_R));
         assertEquals("page:OVERVIEW", key(Page.PLUGINS, false, Keyboard.KEY_TAB));
-        assertEquals("page:PLUGINS", DEFAULTS.shortcut(Page.OVERVIEW, false, Keyboard.KEY_TAB, true));
-        assertEquals("above", key(Page.MAP, false, Keyboard.KEY_PRIOR));
-        assertEquals("up", key(Page.MAP, false, Keyboard.KEY_UP));
+        Page[] tabs = {Page.OVERVIEW, Page.STORAGE, Page.TASKS, Page.DEVICES};
+        for (int i = 0; i < tabs.length; i++) {
+            assertEquals("page:" + tabs[(i + 1) % 4], key(tabs[i], false, Keyboard.KEY_TAB));
+            assertEquals("page:" + tabs[(i + 3) % 4], DEFAULTS.shortcut(tabs[i], false, Keyboard.KEY_TAB, true));
+        }
+        assertEquals("prev", key(Page.DEVICES, false, Keyboard.KEY_PRIOR));
+        assertEquals("prev", key(Page.STORAGE, false, Keyboard.KEY_UP));
+        assertNull(key(Page.DEVICES, false, Keyboard.KEY_HOME));
+        assertNull(key(Page.DEVICES, false, Keyboard.KEY_LEFT));
         assertEquals("prev", key(Page.TASKS, false, Keyboard.KEY_UP));
         assertEquals("next", key(Page.RESTRICTIONS, false, Keyboard.KEY_NEXT));
     }

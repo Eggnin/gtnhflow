@@ -19,7 +19,7 @@ final class ConsoleLayout {
         key = clamp(frame.h / 13, 20, 33);
         int wing = key + 5;
         shell = frame.pad(wing, 0);
-        navigation = frame.left(wing + 2).top(key * 4 + 17);
+        navigation = frame.left(wing + 2).top((key + 3) * ConsoleTab.values().length + 5);
         tools = frame.right(wing + 2).top(key * 3 + 14);
         PanelRect inside = shell.pad(gap);
         footer = inside.bottom(clamp(frame.h / 16, 18, 26));

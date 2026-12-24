@@ -9,6 +9,7 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthSnapshot;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
@@ -17,7 +18,10 @@ import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
 public final class ConsoleModel {
 
     public enum Page {
-        OVERVIEW, MAP, TASKS, RESTRICTIONS, DIAGNOSTICS, SETTINGS, PLUGINS
+        OVERVIEW, STORAGE, TASKS, DEVICES, RESTRICTIONS, DIAGNOSTICS, SETTINGS, PLUGINS;
+
+        /** The former nearby-target entry now opens the device list. */
+        @Deprecated public static final Page MAP = DEVICES;
     }
 
     public static final int RADIUS = 6;
@@ -33,7 +37,8 @@ public final class ConsoleModel {
     public final List<ConsoleSlots.Entry> entries;
     public final int index;
     public final int detailPage;
-    final int slicePage;
+    final List<ContainerInventorySnapshot> inventories;
+    final List<BlockPos3> devices;
     public final int dx;
     public final int dy;
     public final int dz;
@@ -46,7 +51,6 @@ public final class ConsoleModel {
     public final UiThemeTokens theme;
     public final boolean hudEnabled;
     final PanelPreferences layout;
-    final boolean links;
 
     ConsoleModel(State state) {
         page = state.page;
@@ -61,7 +65,8 @@ public final class ConsoleModel {
         entries = copy(state.entries);
         index = state.index;
         detailPage = state.detailPage;
-        slicePage = state.slicePage;
+        inventories = copy(state.inventories);
+        devices = copy(state.devices);
         dx = state.dx;
         dy = state.dy;
         dz = state.dz;
@@ -74,7 +79,6 @@ public final class ConsoleModel {
         theme = state.theme;
         hudEnabled = state.hudEnabled;
         layout = state.layout;
-        links = state.links;
     }
 
     private static <T> List<T> copy(List<T> values) {
@@ -95,7 +99,8 @@ public final class ConsoleModel {
         List<ConsoleSlots.Entry> entries = Collections.emptyList();
         int index;
         int detailPage;
-        int slicePage;
+        List<ContainerInventorySnapshot> inventories = Collections.emptyList();
+        List<BlockPos3> devices = Collections.emptyList();
         int dx;
         int dy;
         int dz;
@@ -107,11 +112,12 @@ public final class ConsoleModel {
         String message = "";
         UiThemeTokens theme = ConsoleThemes.byId("alloy");
         PanelPreferences layout = PanelPreferences.DEFAULT;
-        boolean links;
         boolean hudEnabled;
 
         int size() {
             switch (page) {
+                case STORAGE: return inventories.size();
+                case DEVICES: return devices.size();
                 case TASKS: return tasks.size();
                 case RESTRICTIONS: return restrictions.size();
                 case PLUGINS: return entries.size();

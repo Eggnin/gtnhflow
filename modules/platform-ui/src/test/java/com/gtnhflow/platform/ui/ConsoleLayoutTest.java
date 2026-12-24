@@ -53,8 +53,8 @@ final class ConsoleLayoutTest {
             for (int ratio : new int[] {1, 20, 40, 60, 85}) {
                 s.layout = PanelPreferences.DEFAULT.resize("left", ratio).resize("lower", ratio)
                     .resize("right", 86 - ratio).resize("east", ratio).resize("west", ratio);
-                for (boolean links : new boolean[] {true, false}) {
-                    s.links = links;
+                for (Page page : new Page[] {Page.OVERVIEW, Page.STORAGE, Page.DEVICES}) {
+                    s.page = page;
                     renderer.draw(new Bounds(size[0], size[1]), new ConsoleModel(s), size[0], size[1], -1, -1);
                 }
             }
@@ -107,50 +107,57 @@ final class ConsoleLayoutTest {
     }
 
     @Test
-    void everyKnownCellIsReachableAndPagingDoesNotControlThePlayer() {
+    void everySizeUsesTheSameFourIconOnlyTargetsAndNoSpatialControls() {
         State s = example();
-        java.util.Map<BlockPos3, BlockTopologyState> cells = new java.util.LinkedHashMap<>();
-        for (int x = -6; x <= 6; x++) for (int z = -6; z <= 6; z++) {
-            cells.put(s.player.offset(x, 0, z), BlockTopologyState.SOLID);
-        }
-        s.topology = new SparseTopologySnapshot(
-            new SnapshotStamp(s.session, s.dimension, TelemetrySource.CLIENT_WORLD, 1, 2, 3),
-            s.player.offset(-6, 0, -6), s.player.offset(6, 0, 6), cells, Collections.emptySet(), false);
-        ConsoleLayout layout = new ConsoleLayout(640, 360, s.layout);
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        for (int i = 0; i < 169; i++) {
-            s.slicePage = i;
-            renderer.draw(new Bounds(640, 360), new ConsoleModel(s), 640, 360, -1, -1);
-            boolean more = false;
-            for (int y = layout.left.y; y < layout.left.end(); y++) {
-                for (int x = layout.left.x; x < layout.left.right(); x++) {
-                    String target = renderer.hit(x, y);
-                    if (target != null && target.startsWith("cell:")) seen.add(target);
-                    if (("slice:" + (i + 1)).equals(target)) more = true;
+        String[] routes = {"page:OVERVIEW", "page:STORAGE", "page:TASKS", "page:DEVICES"};
+        assertEquals(4, ConsoleTab.values().length);
+        for (int[] size : new int[][] {{320, 240}, {640, 360}, {854, 480}}) {
+            ConsoleLayout layout = new ConsoleLayout(size[0], size[1], s.layout);
+            for (Page page : Page.values()) {
+                s.page = page;
+                Bounds canvas = new Bounds(size[0], size[1]);
+                renderer.draw(canvas, new ConsoleModel(s), size[0], size[1], -1, -1);
+                PanelRect rail = layout.navigation;
+                for (int i = 0; i < routes.length; i++) {
+                    int y = rail.y + 3 + i * (layout.key + 3);
+                    assertEquals(routes[i], renderer.hit(rail.x + rail.w / 2, y + layout.key / 2));
+                    assertNull(renderer.hit(rail.x + rail.w / 2, y + layout.key + 1));
+                }
+                for (int i = 0; i < canvas.labels.size(); i++) {
+                    PanelRect label = canvas.labels.get(i);
+                    if (rail.contains(label.x, label.y)) assertEquals("2", canvas.text.get(i));
+                    assertFalse(canvas.text.get(i).contains("地图"));
+                }
+                for (int y = 0; y < size[1]; y += 3) for (int x = 0; x < size[0]; x += 3) {
+                    String action = renderer.hit(x, y);
+                    if (action != null) assertFalse(action.startsWith("cell:") || action.equals("links")
+                        || action.equals("above") || action.equals("below"));
                 }
             }
-            if (!more) break;
         }
-        assertEquals(169, seen.size());
     }
 
     @Test
-    void mapDistinguishesAirUnknownAndIncompleteCoverage() {
-        State state = example();
-        SnapshotStamp stamp = new SnapshotStamp(state.session, state.dimension, TelemetrySource.CLIENT_WORLD, 1, 2, 3);
-        BlockPos3 p = state.player;
-        state.topology = new SparseTopologySnapshot(stamp, p.offset(-6, 0, -6), p.offset(6, 0, 6),
-            Collections.singletonMap(p, BlockTopologyState.INTERACTABLE), Collections.emptySet(), false);
-        TopologyPanel map = new TopologyPanel(null, new ConsoleModel(state));
-        assertEquals("本层交互点  1", map.coverage());
-        assertEquals(BlockTopologyState.AIR, map.state(p.offset(1, 0, 0)));
-        assertNull(map.state(p.offset(0, 1, 0)));
-        state.topology = new SparseTopologySnapshot(stamp, p, p, Collections.emptyMap(), Collections.emptySet(), true);
-        map = new TopologyPanel(null, new ConsoleModel(state));
-        assertNull(map.state(p));
-        assertEquals("地图  部分采样", map.coverage());
-        state.session = new SessionId("changed");
-        assertEquals("地图  未知", new TopologyPanel(null, new ConsoleModel(state)).coverage());
+    void nearbyPointsExcludeUnknownUnloadedAndForeignCellsAndSortByDistance() {
+        State s = example();
+        BlockPos3 p = s.player;
+        java.util.Map<BlockPos3, BlockTopologyState> cells = new java.util.LinkedHashMap<>();
+        cells.put(p.offset(4, 0, 0), BlockTopologyState.INTERACTABLE);
+        cells.put(p.offset(1, 0, 0), BlockTopologyState.SOLID);
+        cells.put(p.offset(0, 1, 0), BlockTopologyState.INTERACTABLE);
+        cells.put(p.offset(3, 0, 0), BlockTopologyState.INTERACTABLE);
+        cells.put(p.offset(10, 0, 0), BlockTopologyState.INTERACTABLE);
+        s.topology = new SparseTopologySnapshot(
+            new SnapshotStamp(s.session, s.dimension, TelemetrySource.CLIENT_WORLD, 1, 2, 3),
+            p.offset(-6, -6, -6), p.offset(6, 6, 6), cells, Collections.singleton(p.offset(3, 0, 0)), true);
+        s.devices = ConsoleSources.devices(s);
+        assertEquals(Arrays.asList(p.offset(0, 1, 0), p.offset(4, 0, 0)), s.devices);
+        s.page = Page.DEVICES;
+        draw(s);
+        assertTrue(hasAction("select:0"));
+        assertTrue(hasAction("select:1"));
+        s.session = new SessionId("changed");
+        assertTrue(ConsoleSources.devices(s).isEmpty());
     }
 
     private Bounds draw(State state) {
