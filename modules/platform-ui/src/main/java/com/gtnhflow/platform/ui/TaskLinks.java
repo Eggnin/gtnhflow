@@ -1,6 +1,8 @@
 package com.gtnhflow.platform.ui;
 
-import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
+import java.util.Arrays;
+import java.util.BitSet;
+
 import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 
@@ -45,18 +47,8 @@ final class TaskLinks {
                 int last = first;
                 while (last + 1 < count && model.tasks.get(last + 1).pluginId().equals(source)) last++;
                 PanelRect a = tree.column(first, count, 6), b = tree.column(last, count, 6);
-                int w = Math.min(112, a.w);
-                PanelRect top = new PanelRect(a.x, tree.y, b.right() - a.x, height).center(w, height);
-                int y = top.end() + space / 2;
-                int x1 = a.x + a.w / 2, x2 = b.x + b.w / 2;
-                ui.fill(new PanelRect(x1, y, x2 - x1 + 1, 1), "cyan");
-                ui.fill(new PanelRect(top.x + w / 2, top.end(), 1, space / 2 + 1), "cyan");
-                for (int i = first; i <= last; i++) {
-                    PanelRect area = tree.column(i, count, 6);
-                    link(new PanelRect(area.x, y, area.w, space - space / 2), "cyan");
-                    branch(area.center(w, area.h), i, height, space);
-                }
-                node(top, "来源插件", source, pluginPage(source), "cyan", PanelIcon.PLUGINS);
+                PanelRect group = new PanelRect(a.x, tree.y, b.right() - a.x, tree.h);
+                new Group(first, last - first + 1).draw(group, height, space);
                 first = last + 1;
             }
         }
@@ -71,35 +63,72 @@ final class TaskLinks {
         return "page:PLUGINS";
     }
 
-    private void branch(PanelRect group, int index, int height, int space) {
-        TaskSnapshot task = model.tasks.get(index);
-        PanelRect middle = group.below(height + space).top(height);
-        PanelRect bottom = group.bottom(height);
-        int related = -1, pending = 0;
-        for (int i = 0; i < model.restrictions.size(); i++) {
-            if (model.restrictions.get(i).taskId().equals(task.taskId())) {
-                if (related < 0) related = i;
-                pending++;
+    private final class Group implements PanelTree.Painter {
+        private final int first, count;
+        private final int[] related, pending;
+
+        Group(int first, int count) {
+            this.first = first;
+            this.count = count;
+            related = new int[count];
+            pending = new int[count];
+            Arrays.fill(related, -1);
+            for (int i = 0; i < count; i++) {
+                TaskSnapshot task = model.tasks.get(first + i);
+                for (int j = 0; j < model.restrictions.size(); j++) {
+                    if (model.restrictions.get(j).taskId().equals(task.taskId())) {
+                        if (related[i] < 0) related[i] = j;
+                        pending[i]++;
+                    }
+                }
             }
         }
-        link(group.above(height).bottom(space), related < 0 ? "mint" : "gold");
-        node(middle, ConsoleSelection.state(task.state()), task.taskId().value(), "task:" + index, "mint", PanelIcon.TASKS);
-        if (related >= 0) {
-            UnresolvedRestriction item = model.restrictions.get(related);
-            node(bottom, "待核对 " + pending, item.reasonCode(), "review:" + related, "gold", PanelIcon.RESTRICTIONS);
-        } else {
-            node(bottom, "当前步骤", task.currentStepId().isPresent() ? task.currentStepId().get().value() : "未提供",
-                "task:" + index, "cyan", PanelIcon.DEVICE);
+
+        void draw(PanelRect group, int height, int space) {
+            int[] parents = new int[count * 2 + 1];
+            parents[0] = -1;
+            for (int i = 2; i < parents.length; i += 2) parents[i] = i - 1;
+            int stride = (group.w + 6) / count;
+            int width = Math.min(112, stride - 6);
+            PanelTree tree = new PanelTree(parents, -1, new BitSet(), PanelTree.Direction.DOWN,
+                width, height, stride - width, space);
+            tree.draw(ui, new PanelCamera(group).pan((group.w - tree.width) / 2, 0), this);
+        }
+
+        public void edge(PanelWidgets paint, int index, PanelRect parent, PanelRect child) {
+            int a = parent.x + parent.w / 2, b = child.x + child.w / 2;
+            int y = (parent.end() + child.y) / 2;
+            String tone = index % 2 == 1 ? "cyan" : related[index / 2 - 1] < 0 ? "mint" : "gold";
+            paint.fill(new PanelRect(a, parent.end(), 1, y - parent.end() + 1), tone);
+            paint.fill(new PanelRect(Math.min(a, b), y, Math.abs(a - b) + 1, 1), tone);
+            paint.fill(new PanelRect(b, y, 1, child.y - y), tone);
+            paint.fill(new PanelRect(b - 2, child.y - 3, 5, 1), tone);
+            paint.fill(new PanelRect(b - 1, child.y - 2, 3, 1), tone);
+        }
+
+        public void node(PanelWidgets paint, int index, PanelRect bounds) {
+            if (index == 0) {
+                String source = model.tasks.get(first).pluginId();
+                card(paint, bounds, "来源插件", source, pluginPage(source), "cyan", PanelIcon.PLUGINS);
+                return;
+            }
+            int offset = (index - 1) / 2;
+            TaskSnapshot task = model.tasks.get(first + offset);
+            String action = "task:" + (first + offset);
+            if (index % 2 == 1) {
+                card(paint, bounds, ConsoleSelection.state(task.state()), task.taskId().value(), action, "mint", PanelIcon.TASKS);
+            } else if (related[offset] >= 0) {
+                int row = related[offset];
+                card(paint, bounds, "待核对 " + pending[offset], model.restrictions.get(row).reasonCode(),
+                    "review:" + row, "gold", PanelIcon.RESTRICTIONS);
+            } else {
+                card(paint, bounds, "当前步骤", task.currentStepId().isPresent() ? task.currentStepId().get().value()
+                    : "未提供", action, "cyan", PanelIcon.DEVICE);
+            }
         }
     }
 
-    private void link(PanelRect r, String tone) {
-        ui.fill(r.center(1, r.h), tone);
-        ui.fill(r.bottom(4).center(5, 1), tone);
-        ui.fill(r.bottom(2).center(3, 1), tone);
-    }
-
-    private void node(PanelRect rect, String type, String detail, String action, String tone, PanelIcon symbol) {
+    private static void card(PanelWidgets ui, PanelRect rect, String type, String detail, String action, String tone, PanelIcon symbol) {
         ui.box(rect, ui.over(rect) ? "high" : "panel", false);
         ui.fill(rect.left(3), tone);
         PanelRect text = rect.pad(5, 3);

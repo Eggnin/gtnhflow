@@ -1,0 +1,32 @@
+GTNH Flow - UI library notices
+2026-12-24
+
+The following two independent Java 8 adaptations retain their respective upstream
+licenses. Their complete adapted sources are under META-INF/gtnhflow/ui/sources.
+They have no dependency on the game or each other. Corresponding repository:
+https://github.com/Eggnin/gtnhflow/tree/main/modules/platform-ui
+
+1. FlexDistribution.java
+Tower of Sighs and ApricityUI contributors. GNU LGPL v2.1 (LGPL-2.1.txt).
+https://github.com/Tower-of-Sighs/AUI/blob/69f7225747aebeb587ac80520957bd0a6878d8b0/common/src/main/java/com/sighs/apricityui/layout/Flex.java
+GTNH Flow extracted growToFill and shrinkToFit into a standalone Java class,
+changed the package and visibility and omitted the web and game dependencies.
+
+2. VirtualHeightIndex.java
+Low-Drag-MC and LDLib2 contributors. GNU LGPL v3 (LGPL-3.0.txt and GPL-3.0.txt).
+https://github.com/Low-Drag-MC/LDLib2/blob/909b571e31ccdf4220bdb3e1e3e0379f5a19892a/src/main/java/com/lowdragmc/lowdraglib2/gui/ui/elements/VirtualHeightIndex.java
+GTNH Flow adapted the row height index for Java 8, integer sizes, long offsets,
+a fixed-height fast path and logarithmic offset lookup.
+
+External, separately installed libraries (no upstream mod binaries included):
+ModularUI2, GTNewHorizons and CleanroomMC contributors, GNU LGPL v3.
+https://github.com/GTNewHorizons/ModularUI2/tree/befd43b8778e2f300f8ec8fffeeb8e1feacead9a
+NotEnoughItems for GTNH. https://github.com/GTNewHorizons/NotEnoughItems
+
+Rebuilding or replacing the two adapted classes:
+Use the corresponding GTNH Flow source revision. Replace either class under
+modules/platform-ui/src/main/java/com/gtnhflow/platform/ui/adapter/layout/
+and run gradlew :platform-ui:test. Both classes also compile independently
+with javac --release 8. Their resulting classes use the paths under
+com/gtnhflow/platform/ui/adapter/layout/ in the module archive.
+There is no warranty. See the accompanying license texts for details.

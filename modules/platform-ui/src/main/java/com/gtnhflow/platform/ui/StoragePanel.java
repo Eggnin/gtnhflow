@@ -1,6 +1,7 @@
 package com.gtnhflow.platform.ui;
 
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
@@ -35,7 +36,7 @@ final class StoragePanel {
             Entry entry = new Entry(source, i);
             if (entry.presence == SlotPresence.UNKNOWN) ui.center(tile, "?", "dim");
             else if (entry.presence != SlotPresence.EMPTY) {
-                entry.icon.paint(ui, tile.pad(2));
+                entry.paint(ui, tile.pad(2));
                 String qty = entry.quantity.length() > 3 ? "..." : entry.quantity;
                 PanelRect number = tile.pad(1).bottom(10).right(Math.min(tile.w - 2, ui.canvas.width(qty) + 2));
                 ui.fill(number, "plate");
@@ -81,7 +82,7 @@ final class StoragePanel {
             PanelRect row = list.column(i % cols, cols, 4).below(i / cols * 22).top(20);
             ui.fill(row, ui.over(row) ? "mesh" : "plate");
             if (entry.presence == SlotPresence.OCCUPIED || entry.presence == SlotPresence.ZERO_QUANTITY) {
-                entry.icon.paint(ui, row.left(20).pad(2));
+                entry.paint(ui, row.left(20).pad(2));
             }
             int amountWidth = Math.min(row.w - 51, ui.canvas.width(entry.amount()) + 5);
             ui.label(row.after(23).before(amountWidth), entry.name, "white");
@@ -114,20 +115,28 @@ final class StoragePanel {
 
     private static final class Entry {
         final PanelIcon icon;
+        final ItemKey item;
         final SlotPresence presence;
         final String name, quantity;
+
+        void paint(PanelWidgets ui, PanelRect bounds) {
+            if (item == null) icon.paint(ui, bounds);
+            else ui.item(bounds, item);
+        }
 
         Entry(ContainerInventorySnapshot source, int index) {
             String key;
             if (index < source.itemSlots().size()) {
                 SlotSnapshot slot = source.itemSlots().get(index);
                 presence = slot.presence();
+                item = slot.itemKey().orElse(null);
                 icon = PanelIcon.SOLID;
                 quantity = Long.toString(slot.count());
                 key = slot.itemKey().map(Object::toString).orElse("");
             } else {
                 FluidSlotSnapshot tank = source.fluidSlots().get(index - source.itemSlots().size());
                 presence = tank.presence();
+                item = null;
                 icon = PanelIcon.FLUID;
                 quantity = Long.toString(tank.amountMb());
                 key = tank.fluidKey().map(Object::toString).orElse("");

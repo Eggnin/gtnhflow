@@ -15,6 +15,17 @@ final class PanelRect {
     int end() { return y + h; }
     boolean contains(int px, int py) { return px >= x && px < right() && py >= y && py < end(); }
 
+    PanelRect intersect(PanelRect other) {
+        int left = Math.max(x, other.x), top = Math.max(y, other.y);
+        return new PanelRect(left, top, Math.min(right(), other.right()) - left, Math.min(end(), other.end()) - top);
+    }
+
+    boolean empty() { return w <= 0 || h <= 0; }
+
+    boolean encloses(PanelRect r) {
+        return r.x >= x && r.y >= y && r.right() <= right() && r.end() <= end();
+    }
+
     PanelRect top(int n) { return new PanelRect(x, y, w, Math.min(n, h)); }
     PanelRect bottom(int n) { return new PanelRect(x, end() - Math.min(n, h), w, Math.min(n, h)); }
     PanelRect left(int n) { return new PanelRect(x, y, Math.min(n, w), h); }

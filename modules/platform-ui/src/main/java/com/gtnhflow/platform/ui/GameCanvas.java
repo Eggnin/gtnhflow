@@ -6,12 +6,21 @@ import net.minecraft.client.renderer.Tessellator;
 
 import org.lwjgl.opengl.GL11;
 
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.platform.ui.adapter.ClientUiLibraries;
+
 final class GameCanvas implements PanelCanvas, AutoCloseable {
     private final FontRenderer font;
+    private final ClientUiLibraries libraries;
     private boolean filling;
 
     GameCanvas(FontRenderer font) {
+        this(font, null);
+    }
+
+    GameCanvas(FontRenderer font, ClientUiLibraries libraries) {
         this.font = font;
+        this.libraries = libraries;
         GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_COLOR_BUFFER_BIT | GL11.GL_CURRENT_BIT
             | GL11.GL_TEXTURE_BIT | GL11.GL_DEPTH_BUFFER_BIT);
         GL11.glDisable(GL11.GL_LIGHTING);
@@ -54,6 +63,19 @@ final class GameCanvas implements PanelCanvas, AutoCloseable {
         flush();
         // 1.7.10 renderCharAtPos falls back to Unicode pages for CJK even with unicodeFlag off.
         font.drawString(value, x, y, argb);
+    }
+
+    @Override
+    public boolean item(ItemKey key, int x, int y, int size) {
+        if (libraries == null) return false;
+        flush();
+        GL11.glPushAttrib(GL11.GL_ENABLE_BIT | GL11.GL_CURRENT_BIT | GL11.GL_TEXTURE_BIT | GL11.GL_COLOR_BUFFER_BIT);
+        try {
+            GL11.glColor4f(1f, 1f, 1f, 1f);
+            return libraries.drawItem(key, x, y, size);
+        } finally {
+            GL11.glPopAttrib();
+        }
     }
 
     @Override

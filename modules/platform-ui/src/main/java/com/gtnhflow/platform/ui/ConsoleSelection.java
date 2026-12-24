@@ -69,13 +69,12 @@ final class ConsoleSelection {
     private void list(PanelRect rail) {
         ui.box(rail, "screen", true);
         PanelRect inside = rail.pad(3);
-        int visible = inside.h / 23;
-        int start = Math.min(Math.max(0, m.index - visible / 2), Math.max(0, count - visible));
-        for (int i = start; i < count && i < start + visible; i++) {
+        PanelRows rows = PanelRows.centered(inside, count, 23, m.index);
+        for (int i = rows.first; i < rows.end; i++) {
             String text = m.page == Page.TASKS ? m.tasks.get(i).taskId().value()
                 : m.page == Page.RESTRICTIONS ? m.restrictions.get(i).resourceKey().canonicalId()
                 : m.entries.get(i).title;
-            PanelRect row = inside.below((i - start) * 23).top(21);
+            PanelRect row = rows.row(i).above(2);
             ui.button(row, text, "select:" + i, i == m.index ? "accent" : "mid");
             if (i == m.index) ui.fill(row.left(2), "accent");
         }

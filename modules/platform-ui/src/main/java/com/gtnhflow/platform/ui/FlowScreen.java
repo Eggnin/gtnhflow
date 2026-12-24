@@ -1,18 +1,24 @@
 package com.gtnhflow.platform.ui;
 
+import java.util.Optional;
+
 import net.minecraft.client.gui.GuiScreen;
 
 import org.lwjgl.input.Mouse;
+
+import com.gtnhflow.platform.ui.adapter.ClientUiLibraries;
 
 final class FlowScreen extends GuiScreen {
     private final FlowConsole console;
     private final ScreenKeys keys;
     private final ConsoleRenderer renderer = new ConsoleRenderer();
+    private final ClientUiLibraries libraries;
     private ConsoleModel drawn;
 
     FlowScreen(FlowConsole console, ScreenKeys keys) {
         this.console = console;
         this.keys = keys;
+        this.libraries = new ClientUiLibraries(console::reportFailure);
     }
 
     @Override
@@ -29,7 +35,7 @@ final class FlowScreen extends GuiScreen {
     @Override
     public void drawScreen(int x, int y, float partialTick) {
         if (!console.isOpen()) return;
-        try (GameCanvas canvas = new GameCanvas(mc.fontRenderer)) {
+        try (GameCanvas canvas = new GameCanvas(mc.fontRenderer, libraries)) {
             ConsoleModel model = console.model();
             renderer.draw(canvas, model, width, height, x, y);
             drawn = model;
@@ -37,6 +43,12 @@ final class FlowScreen extends GuiScreen {
             console.reportFailure("CONSOLE_DRAW_FAILED", failure);
             console.close();
         }
+    }
+
+    /** Passive handoff for an explicit viewer drop event. No polling, no stack mutation. */
+    Optional<PanelInput.Drop> viewerDrop(int x, int y) {
+        if (drawn == null || !console.isOpen() || mc.currentScreen != this || keys.stopHeld()) return Optional.empty();
+        return renderer.drop(console.model(), x, y, libraries::draggedItem);
     }
 
     @Override

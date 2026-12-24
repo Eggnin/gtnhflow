@@ -1,27 +1,28 @@
 package com.gtnhflow.platform.ui;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
 
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 import com.gtnhflow.platform.ui.ConsoleModel.Page;
 
 /** One input surface per screen. The side tabs, controls and page share the same scaled bounds. */
 public final class ConsoleRenderer {
-    private final List<PanelWidgets.Target> targets = new ArrayList<>();
+    private final PanelInput input = new PanelInput();
     private final PanelDrag drag = new PanelDrag();
 
-    public String hit(int x, int y) {
-        for (PanelWidgets.Target target : targets) {
-            if (target.bounds.contains(x, y)) return target.action;
-        }
-        return null;
+    public String hit(int x, int y) { return input.click(x, y); }
+
+    Optional<PanelInput.Drop> drop(ConsoleModel model, int x, int y, Supplier<Optional<ItemKey>> source) {
+        return drag.active() ? Optional.empty() : input.drop(model, x, y, source);
     }
 
     PanelDrag drag() { return drag; }
 
     public void draw(PanelCanvas canvas, ConsoleModel model, int width, int height, int mouseX, int mouseY) {
-        targets.clear();
+        List<PanelWidgets.Target> targets = input.begin();
         boolean modal = !model.confirm.isEmpty();
         PanelWidgets ui = new PanelWidgets(canvas, model.theme, targets, modal ? -1 : mouseX, modal ? -1 : mouseY);
         canvas.fill(0, 0, width, height, 0x99000000);
@@ -30,17 +31,19 @@ public final class ConsoleRenderer {
             Math.min(layout.shell.h, height - layout.shell.y - 3)), "shadow");
         ui.box(layout.shell, "shell", false);
         navigation(ui, model, layout);
-        ConsolePages pages = new ConsolePages(ui, model);
+        PanelWidgets page = ui.within(layout.page);
+        ConsolePages pages = new ConsolePages(page, model);
         switch (model.page) {
             case OVERVIEW:
-                new OverviewPanels(ui, model, layout).draw();
+                new OverviewPanels(page, model, layout).draw();
                 break;
-            case STORAGE: new StoragePanel(ui, model).draw(layout.page); break;
-            case DEVICES: new DevicePanel(ui, model).draw(layout.page); break;
+            case STORAGE: new StoragePanel(page, model).draw(layout.page); break;
+            case DEVICES: new DevicePanel(page, model).draw(layout.page); break;
             case SETTINGS: pages.settings(layout.page); break;
             case DIAGNOSTICS: pages.diagnostics(layout.page); break;
-            default: new ConsoleSelection(ui, model).draw(layout.page);
+            default: new ConsoleSelection(page, model).draw(layout.page);
         }
+        if (!page.hint.isEmpty()) ui.hint = page.hint;
         if (!model.layout.locked) {
             if (model.page == Page.OVERVIEW) {
                 if (!layout.compact) {
@@ -63,6 +66,7 @@ public final class ConsoleRenderer {
         }
         tools(ui, model, layout, modal);
         footer(ui, model, layout, modal);
+        input.publish(model);
     }
 
     private void handle(PanelWidgets ui, ConsoleLayout layout, String side, String hint) {

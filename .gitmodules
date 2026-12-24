@@ -1,0 +1,12 @@
+[submodule "ui-ModularUI2"]
+	path = docs/ui-upstream/ModularUI2
+	url = https://github.com/GTNewHorizons/ModularUI2.git
+	shallow = true
+[submodule "ui-ApricityUI"]
+	path = docs/ui-upstream/ApricityUI
+	url = https://github.com/Tower-of-Sighs/AUI.git
+	shallow = true
+[submodule "ui-LDLib2"]
+	path = docs/ui-upstream/LDLib2
+	url = https://github.com/Low-Drag-MC/LDLib2.git
+	shallow = true

@@ -2,6 +2,7 @@ package com.gtnhflow.platform.ui;
 
 import java.util.List;
 
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
 
 /** Stateless primitives except for the current frame's pointer targets and hover hint. */
@@ -9,10 +10,12 @@ final class PanelWidgets {
     static final class Target {
         final PanelRect bounds;
         final String action;
+        final String dropId;
 
-        Target(PanelRect bounds, String action) {
+        Target(PanelRect bounds, String action, String dropId) {
             this.bounds = bounds;
             this.action = action;
+            this.dropId = dropId;
         }
     }
 
@@ -21,10 +24,12 @@ final class PanelWidgets {
     private final UiThemeTokens theme;
     private final List<Target> targets;
     private final int mouseX, mouseY;
+    private final PanelRect clip;
     String hint = "";
 
     PanelWidgets(PanelCanvas canvas, UiThemeTokens theme, List<Target> targets, int mouseX, int mouseY) {
         this.canvas = canvas;
+        clip = canvas instanceof PanelClip ? ((PanelClip) canvas).bounds : null;
         this.theme = theme;
         this.targets = targets;
         this.mouseX = mouseX;
@@ -34,10 +39,33 @@ final class PanelWidgets {
 
     int color(String token) { return ConsoleThemes.resolve(theme, token); }
 
-    boolean over(PanelRect r) { return r.contains(mouseX, mouseY); }
+    PanelWidgets within(PanelRect region) {
+        return new PanelWidgets(new PanelClip(canvas, region), theme, targets, mouseX, mouseY);
+    }
+
+    boolean over(PanelRect r) {
+        return (clip == null || clip.contains(mouseX, mouseY)) && r.contains(mouseX, mouseY);
+    }
+
+    void item(PanelRect area, ItemKey key) {
+        int size = Math.min(area.w, area.h);
+        PanelRect square = area.center(size, size);
+        if (size > 0 && !canvas.item(key, square.x, square.y, size)) PanelIcon.SOLID.paint(this, square);
+    }
 
     void target(PanelRect r, String action) {
-        if (action != null && r.w > 0 && r.h > 0) targets.add(new Target(r, action));
+        if (action != null) register(r, action, null);
+    }
+
+    /** The drop ID is not an action. A page must opt in to this target explicitly. */
+    void itemTarget(PanelRect r, String action, String dropId) {
+        if (dropId == null || dropId.trim().isEmpty()) throw new IllegalArgumentException("Missing drop ID");
+        register(r, action, dropId);
+    }
+
+    private void register(PanelRect r, String action, String dropId) {
+        if (clip != null) r = r.intersect(clip);
+        if (!r.empty()) targets.add(new Target(r, action, dropId));
     }
 
     void drawColor(PanelRect r, int argb) {
@@ -49,10 +77,11 @@ final class PanelWidgets {
     }
 
     void border(PanelRect r, String token) {
-        fill(r.top(1), token);
-        fill(r.left(1), token);
-        fill(r.bottom(1), token);
-        fill(r.right(1), token);
+        int stroke = theme.borderWidthPx();
+        fill(r.top(stroke), token);
+        fill(r.left(stroke), token);
+        fill(r.bottom(stroke), token);
+        fill(r.right(stroke), token);
     }
 
     void box(PanelRect r, String token, boolean inset) {
@@ -135,7 +164,7 @@ final class PanelWidgets {
     void meter(PanelRect area, int used, int capacity, String tone) {
         box(area, "well", true);
         PanelRect rail = area.pad(2);
-        int pixels = capacity <= 0 ? 0 : (int) Math.ceil(rail.w * (double) used / capacity);
+        int pixels = capacity <= 0 ? 0 : (int) Math.ceil(rail.w * (double) Math.min(capacity, Math.max(0, used)) / capacity);
         fill(rail.left(pixels), tone);
         for (int i = 1; i < 10; i++) fill(rail.after(rail.w * i / 10).left(1), "panel");
     }

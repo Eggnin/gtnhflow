@@ -1,10 +1,15 @@
 package com.gtnhflow.platform.ui;
 
+import com.gtnhflow.api.publicapi.model.ItemKey;
+
 /** All coordinates and font metrics are in scaled GUI pixels. Text starts at its top left. */
 public interface PanelCanvas {
     void fill(int x, int y, int width, int height, int argb);
 
     void text(String value, int x, int y, int argb);
+
+    /** A renderer may decline a preview (for example a tag-dependent icon or a headless canvas). */
+    default boolean item(ItemKey key, int x, int y, int size) { return false; }
 
     int width(String value);
 

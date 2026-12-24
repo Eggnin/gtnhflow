@@ -31,6 +31,8 @@ public final class ConsoleThemes {
 
     /** The inset display has its own contrast range, including on light frames. */
     static int resolve(UiThemeTokens theme, String token) {
+        Integer override = theme.argbColors().get(token);
+        if (override != null) return override;
         boolean light = "alloy".equals(theme.themeId()) || "quartz".equals(theme.themeId());
         switch (token) {
             case "light": return light ? 0xfff2f2f2 : theme.colorOrDefault("edge", 0xff515864);

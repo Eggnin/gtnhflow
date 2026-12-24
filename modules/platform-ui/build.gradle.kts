@@ -30,6 +30,7 @@ tasks.withType<JavaCompile>().configureEach {
 val junitVersion = providers.gradleProperty("junitVersion").get()
 val gtnhlibVersion = providers.gradleProperty("gtnhlibVersion").get()
 val modularUiVersion = providers.gradleProperty("modularUiVersion").get()
+val neiVersion = providers.gradleProperty("neiVersion").get()
 val modularUi2Version = providers.gradleProperty("modularUi2Version").get()
 
 val rfgMcClasspath = project(":app-bootstrap").extra["gtnhflowRfgMcClasspath"] as FileCollection
@@ -44,10 +45,20 @@ dependencies {
     compileOnly("com.github.GTNewHorizons:ModularUI:$modularUiVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:ModularUI2:$modularUi2Version:dev") { isTransitive = false }
 
+    compileOnly("com.github.GTNewHorizons:NotEnoughItems:$neiVersion:dev") { isTransitive = false }
+
     testImplementation(platform("org.junit:junit-bom:$junitVersion"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation(rfgMcClasspath)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+// Keep the Java 8 adaptations with their license texts, independent of the optional source checkouts.
+tasks.processResources {
+    from("src/main/java") {
+        include("com/gtnhflow/platform/ui/adapter/layout/*.java")
+        into("META-INF/gtnhflow/ui/sources")
+    }
 }
 
 tasks.test {

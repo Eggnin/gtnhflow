@@ -1,5 +1,7 @@
 package com.gtnhflow.platform.ui;
 
+import com.gtnhflow.platform.ui.PanelFlex.Track;
+
 /** All measurements are scaled game pixels. Drawing and pointer input share these rectangles. */
 final class ConsoleLayout {
     static final int TRACK = 6;
@@ -28,14 +30,17 @@ final class ConsoleLayout {
         int lw = compact ? 0 : clamp(page.w * prefs.left / 100, 84, page.w - 282);
         int rw = compact ? clamp(page.w * prefs.right / 100, 94, page.w - 151)
             : clamp(page.w * prefs.right / 100, 108, page.w - lw - 165);
-        right = page.right(rw);
-        rightEdge = page.before(rw).right(TRACK);
-        leftEdge = page.after(lw).left(compact ? 0 : TRACK);
-        middle = page.after(lw + leftEdge.w).before(rw + TRACK);
+        PanelRect[] columns = PanelFlex.columns(page, 0, Track.fixed(lw), Track.fixed(compact ? 0 : TRACK),
+            Track.fill(0), Track.fixed(TRACK), Track.fixed(rw));
+        leftEdge = columns[1];
+        middle = columns[2];
+        rightEdge = columns[3];
+        right = columns[4];
         int lower = clamp(page.h * prefs.lower / 100, 48, page.h - 83);
-        bottom = page.left(lw).bottom(lower);
-        lowerEdge = page.left(lw).above(lower).bottom(TRACK);
-        left = page.left(lw).above(lower + TRACK);
+        PanelRect[] rows = PanelFlex.rows(columns[0], 0, Track.fill(0), Track.fixed(TRACK), Track.fixed(lower));
+        left = rows[0];
+        lowerEdge = rows[1];
+        bottom = rows[2];
         westEdge = frame.left(wing).below(navigation.h).right(6).center(6, 36);
         eastEdge = frame.right(wing).below(tools.h).left(6).center(6, 36);
     }
