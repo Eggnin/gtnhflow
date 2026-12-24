@@ -20,7 +20,7 @@ function furnaceSchematic({positions,bound,healthy}) {
     for (let col=0;col<3;col++) {
       for (let level=0;level<4;level++) {
         const x=168+side*col*32, y=101-col*14+level*34
-        const index=positions.findIndex(p=>p.face[0]===side && p.face[1]===col && p.face[2]===level)
+        const index=positions.findIndex(p=>p.face?.[0]===side && p.face[1]===col && p.face[2]===level)
         const marker=index<0?'':bound.includes(positions[index].id)?'var(--ok)':'var(--accent)'
         const part=level===1||level===2?'coil':side===-1 && col===1 && level===3?'screen':'plate'
         faces+=`<g transform="matrix(${side} -0.4375 0 1 ${x} ${y})">${tile(part,marker)}</g>`
@@ -37,6 +37,6 @@ function furnaceSchematic({positions,bound,healthy}) {
       <path fill="#92a3b4" stroke="#1b2632" stroke-width="2" d="M0 0h32v32H0z"/>
       <path fill="${i===1&&j===1?'#151d29':'#798b9c'}" stroke="#bed0df" d="M4 4h24v24H4z"/></g>`
   }
-  return `<svg class="furnace mono" viewBox="0 0 336 254" role="img" aria-label="电力高炉演示方位，编号对应下方四个仓室"
+  return `<svg class="furnace mono" viewBox="0 0 336 254" role="img" aria-label="电力高炉模拟方位，编号对应当前实例的仓室列表"
     style="--heat:${healthy?'#fc9843':'#867169'}">${faces}${marks}</svg>`
 }

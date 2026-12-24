@@ -1,13 +1,13 @@
 // Generic host for the offline review. All state is scoped to this instance.
 function mountPrototype(root, kit, plugins, createFrame) {
-  const {icon, square, toggle, freeze} = kit
-  const themes = {foundry:['熔炉橙','#ff923e'], cryogenic:['冷却蓝','#53d9f5'], quartz:['石英白','#c8e3e3']}
+  const {icon, glyph, square, toggle, freeze} = kit
+  const themes = {alloy:['合金灰','#a6bedc'],foundry:['熔炉橙','#ff923e'], cryogenic:['冷却蓝','#53d9f5'], quartz:['石英白','#c8e3e3']}
   const registry = new Map()
   const slots = ['nav','hud','tools','settings']
   const events = []
   let current, modal, lastTrigger, timer
   let restricted = true, stopped = false, fault = false, gap = false
-  let theme = 'foundry'
+  let theme = 'alloy'
   const flags = () => freeze({stopped, fault})
   const log = (category, message) => {
     const now = new Date()
@@ -64,12 +64,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
   const main = root.querySelector('main')
   const layer = root.querySelector('#layer')
   const frame = createFrame(prefs('layout'), message=>log('UI_ACTION',message))
-  const logo = `<div class="brand"><svg viewBox="0 0 36 38" fill="currentColor" aria-hidden="true">
-    <path d="M18 1 35 10 28 14 11 5zM9 6 26 15 19 19 2 10z"/>
-    <path d="M1 12 17 21V37L1 28z" opacity=".77"/>
-    <path d="M19 21 35 12v6l-10 5v3l8-4v5l-8 4v3l-6 3z"/>
-    <path d="M6 18 12 21v3l-6-3zm0 6 6 3v3l-6-3z" fill="var(--shell)"/>
-    </svg><span>GTNH <strong>Flow</strong></span></div>`
+  const tool=(id,label,op,extra='')=>`<button class="side-button" data-act="${op}" title="${label}" aria-label="${label}">${glyph(id)}${extra}</button>`
   function render() {
     const views = [...registry].map(([id,h])=>({id,h,vm:h.read(flags())}))
     const entries = key => views.flatMap(({id,h,vm})=>
@@ -79,17 +74,21 @@ function mountPrototype(root, kit, plugins, createFrame) {
     const active = pages.find(e=>e.key===current) || pages[0]
     current = active?.key
     document.documentElement.dataset.theme = theme
-    root.querySelector('header').innerHTML = logo + `<nav aria-label="工作区">${pages.map(e=>
-      `<button class="${current===e.key?'active':''}" data-act="nav:${e.key}">${icon(e.icon)}${e.label}${e.badge?.(e.vm)||''}</button>`
-    ).join('')}</nav><div class="tools">
-      ${blocks('tools')}
-      <button class="verify ${restricted?'':'dim'}" title="待核对资源" aria-label="待核对资源" data-act="open:verify">
-        ${icon(restricted?'warn':'shield')}<span class="caption">待核对资源</span><span class="tag">${+restricted}</span></button>
-      <span class="sep"></span>
-      <button class="layout-switch" data-act="layout:fill" aria-keyshortcuts="O">${icon('width')}<span></span></button>
-      ${square('log','黑匣子 · 打开本地日志目录','open:logs:dir','ghost '+(fault?'bad':''))}
-      ${square('gear','设置','open:settings','ghost')}
-      <button class="btn danger" data-act="${stopped?'open:resume':'stop'}">${icon('stop')}${stopped?'已急停':'急停 <kbd>F8</kbd>'}</button></div>`
+    root.querySelector('header').innerHTML = `
+      <div class="rack">
+        <nav aria-label="工作区">${pages.map(e=>`
+          <button aria-label="${e.label}" title="${e.label}" class="side-button ${current===e.key?'active':''}" data-act="nav:${e.key}"
+            ${e.drop?`data-item-drop="${e.drop}" data-owner="${e.owner}"`:''}>${glyph(e.icon)}${e.badge?.(e.vm)||''}</button>
+        `).join('')}</nav>
+        ${tool('log','黑匣子 · 本地日志','open:logs:dir')}
+        ${tool('gear','设置','open:settings')}
+        ${tool('width','铺满','layout:fill','<span hidden></span>')}
+      </div>
+      <div class="tools">
+        ${tool('stop',stopped?'复位急停':'急停 (F8)',stopped?'open:resume':'stop')}
+        ${tool(restricted?'warn':'shield','待核对资源','open:verify',`<span class="tag">${+restricted}</span>`)}
+        ${blocks('tools')}
+      </div>`
     root.querySelector('#alert').innerHTML = fault || stopped ?
       `<button data-act="open:${fault?'logs':'resume'}">${icon('warn','small')}${fault?'黑匣子写入失败 · 记录有缺口，已停止接纳新动作':'急停生效 · 已释放控制权，查看复位选项'} ${icon('next','small')}</button>` : ''
     main.dataset.owner = active?.owner || ''
@@ -98,9 +97,9 @@ function mountPrototype(root, kit, plugins, createFrame) {
       <p>导航、工具栏、状态栏和设置中的插件入口已移除。仍可核对资源、查看本地日志或急停。</p>
       <div><button class="btn primary" data-act="open:settings">管理插件</button></div></div></div>`
     root.querySelector('footer').innerHTML =
-      `<span class="row ${fault||stopped?'bad':'good'}"><i class="pip lit"></i>${stopped?'已急停':fault?'诊断异常':'系统就绪'}</span>
-      <i class="sep"></i><span class="row optional">${icon('world')} 主世界 <span class="mono dim coords">X 1284　Y 64　Z -736</span></span>
-      <span class="dim optional">/　离线模拟</span><span class="grow"></span>${blocks('hud')}
+      `<b class="wordmark">GTNH Flow</b>
+      <span class="row ${fault||stopped?'bad':'good'}"><i class="pip"></i>${stopped?'已急停':fault?'诊断异常':'就绪'}</span>
+      <span class="grow"></span>${blocks('hud')}
       <i class="sep"></i><button data-act="open:logs" class="${fault?'bad':''}" aria-label="黑匣子状态">${icon('disk')}<span class="label">黑匣子${fault?'异常':'正常'}</span></button>`
     const dialog = modal && (modal.owner
       ? registry.get(modal.owner)?.dialog(views.find(v=>v.id===modal.owner).vm, modal.name)
@@ -120,7 +119,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
     if (name==='settings') return {title:'设置', body:`
       ${frame.settings()}
       <h4>界面主题</h4>
-      <div class="row">${Object.entries(themes).map(([id,[label,color]])=>
+      <div class="row wrap">${Object.entries(themes).map(([id,[label,color]])=>
         `<button class="swatch ${theme===id?'active':''}" data-act="theme:${id}"><i style="background:${color}"></i>${label}</button>`).join('')}</div>
       <hr class="line"><h4>插件管理</h4>
       ${plugins.map(p=>`<div class="spread"><div><b>${p.label}</b><p class="small">${registry.has(p.id)?'已接入导航、状态栏、快捷工具和设置':'未启用 · 保留当前档案偏好'}</p></div>
@@ -176,9 +175,11 @@ function mountPrototype(root, kit, plugins, createFrame) {
     if (!op && !registry.has(owner)) return
     const before = modal
     const oldPage = current
+    let scrollTop=false
     log('UI_ACTION', (owner || '平台') + ' / ' + action)
     if (!op) {
       const response = registry.get(owner).command(parts,flags()) || {}
+      scrollTop=response.scrollTop
       if (response.page) { current=owner+':'+response.page; modal=null }
       if (response.open) modal={owner,name:response.open}
       if (response.close) modal=null
@@ -208,11 +209,13 @@ function mountPrototype(root, kit, plugins, createFrame) {
     }
     if (!before && modal) lastTrigger = action
     render()
-    if (oldPage!==current) main.scrollTop=0
+    if (oldPage!==current || scrollTop) main.scrollTop=0
     if (before && !modal && lastTrigger) root.querySelector(`[data-act="${lastTrigger}"]`)?.focus({preventScroll:true})
   }
   root.addEventListener('click', e=>{
     if (e.target===layer) return act('close')
+    const control=e.target.closest('[data-log]')
+    if (control) log('UI_ACTION',control.dataset.log)
     const el = e.target.closest('button[data-act]')
     if (el) act(el.dataset.act, el.closest('[data-owner]')?.dataset.owner)
   })
@@ -231,6 +234,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
     if (e.target.dataset.number && !e.target.value) e.target.value=e.target.defaultValue
   })
   root.addEventListener('change', e=>{
+    if (e.target.matches('select[aria-label],input[aria-label]:not([data-number])')) log('UI_ACTION',e.target.getAttribute('aria-label'))
     if (e.target.id==='verified') layer.querySelector('[data-act="release"]').disabled=!e.target.checked
   })
   document.addEventListener('keydown',e=>{
@@ -251,4 +255,8 @@ function mountPrototype(root, kit, plugins, createFrame) {
   plugins.forEach(connect)
   log('TASK_LIFECYCLE','世界会话 S01 · 模拟数据')
   render()
+  return (zone,key)=>{
+    if (modal || !root.contains(zone) || !/^[a-zA-Z0-9-]+$/.test(key)) return
+    act(':'+zone.dataset.itemDrop+':'+key,zone.closest('[data-owner]')?.dataset.owner)
+  }
 }

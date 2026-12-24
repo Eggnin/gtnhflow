@@ -33,6 +33,18 @@
   --speed: 140ms;
   --shadow: 0 12px 32px #0004, 0 2px 5px #0003;
 }
+[data-theme="alloy"] {
+  color-scheme: light;
+  --canvas: #cbccd4; --shell: #cbccd4; --panel: #cbccd4;
+  --well: #9a9fb4; --tile: #adb0c4; --high: #c4d4eb; --grid: #b3b6c6;
+  --steel: #cbccd4; --rim: #413f54; --edge: #878fa5; --faint: #afb2c1;
+  --ink: #292839; --mid: #393848; --dim: #444359; --accent: #334a81;
+  --shine: #30487f; --on: #fff; --ok: #13513c; --bad: #882138;
+  --warn: #76380c; --info: #33477b;
+  --raised: inset 3px 3px #e7e9f3,inset -3px -3px #737a92;
+  --inset: inset 3px 3px #878fa5,inset -3px -3px #f2f2f2;
+  --shadow: 0 4px 0 #0004;
+}
 [data-theme="cryogenic"] {
   --canvas: #0a161f; --shell: #0f202c; --panel: #132531; --well: #0b1923;
   --tile: #1a3140; --high: #244351; --edge: #34505f; --faint: #233b4b;

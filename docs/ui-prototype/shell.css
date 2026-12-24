@@ -1,30 +1,51 @@
-#app { position: absolute; inset: var(--top) var(--right) var(--bottom) var(--left);
-  display: flex; flex-direction: column; container: frame / inline-size;
-  background: var(--steel); padding: 7px; border: 2px solid var(--rim);
-  box-shadow: inset 3px 3px #ffffff74, inset -3px -3px #0007, 0 6px 0 #0006, 0 12px 32px #0005 }
-header, footer { flex: none; display: flex; align-items: center; padding: 0 10px; background: var(--shell); z-index: 4; border: 2px solid var(--rim) }
-header { height: 49px; gap: 16px; box-shadow: var(--raised) }
-.brand { display: flex; align-items: center; gap: 6px; white-space: nowrap; font: 800 18px/1 var(--display); letter-spacing: -.6px }
-.brand svg { color: var(--accent); width: 27px; height: 31px }
-.brand span { margin-top: 4px }
-.brand strong { color: var(--accent) }
-nav { display: flex; gap: 3px }
-nav button,.tools button:not(.danger) { padding: 0 11px; gap: 6px; font-size: 13px; height: 32px; color: var(--mid);
-  border: 1px solid var(--rim); background: var(--tile); box-shadow: var(--raised) }
-nav button.active { color: var(--accent); background: var(--well); box-shadow: var(--inset); font-weight: 600 }
-nav button:hover, .tools button:not(.danger):hover { background: var(--high); color: var(--accent) }
-nav .icon,.tools .icon { width: 16px; height: 16px }
-nav .tag, .tools .tag { padding: 0 4px }
-.tools { display: flex; align-items: center; margin-left: auto; gap: 4px }
-.tools button.square:not(.danger) { width: 32px; padding: 0 }
-.tools .danger { font-size: 13px; height: 32px; padding: 0 10px; font-weight: 650; color: #ffecec; border-color: #2c090e; background: #a63734; box-shadow: var(--raised) }
-.tools .danger:hover:not(:disabled) { background: #be3d39; color: white }
-.tools .verify:not(.danger,.dim) { color: var(--warn) }
-.tools .sep, footer .sep { height: 20px; border-left: 1px solid var(--rim); margin: 0 3px }
-main { flex: 1; min-height: 0; position: relative; overflow: auto; border-inline: 2px solid var(--rim); background: var(--canvas) }
+#app {
+  --wing: clamp(40px,min(6.8vh,4.2vw),70px);
+  --key: calc(var(--wing) - 13px);
+  --lip: #f2f2f2;
+  position: absolute; inset: var(--top) var(--right) var(--bottom) var(--left);
+  container: machine / size; display: grid; grid-template-columns: var(--wing) minmax(0,1fr) var(--wing);
+  grid-template-rows: auto minmax(0,1fr) auto;
+}
+#app::before,.rack,.tools {
+  background: var(--shell); border: 3px solid var(--rim);
+  box-shadow: inset 4px 4px color-mix(in srgb,var(--shell),white 76%),inset -4px -4px var(--edge),0 4px 0 #0005;
+}
+#app::before { content: ""; grid-area: 1/2/4/3; pointer-events: none }
+header { display: contents }
+.rack,.tools,nav { display: flex; flex-direction: column; align-items: center; gap: clamp(3px,.58vh,8px) }
+.rack,.tools { position:absolute; top:0; padding: 9px 0 11px; width: calc(var(--wing) + 4px); z-index: 5 }
+.rack { left: 0; border-right: none; padding-left: 2px; box-shadow: inset 4px 4px color-mix(in srgb,var(--shell),white 76%),inset 0 -4px var(--edge) }
+.tools { right: 0; border-left:none; padding-right: 3px; box-shadow: inset 0 4px color-mix(in srgb,var(--shell),white 76%),inset -4px -4px var(--edge) }
+.tools::before,.rack::before { content:""; position:absolute; top:0; bottom:4px; width:7px; background:var(--shell); border-top: 4px solid color-mix(in srgb,var(--shell),white 76%) }
+.rack::before { right: -4px }
+.tools::before { left: -4px }
+nav:empty { display: none }
+.side-button { position: relative; width: var(--key); height: var(--key); background: var(--tile);
+  border: 3px solid var(--rim); box-shadow: var(--raised); color: #f7f7fc }
+.side-button:hover,.side-button.active { color: white; background: var(--high) }
+.side-button:is(:hover,:focus-visible)::after {
+  content:attr(aria-label); display:block;position:absolute;left:calc(100% + 11px);z-index:7;
+  padding:5px 9px;font-size:14px; font-weight:400; color:#fcfbff; background:#100719f7; border:2px solid #553088;
+  outline:2px solid #100919;pointer-events:none
+}
+.tools .side-button:is(:hover,:focus-visible)::after { left:auto;right:calc(100% + 11px) }
+.side-button.active { box-shadow:var(--inset); color: var(--ink) }
+.side-button .tag { position: absolute; right: 1px; bottom: -1px; color: white; text-shadow: 2px 2px #353243;
+  font: bold clamp(10px,1.9vh,22px)/1 var(--mono); padding:1px; background: none }
+.glyph { width: 65%; height: 65%; filter: drop-shadow(0 3px #413f54aa) }
+.side-button.active .glyph { filter: drop-shadow(0 2px #fff8) }
+.side-button[data-act="stop"] { color:#fbdeda; background: #9f5662 }
+.side-button[data-act="open:resume"] { background:#b9223c }
+.side-button[data-act="open:verify"] { color: #fff0a7 }
+.side-button[data-act="stop"]::before {content:'F8'; position:absolute; right:2px; bottom:0; color:#fff; font: bold clamp(9px,1.5vh,15px) var(--mono); text-shadow:1px 1px #392c40 }
+main { grid-area: 2/2; container: frame / size; position: relative; overflow: auto; margin: 9px 9px 0 }
+footer { grid-area: 3/2; z-index: 1; display: flex; padding: 0 7px; margin: 0 10px 8px; height: clamp(24px,3.6vh,40px); align-items: center;
+  font-size: clamp(12px,1.48vh,16px); color:var(--mid); gap:10px }
+.wordmark { font-family:var(--display); font-size:1.12em }
+#alert { grid-area: 1/2; z-index: 1; margin: 0 8px }
+#alert:not(:empty) { margin-top:8px }
 .page { max-width: 1120px; padding: 24px var(--space); margin: auto; display: grid; gap: 14px }
 .page .box { background: var(--panel); padding: 16px }
-footer { height: 32px; gap: 10px; box-shadow: var(--inset); font-size: 12px; color: var(--mid) }
 footer .sep { height: 14px; margin: 0 4px }
 footer .bar { width: 90px; height: 4px }
 footer .row { gap: 8px }
@@ -32,7 +53,7 @@ footer .icon { width: 15px; height: 15px }
 #alert:not(:empty) { display: flex; justify-content: center; padding: 7px; color: var(--bad); background: color-mix(in srgb,var(--bad) 10%,var(--shell)); border-bottom: 1px solid currentColor; font-size: 13px }
 #alert button { white-space: normal; text-align: left }
 #layer:empty { display: none }
-#layer { position: absolute; inset: 56px 7px 7px; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); z-index: 3; display: grid; place-items: center; background: #04070bc2; padding: 12px }
+#layer { position: absolute; inset: 0 var(--wing); grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); z-index: 3; display: grid; place-items: center; background: #11152688; padding: 12px }
 .dialog { width: min(100%,540px); max-height: 100%; border: 4px solid var(--steel); outline: 2px solid var(--rim); background: var(--panel); box-shadow: 0 24px 90px #0007; overflow: auto; animation: appear var(--speed) ease-out }
 .dialog.wide { width: min(100%,760px) }
 .dialog-head { padding: 7px var(--space); border-bottom: 1px solid var(--edge); position: sticky; top: 0; background: var(--panel); z-index: 2 }
@@ -45,49 +66,38 @@ footer .icon { width: 15px; height: 15px }
 .events { font-size: 12px; max-height: 280px; overflow: auto }
 .events .row { gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--edge) }
 .events code { min-width: 120px }
-#toast { position: absolute; bottom: 46px; left: 50%; transform: translateX(-50%); background: var(--high); border: var(--border); border-radius: var(--radius); box-shadow: var(--shadow); pointer-events: none; z-index: 7; padding: 12px 24px; font-size: 13px; width: max-content; max-width: 92vw }
+#toast { position: absolute; bottom: 46px; left: 50%; transform: translateX(-50%); background: var(--high); border: var(--border); border-radius: var(--radius); box-shadow: var(--shadow); pointer-events: none; z-index: 7; padding: 12px 24px; font-size: 13px; width: max-content; max-width: calc(100% - 2 * var(--wing)); text-align:center }
 #toast:empty { display:none }
 @keyframes appear { from { opacity: 0; transform: translateY(5px) } }
 
-@container frame (width < 1030px) {
-  .tools kbd, .verify .caption { display:none }
-  nav button,.tools button:not(.danger) { padding-inline: 8px }
-  header { gap: 10px }
+
+@container machine (width < 680px) {
+  .wordmark, footer .sep, footer .label { display: none }
+  footer .bar { width: 45px }
+  footer, footer .row { gap:5px }
+  #layer {padding: 5px}
+  .dialog-body {padding: 12px; gap:12px}
+  .dialog-body .group button {padding:0 6px}
+  .events .row { flex-wrap:wrap;gap:4px }
+  .events code { min-width:0 }
+  .swatch {flex-basis:40%}
 }
-@container frame (width < 890px) {
-  .brand span, .tools .sep, .coords, nav .tag { display: none }
+@container machine (width < 500px) {
+  footer .bar, footer .dim, footer .optional {display:none}
+  .rack,.tools {padding-block:6px}
+  .side-button {border-width:2px}
+  .glyph {filter:drop-shadow(0 1px #413f54)}
+  .page {padding:10px; gap:10px}
+  .page .box {padding:8px}
+  .dialog-head {padding:6px}
+  .dialog-head h2 {font-size:15px}
+  .dialog .box {padding:8px}
+  .dialog .group button {padding-inline:4px; font-size:12px}
+  .dialog-body {padding:8px}
+  footer {font-size:11px}
+  footer .row span:not(.mono):not(.pip) {display:none}
 }
-@container frame (width < 760px) {
-  .tools .layout-switch span, footer .optional, footer .sep { display: none }
-  header { padding: 0 5px; gap: 6px }
-  nav button { padding: 0 5px; gap: 4px }
-  .tools { gap: 2px }
-}
-@container frame (width < 660px) {
-  header { height: auto; flex-wrap: wrap; gap: 6px; padding: 6px }
-  nav:not(:empty) { order: 3; width: 100% }
-  nav button { flex: 1 }
-  .tools .danger { padding: 0 6px; gap: 3px }
-  .tools .layout-switch span { display: inline }
-  footer { padding: 0 5px; gap: 5px }
-  #layer { top: 50px; padding: 6px; z-index: 5 }
-  .dialog-body { padding: 10px; gap: 12px }
-  .events .row { flex-wrap: wrap; gap: 6px }
-  .events code { min-width: 0 }
-  footer .label { display:none }
-  footer .bar { width: 44px }
-  .swatch { font-size: 12px; gap: 4px }
-  .page .box { padding: 12px }
-}
-@container frame (width < 415px) {
-  .tools .layout-switch span,nav .icon { display:none }
-  .tools .icon { width: 14px }
-  .tools button.square:not(.danger) { width: 28px }
-  .tools button:not(.danger) { padding-inline: 6px }
-  .dialog .group button { padding: 0 7px }
-  .dialog .box { padding: 10px }
-}
-@container frame (width < 340px) {
-  .brand, footer .bar { display: none }
-  .tools { width: 100%; justify-content: space-between }
+@media(max-height:500px) {
+  #app {--wing:38px}
+  .rack { max-height:100%;overflow-y:auto }
 }

@@ -1,0 +1,43 @@
+.management { display: grid; grid-template-rows: auto minmax(0,1fr); height: 100%; gap: 12px; padding: var(--space) }
+.manager-body { display: grid; grid-template-columns: clamp(185px,24%,280px) minmax(0,1fr); min-height: 0; gap: 12px }
+.device-list { display: flex; flex-direction: column; gap: 3px; background: var(--well); padding: 5px; box-shadow: var(--inset); overflow: auto; position: relative }
+.device-entry { background: var(--tile); box-shadow: var(--raised); padding: 12px 10px; flex-direction: column; align-items: stretch; gap: 6px; font-size: 13px }
+.device-entry:hover,.port:hover { background: var(--high) }
+.device-entry.selected { outline: 2px solid var(--accent); outline-offset: -2px; color: var(--accent) }
+.device-entry .row { gap: 6px }
+.device-entry .spread { gap: 3px }
+.device-entry code,.port code { font-size: 12px }
+.device-page { background: var(--panel); padding: 14px; border: var(--border); overflow-y: auto; gap: 12px }
+.station-card { display: grid; grid-template-columns: 33% minmax(0,1fr); background: var(--well); border: var(--border); align-items: center }
+.station-card .stack { gap: 9px; padding: 12px }
+.station-card .btn,.management .btn { height: 31px; font-size: 13px; padding: 0 10px }
+.station-icon,.furnace { width: 100%; font-weight: 600; display: grid; place-items: center; height: 100%; background: radial-gradient(var(--grid) 1px,transparent 1px) center / 16px 16px,var(--well) }
+.furnace { max-height: 186px }
+.port-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,218px),1fr)); gap: 6px }
+.port { flex-direction: column; align-items: stretch; font-size: 13px; padding: 10px 12px; box-shadow: var(--raised); background: var(--tile) }
+.port .spread { font-size: 12px; gap: 3px }
+.port code { color: var(--mid) }
+@container frame (width < 815px) {
+  .device-page { padding: 9px }
+  .station-card .btn { font-size: 12px; padding-inline: 8px }
+  .port-grid { grid-template-columns: 1fr 1fr }
+  .port { padding: 8px }
+  .device-entry { padding-inline: 8px }
+  .management .group button { padding-inline: 6px }
+}
+@container frame (width < 710px) {
+  .management { height: auto }
+  .manager-body { grid-template-columns: minmax(0,1fr) }
+  .device-list { flex-direction: row }
+  .device-entry { flex: 0 0 170px }
+  .station-icon { padding: 8px }
+  .station-card .stack {padding:8px; gap:6px}
+  .station-card .cluster {gap:4px}
+  .management .group button {font-size:12px;padding-inline:5px}
+  .management .btn {padding-inline:6px; font-size:12px}
+  .management .group .icon { display: none }
+  .device-page { overflow: visible }
+}
+@container frame (width < 464px) {
+  .port-grid, .station-card {grid-template-columns:minmax(0,1fr)}
+}

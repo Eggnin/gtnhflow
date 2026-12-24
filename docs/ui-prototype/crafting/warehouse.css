@@ -1,0 +1,45 @@
+.warehouse { height: 100%; display: grid; grid-template-columns: minmax(0,1fr) clamp(258px,29cqw,330px) }
+.stock-browser,.stock-details { padding: var(--space); min-height: 0 }
+.stock-browser { display: grid; gap: 12px; grid-template-rows: auto auto auto minmax(0,1fr) auto; background: var(--canvas); box-shadow: var(--inset) }
+.stock-browser .search { height: 34px; min-width: 0 }
+.stock-browser select { height: 34px; padding: 0 7px; font-size: 13px }
+.stock-browser .group button { padding: 0 9px }
+.stock-grid { display: grid; align-content: start; position: relative; grid-template-columns: repeat(auto-fill,minmax(52px,1fr)); overflow-y: auto; gap: 2px; background: var(--well); padding: 5px; box-shadow: var(--inset) }
+.stock-grid .empty { grid-column: 1/-1 }
+.wh-slot { position: relative; aspect-ratio: 1; background: var(--tile); box-shadow: var(--inset) }
+.wh-slot:hover { background: var(--high); outline: 1px solid var(--mid); outline-offset: -1px }
+.wh-slot[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: -2px; background: color-mix(in srgb,var(--accent) 20%,var(--tile)) }
+.wh-slot .sprite { width: 76%; height: 76%; margin: -4px 0 0 -3px }
+.wh-slot span { position: absolute; bottom: 3px; right: 6px; font: bold 15px/1 var(--mono); color: #fff; text-shadow: 1px 2px #090b0e, -1px -1px #090b0e, 1px -1px #090b0e, -1px 1px #090b0e }
+.wh-slot i { position: absolute; top: 5px; left: 5px; outline: 1px solid var(--rim) }
+.stock-details { background: var(--panel); border-left: 4px ridge var(--steel); overflow: auto; gap: 12px; font-size: 13px }
+.stock-details .box { padding: 10px 12px; gap: 6px }
+.stock-details .notice { padding: 8px 10px; font-size: 12px }
+.wh-source { gap: 4px; border-top: 2px groove var(--steel); padding-top: 10px }
+.wh-action { margin-top: auto; gap: 8px }
+.wh-action button { height: 39px }
+@media (max-height:800px) {
+  .stock-details { gap: 8px; padding: 10px }
+  .wh-source { padding-top: 7px }
+}
+@container frame (width < 840px) {
+  .stock-grid { grid-template-columns: repeat(auto-fill,minmax(46px,1fr)) }
+  .stock-browser .group button { padding: 0 6px }
+}
+@container frame (width < 700px) {
+  .warehouse { height: auto; grid-template-columns: minmax(0,1fr) }
+  .stock-browser { height: clamp(365px,55dvh,510px); gap: 7px }
+  .stock-details { border-left: none; border-top: 4px ridge var(--steel) }
+  .stock-browser .spread, .wh-query { gap: 4px }
+  .stock-browser input { font-size: 12px }
+  .stock-browser .group button { padding-inline: 4px; font-size: 12px }
+  .stock-browser select { font-size: 12px; padding: 0 3px }
+}
+@container frame (460px <= width < 700px) {
+  .stock-browser {height:clamp(265px,41vh,420px)}
+  .stock-details {display:grid;grid-template-columns:1fr 1fr;gap:9px}
+  .stock-details>div:first-child {display:none}
+  .stock-details .notice {line-height:1.45}
+  .wh-action {grid-column:2;grid-row:2/4;margin-top:0}
+  .wh-source,.wh-action {gap:3px}
+}

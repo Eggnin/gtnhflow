@@ -19,15 +19,15 @@ function createWorkspace(game, preview, prefs, record) {
   let sizes, shown, drag, blocked=false
   function measure() {
     const w=game.clientWidth
-    const unit=w<720?26:w<1120?30:w<1400?34:w<1740?38:42
-    // Leave enough room for both the diagram and its controls in landscape.
-    const min=w>=950?752:w>=760?660:Math.max(360,Math.floor(w*.72))
+    const unit=w<720?26:Math.max(30,clamp(Math.round(game.clientHeight*.044),44))
+    const min=w>=950?750:w>=720?594:Math.max(360,Math.floor(w*.75))
     const capacity=Math.max(0,Math.floor((w-min-32)/unit))
     const limit=Math.min(capacity,Math.floor(w*.34/unit))
     return {unit,capacity,limit}
   }
   const defaults=()=> {
-    const right=Math.min(sizes.limit,Math.round(game.clientWidth*.16/sizes.unit),Math.floor(sizes.capacity/2)||sizes.capacity)
+    const panel=Math.max(930,game.clientWidth*.755)
+    const right=Math.min(sizes.limit,Math.max(1,Math.round((game.clientWidth-panel-32)/(2*sizes.unit))),Math.floor(sizes.capacity/2)||sizes.capacity)
     return {left:Math.min(right,sizes.capacity-right),right,fill:!right}
   }
   sizes=measure()

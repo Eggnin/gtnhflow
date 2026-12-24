@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="foundry">
+<html lang="zh-CN" data-theme="alloy">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -10,6 +10,9 @@
   <link rel="stylesheet" href="workspace.css">
   <link rel="stylesheet" href="shell.css">
   <link rel="stylesheet" href="crafting/view.css">
+  <link rel="stylesheet" href="crafting/warehouse.css">
+  <link rel="stylesheet" href="crafting/management.css">
+  <link rel="stylesheet" href="crafting/supply.css">
 </head>
 <body>
   <div id="game">
@@ -19,17 +22,32 @@
   <noscript>请在浏览器中启用 JavaScript 体验离线原型。</noscript>
   <script src="kit.js"></script>
   <script src="workspace.js"></script>
+  <script src="catalog.js"></script>
+  <script src="drag.js"></script>
   <script src="nei-preview.js"></script>
   <script src="shell.js"></script>
   <script src="crafting/items.js"></script>
+  <script src="crafting/supply.js"></script>
   <script src="crafting/furnace.js"></script>
+  <script src="crafting/resources.js"></script>
+  <script src="crafting/devices.js"></script>
+  <script src="crafting/management.js"></script>
+  <script src="crafting/warehouse.js"></script>
   <script src="crafting/model.js"></script>
   <script src="crafting/view.js"></script>
   <script>
-    mountPrototype(document.getElementById('app'), createKit(), [
-      craftingPlugin(itemArt, createCraftingDemo, furnaceSchematic)
-    ], (prefs, record) => createWorkspace(document.getElementById('game'),
-      createSidePreview(document.getElementById('sides'), itemArt()), prefs, record))
+    {
+      const app=document.getElementById('app')
+      const sides=document.getElementById('sides')
+      const kit=createKit()
+      const catalog=kit.freeze(createDemoCatalog(itemArt()))
+      const demo=(freeze,prefs)=>createCraftingDemo(freeze,prefs,catalog.items,catalog.resolve)
+      const dispatch=mountPrototype(app, kit, [
+        craftingPlugin(catalog.draw, demo, furnaceSchematic)
+      ], (prefs, record) => createWorkspace(document.getElementById('game'),
+        createSidePreview(sides, catalog.items, catalog.draw), prefs, record))
+      bindItemDrag(document.getElementById('game'),app,dispatch)
+    }
   </script>
 </body>
 </html>
