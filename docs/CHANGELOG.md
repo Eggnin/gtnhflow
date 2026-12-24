@@ -32,6 +32,28 @@
 
 ## 更新记录
 
+## [2026-12-24] 修复 `platform-runtime` 交叉审查发现的 4 项预留/租约/同步探测/会话去重缺陷
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：`platform-runtime`、`docs`（`CHANGELOG.md`）
+- **变更类型**：`Bug修复`
+- **变更摘要**：
+  - **修复 `PENDING` 原子动作中断时的诊断预算预留泄漏**（`RuntimeTaskKernel.revokeInFlightExecutionForTask`）：在急停、取消、玩家接管或切维度中断在途 `PENDING` 原子动作时，释放资源锁后同步调用 `safeReleaseDiagnosticsReservation(pending.request.actionId())`，避免无迟到回执时永久占用诊断队列预算。
+  - **修复 `ControlLease` 续签权限硬编码与撤销时内核状态残留**（`RuntimePermitIssuer`、`RuntimeTaskKernel`）：在 `LeaseRecord` 记录签发时的真实 `AccessCapability`（不再在续签时硬编码只校验 `VIEW`，确保 `CONTINUOUS_INTERACT` 等租约复核对应权限）；新增 `RuntimeAuthorizationView.onLeaseRevoked` 回调，在 `renewLease` / `revokeLease` / `expireOverdueLeases` / `revokeAll` 触发撤销时同步清理 `RuntimeTaskKernel.activeLeases`、`task.activeLeaseId`、资源锁句柄与未用诊断预留。
+  - **修复同步 `CONFIRMED` 主动探测未触发回调时的挂起与泄漏**（`RuntimeTaskKernel.beginBoundedAutoRefresh`）：当 `ActiveProbePort.dispatchProbe` 同步返回 `CONFIRMED` 且未回调 `onProbeCompleted` 时，读取最新遥测快照构造同步完成事件并统一经 `onProbeCompleted` 结算，立即释放探测锁与诊断预留并按证据满足情况执行单次唤醒或立刻报因，避免残留 `pendingProbes` 直到超时。
+  - **防止同一 `DiagnosticsSink` 实例兼任 `SessionLifecycleListener` 时双开世界日志目录**（`SessionManager`）：在 `addListener` 及会话启停分发时对 `diagnosticsSink` 引用去重，保证 `openWorldSession` / `closeWorldSession` 每次会话切换仅触发一次。
+- **前置门禁链排查结论**：
+  - 分别定位并根治上游守卫与状态机源头：`G02` 预算预留释放缺失位于任务撤销出口 `revokeInFlightExecutionForTask`；`G07` 租约续签权限失真位于 `RuntimePermitIssuer.LeaseRecord` 未保留 `request.requiredCapability()` 且撤销缺少内核清理回调；`G04` 同步探测确认分支遗漏于 `beginBoundedAutoRefresh` 结算分派；会话生命周期双触发位于 `SessionManager` 监听器注册与分发边界。均在上游直接修正，未在下游叠补丁。
+- **清理/删除的旧代码或死逻辑**：移除 `RuntimeTaskKernel.onClientTick` 中与 `onLeaseRevoked` 回调重复的过期租约手动清理循环，统一由撤销回调单一路径清理。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，仅改动 `modules/platform-runtime/` 与 `docs/CHANGELOG.md`，未触碰 `docs/ui-prototype/` 与其他模块
+  - [x] 保持纯 Java 8、零 MC/IO/第三方依赖、零业务词、零 `static` 可变容器，通过 `B01` 字节码校验
+  - [x] 职责单一，关键拒绝/撤销/超时均接入 `DiagnosticsSink` 且不阻塞急停
+- **验证结果**：
+  - **文档审查**：已复核 `ARCHITECTURE_RULES.md` 与 `specs/platform-core.md` 第 1–4 节。
+  - **编译与字节码测试（`B01` 通过）**：`GRADLE_USER_HOME=D:\Antigravity\cache\gradle .\gradlew.bat verifyModuleBoundaries check --rerun-tasks` 全量通过（10 模块物理边界与无环检查通过，`ArchitectureBoundaryB01Test` 12/12 通过）。
+  - **模拟单测（新增回归 4/4 通过）**：新增 `RuntimeReviewRegressionTest` 4/4 覆盖全部 4 项修复；`platform-runtime` JUnit 5 共 **14/14 通过**（`GatePipelineAcceptanceTest` 5/5、`RuntimeLifecycleAcceptanceTest` 5/5、`RuntimeReviewRegressionTest` 4/4），全仓库合计 **49/49 通过**（0 失败 / 0 错误 / 0 跳过）。
+  - **GTNH 2.9 实机结果**：未执行（按规范未打正式包、未部署）。
+
 ## [2026-12-24] 修订宪法第八条第 2 款：允许复用/抄写成熟开源与前身已验证代码（获项目所有者明确书面授权）
 - **提交 / 分支**：`main`
 - **涉及模块**：`docs`（`ARCHITECTURE_RULES.md`、`CHANGELOG.md`）

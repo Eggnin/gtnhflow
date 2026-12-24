@@ -54,6 +54,11 @@ public final class SessionManager {
 
     public void addListener(SessionLifecycleListener listener) {
         Objects.requireNonNull(listener, "listener");
+        // SessionManager already invokes diagnosticsSink.openWorldSession/closeWorldSession directly;
+        // deduplicate when the same DiagnosticsSink instance is also registered as a SessionLifecycleListener.
+        if (isSameAsDiagnosticsSink(listener)) {
+            return;
+        }
         if (!listeners.contains(listener)) {
             listeners.add(listener);
         }
@@ -111,6 +116,9 @@ public final class SessionManager {
 
         List<SessionLifecycleListener> snapshot = new ArrayList<SessionLifecycleListener>(listeners);
         for (SessionLifecycleListener listener : snapshot) {
+            if (isSameAsDiagnosticsSink(listener)) {
+                continue;
+            }
             try {
                 listener.onSessionStarted(nextSession, dimensionId, epochMillis);
             } catch (RuntimeException ignored) {
@@ -176,6 +184,9 @@ public final class SessionManager {
 
         List<SessionLifecycleListener> snapshot = new ArrayList<SessionLifecycleListener>(listeners);
         for (SessionLifecycleListener listener : snapshot) {
+            if (isSameAsDiagnosticsSink(listener)) {
+                continue;
+            }
             try {
                 listener.onSessionInvalidated(previous, reason, epochMillis);
             } catch (RuntimeException ignored) {
@@ -184,6 +195,10 @@ public final class SessionManager {
         }
 
         safeCloseDiagnosticsWorldSession(previous, reason, epochMillis);
+    }
+
+    private boolean isSameAsDiagnosticsSink(SessionLifecycleListener listener) {
+        return listener == diagnosticsSink || diagnosticsSink.equals(listener);
     }
 
     private void safeInvalidateProbePort(SessionId nextSession, DimensionId nextDimension) {

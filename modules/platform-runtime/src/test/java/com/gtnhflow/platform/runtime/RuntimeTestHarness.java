@@ -556,6 +556,7 @@ final class RuntimeTestHarness {
         ProbeCompletionListener listener;
         ProbeQuotaDecision quotaDecision = new ProbeQuotaDecision(true, true, false, "OK", "", null);
         ActionOutcomeState dispatchState = ActionOutcomeState.PENDING;
+        Runnable onDispatchHook;
 
         final List<ActionPermit> dispatchedProbes = new ArrayList<ActionPermit>();
         final List<SessionId> invalidatedForSessions = new ArrayList<SessionId>();
@@ -573,10 +574,15 @@ final class RuntimeTestHarness {
         @Override
         public ProbeDispatchResult dispatchProbe(ActionPermit permit) {
             dispatchedProbes.add(permit);
+            if (onDispatchHook != null) {
+                Runnable hook = onDispatchHook;
+                onDispatchHook = null;
+                hook.run();
+            }
             return new ProbeDispatchResult(
                 permit.actionId(),
                 dispatchState,
-                dispatchState == ActionOutcomeState.PENDING ? "PENDING" : "REJECTED",
+                dispatchState == ActionOutcomeState.PENDING ? "PENDING" : dispatchState.name(),
                 "stub-probe",
                 permit.issuedAtMonotonicNanos());
         }

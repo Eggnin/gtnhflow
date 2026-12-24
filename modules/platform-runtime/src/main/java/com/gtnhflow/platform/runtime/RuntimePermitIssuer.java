@@ -13,6 +13,7 @@ import com.gtnhflow.api.internal.permit.ActionPermit;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
 import com.gtnhflow.api.internal.permit.PermitIssuer;
+import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.action.ExecutionMode;
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
@@ -48,7 +49,9 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
         boolean isTaskGenerationValid(TaskId taskId, TaskGeneration generation);
 
-        boolean isLeaseConditionStillValid(ControlLease lease);
+        boolean isLeaseConditionStillValid(ControlLease lease, AccessCapability requiredCapability);
+
+        void onLeaseRevoked(ControlLease lease, String reason);
     }
 
     private final RuntimeClock clock;
@@ -138,7 +141,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             expiresAt,
             stopConditions);
 
-        activeLeases.put(lease.leaseId(), new LeaseRecord(lease, expiresAt));
+        activeLeases.put(lease.leaseId(), new LeaseRecord(lease, request.requiredCapability(), expiresAt));
         return lease;
     }
 
@@ -227,7 +230,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
         if (authView != null) {
             if (!authView.isTaskGenerationValid(lease.taskId(), lease.generation())
-                || !authView.isLeaseConditionStillValid(lease)) {
+                || !authView.isLeaseConditionStillValid(lease, record.requiredCapability)) {
                 revokeLease(lease.leaseId(), "LEASE_CONDITION_DEVIATED");
                 return LeaseRenewalStatus.REVOKED_CONDITION_DEVIATED;
             }
@@ -250,6 +253,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             removed.revoked = true;
             safeReleaseSimulatedInputs(effectiveReason);
             recordLeaseEvent(removed.lease, effectiveReason, "Continuous control lease revoked");
+            notifyLeaseRevoked(removed.lease, effectiveReason);
         }
     }
 
@@ -310,6 +314,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         safeReleaseSimulatedInputs(effectiveReason);
         for (LeaseRecord record : snapshot) {
             recordLeaseEvent(record.lease, effectiveReason, "Lease revoked by global stop/invalidation");
+            notifyLeaseRevoked(record.lease, effectiveReason);
         }
     }
 
@@ -322,6 +327,16 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
     public int activeLeaseCount() {
         return activeLeases.size();
+    }
+
+    private void notifyLeaseRevoked(ControlLease lease, String reason) {
+        if (authView != null) {
+            try {
+                authView.onLeaseRevoked(lease, reason);
+            } catch (RuntimeException ignored) {
+                // Cleanup hook exceptions must never block revocation or input release.
+            }
+        }
     }
 
     private void safeReleaseSimulatedInputs(String reason) {
@@ -412,11 +427,13 @@ public final class RuntimePermitIssuer implements PermitIssuer {
     private static final class LeaseRecord {
 
         private final ControlLease lease;
+        private final AccessCapability requiredCapability;
         private long currentExpiresAtNanos;
         private boolean revoked;
 
-        private LeaseRecord(ControlLease lease, long currentExpiresAtNanos) {
+        private LeaseRecord(ControlLease lease, AccessCapability requiredCapability, long currentExpiresAtNanos) {
             this.lease = lease;
+            this.requiredCapability = Objects.requireNonNull(requiredCapability, "requiredCapability");
             this.currentExpiresAtNanos = currentExpiresAtNanos;
         }
     }

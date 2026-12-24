@@ -508,28 +508,8 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         long now = clock.monotonicNanos();
 
         // 1. Expire overdue continuous control leases and stop simulated inputs immediately (A02).
-        List<ControlLease> expiredLeases = permitIssuer.expireOverdueLeases(now);
-        for (ControlLease lease : expiredLeases) {
-            ActiveLeaseAttempt attempt = activeLeases.remove(lease.leaseId());
-            if (attempt != null) {
-                lockManager.release(attempt.lockHandle);
-                safeReleaseDiagnosticsReservation(attempt.actionId);
-                if (!attempt.task.state.isTerminal()
-                    && !attempt.task.generationRevoked
-                    && attempt.task.generation.equals(attempt.generation)) {
-                    attempt.task.activeLeaseId = null;
-                    attempt.task.lastOutcome = new ActionOutcome(
-                        attempt.actionId,
-                        ActionOutcomeState.REJECTED,
-                        "LEASE_EXPIRED",
-                        "Continuous control lease expired without renewal; simulated inputs released",
-                        0L,
-                        attempt.canonicalResources,
-                        now);
-                    attempt.task.updatedAtMonotonicNanos = now;
-                }
-            }
-        }
+        // PermitIssuer notifies onLeaseRevoked synchronously to release locks, reservations, and task state.
+        permitIssuer.expireOverdueLeases(now);
 
         // 2. Check active probe timeouts (A05).
         checkPendingProbeTimeouts(now);
@@ -1041,18 +1021,46 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         if (pendingProbes.containsKey(probeActionId)) {
-            if (dispatchResult == null
-                || (dispatchResult.state() != ActionOutcomeState.PENDING
-                    && dispatchResult.state() != ActionOutcomeState.CONFIRMED)) {
-                pendingProbes.remove(probeActionId);
-                lockManager.release(probeLock);
-                safeReleaseDiagnosticsReservation(probeActionId);
-                String code = (dispatchResult == null || dispatchResult.reasonCode().isEmpty())
-                    ? "PROBE_DISPATCH_REJECTED"
-                    : dispatchResult.reasonCode();
-                String msg = dispatchResult == null ? "Probe dispatch returned null" : dispatchResult.message();
-                failWaitingTask(task, originalRequest, code, msg);
+            if (dispatchResult != null && dispatchResult.state() == ActionOutcomeState.PENDING) {
+                return;
             }
+            if (dispatchResult != null && dispatchResult.state() == ActionOutcomeState.CONFIRMED) {
+                // Synchronous probe confirmation without an onProbeCompleted callback: settle immediately
+                // through onProbeCompleted so lock, diagnostics reservation, and single wakeup are unified.
+                Optional<TargetTelemetrySnapshot> latestTelemetry =
+                    perception.latestTelemetry(originalRequest.targetRef());
+                ProbeCompletionEvent syntheticEvent = latestTelemetry.isPresent()
+                    ? new ProbeCompletionEvent(
+                        probeActionId,
+                        originalRequest.targetRef().sessionId(),
+                        originalRequest.targetRef(),
+                        ProbeCompletionState.COMPLETED_FRESH,
+                        dispatchResult.reasonCode().isEmpty() ? "OK" : dispatchResult.reasonCode(),
+                        dispatchResult.message(),
+                        latestTelemetry.get(),
+                        dispatchResult.dispatchedAtMonotonicNanos())
+                    : new ProbeCompletionEvent(
+                        probeActionId,
+                        originalRequest.targetRef().sessionId(),
+                        originalRequest.targetRef(),
+                        ProbeCompletionState.FAILED_STALE_OR_MISSING,
+                        dispatchResult.reasonCode().isEmpty() ? "EVIDENCE_UNKNOWN" : dispatchResult.reasonCode(),
+                        dispatchResult.message().isEmpty()
+                            ? "Synchronous probe confirmed without publishing telemetry snapshot"
+                            : dispatchResult.message(),
+                        null,
+                        dispatchResult.dispatchedAtMonotonicNanos());
+                onProbeCompleted(syntheticEvent);
+                return;
+            }
+            pendingProbes.remove(probeActionId);
+            lockManager.release(probeLock);
+            safeReleaseDiagnosticsReservation(probeActionId);
+            String code = (dispatchResult == null || dispatchResult.reasonCode().isEmpty())
+                ? "PROBE_DISPATCH_REJECTED"
+                : dispatchResult.reasonCode();
+            String msg = dispatchResult == null ? "Probe dispatch returned null" : dispatchResult.message();
+            failWaitingTask(task, originalRequest, code, msg);
         }
     }
 
@@ -1239,22 +1247,26 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         // For in-flight PENDING atomic actions: record boundary, raise precise ResourceKey restrictions,
-        // keep pending entry so late receipt logs properly, then release task locks (specs/platform-core.md §4).
+        // keep pending entry so late receipt logs properly, then release task locks & unused diagnostics
+        // reservation so interrupted actions without a late receipt never leak budget (specs/platform-core.md §4).
         if (task.inFlightAtomicActionId != null) {
             PendingAtomicAttempt pending = pendingAtomics.get(task.inFlightAtomicActionId);
-            if (pending != null && raiseRestrictionsForPending) {
-                raiseRestrictionsForResources(
-                    task.worldKey,
-                    task.taskId,
-                    pending.request.actionId(),
-                    reason,
-                    "In-flight atomic action interrupted while PENDING: " + pending.request.actionKind().name(),
-                    "Interrupted by " + reason + "; reconciliation required before reuse",
-                    pending.request.targetRef().dimensionId(),
-                    pending.request.targetRef().position(),
-                    pending.canonicalResources,
-                    now);
+            if (pending != null) {
+                if (raiseRestrictionsForPending) {
+                    raiseRestrictionsForResources(
+                        task.worldKey,
+                        task.taskId,
+                        pending.request.actionId(),
+                        reason,
+                        "In-flight atomic action interrupted while PENDING: " + pending.request.actionKind().name(),
+                        "Interrupted by " + reason + "; reconciliation required before reuse",
+                        pending.request.targetRef().dimensionId(),
+                        pending.request.targetRef().position(),
+                        pending.canonicalResources,
+                        now);
+                }
                 lockManager.release(pending.lockHandle);
+                safeReleaseDiagnosticsReservation(pending.request.actionId());
             }
             task.inFlightAtomicActionId = null;
         }
@@ -1698,7 +1710,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         @Override
-        public boolean isLeaseConditionStillValid(ControlLease lease) {
+        public boolean isLeaseConditionStillValid(ControlLease lease, AccessCapability requiredCapability) {
             ManagedTask task = tasks.get(lease.taskId());
             if (task == null || !isPluginRegistered(task.pluginId)) {
                 return false;
@@ -1711,8 +1723,35 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             if (!resolved.isPresent() || resolved.get().instanceVersion() != target.instanceVersion()) {
                 return false;
             }
-            SpatialAccessDecision access = perception.evaluateSpatialAccess(target, AccessCapability.VIEW);
+            SpatialAccessDecision access = perception.evaluateSpatialAccess(target, requiredCapability);
             return access != null && access.allowed();
+        }
+
+        @Override
+        public void onLeaseRevoked(ControlLease lease, String reason) {
+            ActiveLeaseAttempt attempt = activeLeases.remove(lease.leaseId());
+            if (attempt == null) {
+                return;
+            }
+            lockManager.release(attempt.lockHandle);
+            safeReleaseDiagnosticsReservation(attempt.actionId);
+            if (lease.leaseId().equals(attempt.task.activeLeaseId)) {
+                attempt.task.activeLeaseId = null;
+            }
+            if (!attempt.task.state.isTerminal()
+                && !attempt.task.generationRevoked
+                && attempt.task.generation.equals(attempt.generation)) {
+                long now = clock.monotonicNanos();
+                attempt.task.lastOutcome = new ActionOutcome(
+                    attempt.actionId,
+                    ActionOutcomeState.REJECTED,
+                    reason,
+                    "Continuous control lease revoked: " + reason,
+                    0L,
+                    attempt.canonicalResources,
+                    now);
+                attempt.task.updatedAtMonotonicNanos = now;
+            }
         }
     }
 
