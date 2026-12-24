@@ -4,12 +4,14 @@ import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.ui.UiCell;
 import com.gtnhflow.api.publicapi.ui.UiLayout;
+import com.gtnhflow.platform.ui.adapter.WidgetLayout.Pages;
 
 /** Measures a mounted declaration once per layout and viewport. No plugin paint or input callbacks. */
 final class PluginLayout {
     private static final int WIDTH = 84, HEIGHT = 24;
     private UiLayout layout;
-    private int width, height, columns, rows;
+    private int width, height;
+    private Pages grid;
     private TreeViewport tree, visible;
     private ConsoleSlots.Entry owner;
 
@@ -40,21 +42,16 @@ final class PluginLayout {
                 else tree.reflow(width, height);
             } else {
                 tree = null;
-                columns = Math.max(1, Math.min(width / WIDTH, next.columns()));
-                rows = Math.max(1, height / HEIGHT);
+                grid = new Pages(area, next.cells().size(), next.columns(), WIDTH - 2, HEIGHT, 2);
             }
         }
         layout = next;
-        return tree != null ? tree.pages() : 1 + (layout.cells().size() - 1) / (columns * rows);
+        return tree != null ? tree.pages() : grid.count();
     }
 
     void draw(PanelWidgets ui, PanelRect area, int page) {
         if (tree == null) {
-            int first = page * rows * columns;
-            for (int i = 0; i < rows * columns && first + i < layout.cells().size(); i++) {
-                PanelRect row = area.below(i / columns * HEIGHT).top(HEIGHT - 2);
-                cell(ui, row.column(i % columns, columns, 2), layout.cells().get(first + i));
-            }
+            grid.draw(area, page, (index, bounds) -> cell(ui, bounds, layout.cells().get(index)));
             return;
         }
         visible = tree;

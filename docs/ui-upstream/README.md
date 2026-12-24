@@ -2,7 +2,22 @@
 
 `platform-api` 定义插件可用的不可变 UI 契约，`platform-ui` 负责布局、渲染与事件分发。当前只保留四类插件插槽和通用组件，游戏客户端未安装窗口、HUD 或输入绑定。本文区分完整源码、实际编译的代码和后续接线。
 
-## 完整源码
+## UniGUI 单包接入
+
+玩家只需原来的 Flow JAR，无须另装 UniGUI。编译直接读取[仓库内的 Java 8 移植源码](../../modules/platform-ui/src/main/java/com/gtnhflow/platform/ui/adapter/unigui)，上游是 Sixik 的 [UniGUI v1.8.1 core](https://github.com/DeusSixik/UniGUI/tree/69030430562ede29894bcf89f46f9c8710e362cc/core/src/main/java/dev/sixik/unigui)，提交 `69030430562ede29894bcf89f46f9c8710e362cc`，LGPL 3.0 或更高版本。只移植当前面板实际需要的部分。没有带入上游模组入口、Minecraft 后端、Mixin、编辑器、XAML、调试服务或完整样式引擎。
+
+| Flow 调用点 | 内嵌源码负责的工作 | 宿主保留的职责 |
+| --- | --- | --- |
+| `PanelWidgets` → `ControlPainter` | `Label`、`TextWidget`、`TextEngine` 的对齐、省略与按词换行，`Button` 的命中与文字布局，`ProgressBar` 的范围与填充 | 主题、皮肤、纯文本过滤、裁剪、渲染后才发布命令目标 |
+| `PanelLayout`、`PanelRenderer` → `WidgetLayout.Split` | `SplitPanel.layoutRects` 按方向、比例、最小尺寸和分隔条厚度分配两个区域 | 窄屏策略、拖动捕获、偏好和松开时提交 |
+| `PluginLayout`、`PanelRenderer` → `WidgetLayout.Pages` | `VirtualListView`、`FixedRowVirtualizer` 计算可见行和网格单元，预加载行不绘制也不接收投放 | 按声明顺序取不可变内容，最后一页缩短视口。文本先换行计算总页数，只有可见行进入绘制 |
+| `PanelCamera`、`TreeViewport` → `GraphProjection` | `NodeGraph`、`Viewport2D` 计算锚点缩放、平移、投影与端口，`NodeGraphWires` 生成贝塞尔连线 | `PanelTree` 迭代排布、按层索引、折叠、聚焦、裁剪和可读性检查 |
+
+每个文件的头部列出上游相对路径。移植包只使用 JDK，原有 Java 17 语法已转为 Java 8。视口和滚动偏移使用双精度，边界采用左闭右开，缩短连线端头以适应节点间距。通过 `PanelCanvas` 接收宿主的字体度量与绘图，不启动独立事件循环。插件继续只读公共模型、发送命令。字节码测试覆盖原包名和移植包名。
+
+`processResources` 将移植源码、[上游许可](../../modules/platform-ui/src/main/resources/META-INF/gtnhflow/ui/UniGUI-LICENSE.txt)、[署名、修改和重建说明](../../modules/platform-ui/src/main/resources/META-INF/gtnhflow/ui/NOTICE.txt)放入 `META-INF/gtnhflow/ui/`。使用对应 Flow 源码版本替换 `adapter/unigui` 下的文件，执行 `gradlew.bat :platform-ui:check` 即可重建和验证合并开发包。无需检出上游工程。可单独取出归档中 `sources/com/gtnhflow/platform/ui/adapter/unigui/` 的全部 Java 文件，用 JDK 17 的 `javac --release 8 -encoding UTF-8` 一起编译。
+
+## 其他上游源码
 
 三个目录均为固定提交的 Git 子模块。可以直接从本地打开和检索。其他开发者可在仓库根目录执行 `git submodule update --init --depth 1 -- docs/ui-upstream`。普通克隆也能编译，Gradle 不读取这些上游工程。避免把上游独立模组的注册、Mixin、网络和游戏依赖合并进宿主。
 
@@ -12,7 +27,7 @@
 | [ApricityUI](https://github.com/Tower-of-Sighs/AUI/tree/69f7225747aebeb587ac80520957bd0a6878d8b0) | Tower of Sighs `1.3.3-fix.1`，LGPL 2.1 | 提取 `Flex.java` 的伸展、收缩算法，保留上下限约束。此提交的构建目标不含 1.7.10，不加载网页、脚本或原生库。 |
 | [LDLib2](https://github.com/Low-Drag-MC/LDLib2/tree/909b571e31ccdf4220bdb3e1e3e0379f5a19892a) | Low-Drag-MC `v2.2.52`，LGPL 3.0 | 将 `VirtualHeightIndex` 移植至 Java 8，固定行高免数组，可变行高按实际像素建立索引。保留现代版本编辑器和图形库源码供对照。 |
 
-上游文件保留原许可。直接移植的两个类位于 [adapter/layout](../../modules/platform-ui/src/main/java/com/gtnhflow/platform/ui/adapter/layout)。[来源、修改说明和许可](../../modules/platform-ui/src/main/resources/META-INF/gtnhflow/ui/NOTICE.txt)与这两个类的源码通过 `processResources` 放入模块归档的 `META-INF/gtnhflow/ui/`。后续分发时保留这些文件及对应版本的可重建源码。
+上游文件保留原许可。表中后两项的移植代码位于 [adapter/layout](../../modules/platform-ui/src/main/java/com/gtnhflow/platform/ui/adapter/layout)。[来源、修改说明和许可](../../modules/platform-ui/src/main/resources/META-INF/gtnhflow/ui/NOTICE.txt)与这两个类的源码通过 `processResources` 放入模块归档的 `META-INF/gtnhflow/ui/`。后续分发时保留这些文件及对应版本的可重建源码。
 
 ## 开发新控件时从哪里开始
 
@@ -20,8 +35,8 @@
 
 | 场景 | 使用方式 | 现有接入点 |
 | --- | --- | --- |
-| 横排、纵排、分隔条 | `PanelFlex.columns/rows` 按最小、首选、最大尺寸及伸缩权重分配像素。空间不足以放下最小值时，调用方先切换紧凑布局。 | `PanelLayout`、`PanelDrag` |
-| 滚动列表 | 固定行高用 `PanelRows.centered`。不等高列表保留一个 `VirtualHeightIndex`，测量变化后重建可见区，只画 `[first,end)`。 | `PanelRows`、`PanelFoundationTest` |
+| 横排、纵排、分隔条 | 两区分割用 `WidgetLayout.Split`。多区域按权重分配像素用 `PanelFlex.columns/rows`。 | `PanelLayout`、`PanelRenderer`、`PanelDrag` |
+| 滚动列表 | 等高分页用 `WidgetLayout.Pages`。按选中行居中用 `PanelRows.centered`。不等高列表保留一个 `VirtualHeightIndex`，测量变化后重建可见区，只画 `[first,end)`。 | `PanelRows`、`PanelFoundationTest` |
 | 局部视口和输入 | `PanelWidgets.within` 支持多层裁剪，填色、图标、悬停和点击共用边界。部分遮挡的文字和原生图标整项隐藏。重叠时最后绘制的控件优先，模态状态隔离后层输入。 | `PanelRenderer`、`PanelInput` |
 | 主题 | 颜色从 `UiThemeTokens` 读取，允许覆盖深色画布和状态色，边框使用主题宽度。 | `ConsoleThemes`、`PanelWidgets` |
 | 树和缩放 | `PanelTree` 输入为父节点下标数组，父在子前，根为 -1。支持多个根、整棵子树聚焦、位集折叠、向下和向右排布。数据或折叠变化后重建布局，平移和锚点缩放只换 `PanelCamera`。屏幕外的节点不绘制，横穿视口的边仍可见。 | `TreeViewport`、`PanelSurface` |
@@ -77,6 +92,8 @@ return new UiPanelModel(version, lines, buttons, layout);
 
 ## 核验
 
-执行 `gradlew.bat --offline :platform-ui:test --rerun`。布局与命中测试见 `PanelFoundationTest`，包含 254 节点 36 层、5 万层单链、超大虚拟列表、裁剪与旧帧拒绝。索引与完整遍历在 480 组随机视口中逐一比对节点和边。库隔离测试见 `ClientUiLibrariesTest`。
+已有依赖缓存时执行 `gradlew.bat --offline :platform-ui:check`。其中 `:platform-ui:verifyEmbeddedUi` 在单独 JVM 中仅使用测试夹具目录和 `:app-bootstrap:jar` 的合并开发包。它检查字节码版本、内嵌类和源码、模组与 Mixin 入口，挂载面板后绘制网格、翻页、点击按钮、绘制树和卸载。无需游戏或 UniGUI 运行时。该检查不覆盖正式包重映射、OpenGL 或真实客户端加载。
+
+`EmbeddedWidgetsTest` 覆盖十万格、整数上限附近的分页、弯曲连线跨屏、文字、主题和裁剪。布局与命中测试见 `PanelFoundationTest`，包含 254 节点 36 层、5 万层单链、超大虚拟列表、裁剪与旧帧拒绝。索引与完整遍历在 480 组随机视口中逐一比对节点和边。库隔离测试见 `ClientUiLibrariesTest`。
 
 `UiLayoutTest` 校验契约，`ViewerRailsTest` 用模拟左右来源和实际插件宿主验证端到端交付，`ViewerTagTest` 使用游戏 NBT 类型验证身份。测试不建立 OpenGL 上下文。未来接入展示入口后，实机验收时使用声明目标的插件，分别验证左右来源、滚轮翻页、遮挡、NEI 隐藏、目标卸载与急停，确认真实背包和光标保持不变。

@@ -1,7 +1,7 @@
 GTNH Flow - UI library notices
 2026-12-24
 
-The following two independent Java 8 adaptations retain their respective upstream
+The following three independent Java 8 adaptations retain their respective upstream
 licenses. Their complete adapted sources are under META-INF/gtnhflow/ui/sources.
 They have no dependency on the game or each other. Corresponding repository:
 https://github.com/Eggnin/gtnhflow/tree/main/modules/platform-ui
@@ -18,12 +18,40 @@ https://github.com/Low-Drag-MC/LDLib2/blob/909b571e31ccdf4220bdb3e1e3e0379f5a198
 GTNH Flow adapted the row height index for Java 8, integer sizes, long offsets,
 a fixed-height fast path and logarithmic offset lookup.
 
+3. UniGUI v1.8.1 core, Copyright (c) 2026 Sixik.
+GNU LGPL v3 or later. UniGUI-LICENSE.txt includes the upstream notice and
+the full LGPL v3 and GPL v3 texts.
+https://github.com/DeusSixik/UniGUI/tree/69030430562ede29894bcf89f46f9c8710e362cc/core/src/main/java/dev/sixik/unigui
+Modified by GTNH Flow on 2026-12-24. Each file identifies its upstream path.
+Only the read-only UI subset is compiled, relocated to
+com.gtnhflow.platform.ui.adapter.unigui. The Java 8 port omits the standalone
+mod, mixins, XAML, debug services, editor, animation and full rendering backend.
+Records and switch expressions use Java 8 equivalents. The host supplies plain
+text metrics, colors, clipping, input ownership and an indexed forest. Rectangles
+are half-open, the split uses SplitPanel.layoutRects, and the virtual list streams
+visible cells without retaining widgets or external collections. Viewport and
+scroll calculations use double precision. Graph wires use shorter stubs and
+tangents for the small gaps between nodes. TextWidget also uses the alignment
+logic of impl/text/TextEngine.java.
+
+Rebuilding or replacing the embedded UniGUI subset:
+The complete modified library sources are under this archive's
+META-INF/gtnhflow/ui/sources/com/gtnhflow/platform/ui/adapter/unigui/.
+They compile together with JDK 17 javac --release 8 -encoding UTF-8, with no
+additional libraries. To relink, use the matching GTNH Flow revision at
+https://github.com/Eggnin/gtnhflow and replace the same package under
+modules/platform-ui/src/main/java/. Run gradlew :platform-ui:check to rebuild
+and exercise the merged development JAR under modules/app-bootstrap/build/libs.
+The normal distribution remapping task is :app-bootstrap:reobfJar. No separate
+UniGUI mod or checkout is required. Modification and reverse engineering for
+debugging those modifications are permitted under the accompanying license.
+
 External, separately installed libraries (no upstream mod binaries included):
 ModularUI2, GTNewHorizons and CleanroomMC contributors, GNU LGPL v3.
 https://github.com/GTNewHorizons/ModularUI2/tree/befd43b8778e2f300f8ec8fffeeb8e1feacead9a
 NotEnoughItems for GTNH. https://github.com/GTNewHorizons/NotEnoughItems
 
-Rebuilding or replacing the two adapted classes:
+Rebuilding or replacing the layout classes in sections 1 and 2:
 Use the corresponding GTNH Flow source revision. Replace either class under
 modules/platform-ui/src/main/java/com/gtnhflow/platform/ui/adapter/layout/
 and run gradlew :platform-ui:test. Both classes also compile independently

@@ -10,6 +10,11 @@ public final class ForbiddenUiViolations {
         CraftingUiFixture forbiddenPlugin;
     }
 
+    public static final class UiRefsEmbeddedWidget {
+
+        com.gtnhflow.platform.ui.adapter.unigui.Label forbiddenWidget;
+    }
+
     public static final class UiRefsInternalPort {
 
         SampleRestrictedPort forbiddenRestrictedPort;

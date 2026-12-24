@@ -63,7 +63,7 @@ final class TreeViewport {
     }
 
     void zoom(int x, int y, boolean closer) {
-        double next = Math.max(0.125, Math.min(2.5, camera.scale * (closer ? 1.25 : 0.8)));
+        double next = camera.scale * (closer ? 1.25 : 0.8);
         camera = camera.zoomAt(x, y, next);
         exploring = true;
         constrain();
@@ -143,18 +143,8 @@ final class TreeViewport {
 
             public void edge(PanelWidgets paint, int index, PanelRect parent, PanelRect child) {
                 if (!shown(index) || !shown(tree.parent(index))) return;
-                int px = parent.x + parent.w / 2, py = parent.y + parent.h / 2;
-                int cx = child.x + child.w / 2, cy = child.y + child.h / 2;
-                int x = (px + cx) / 2, y = (py + cy) / 2;
-                if (direction == PanelTree.Direction.DOWN) {
-                    paint.fill(new PanelRect(px, parent.end(), 1, y - parent.end() + 1), "cyan");
-                    paint.fill(new PanelRect(Math.min(px, cx), y, Math.abs(px - cx) + 1, 1), "cyan");
-                    paint.fill(new PanelRect(cx, y, 1, child.y - y), "cyan");
-                } else {
-                    paint.fill(new PanelRect(parent.right(), py, x - parent.right() + 1, 1), "cyan");
-                    paint.fill(new PanelRect(x, Math.min(py, cy), 1, Math.abs(py - cy) + 1), "cyan");
-                    paint.fill(new PanelRect(x, cy, child.x - x, 1), "cyan");
-                }
+                camera.projection.connect(paint.canvas, area, parent, child, direction == PanelTree.Direction.DOWN,
+                    paint.color("cyan"));
             }
         });
     }

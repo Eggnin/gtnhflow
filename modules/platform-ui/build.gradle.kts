@@ -57,6 +57,7 @@ dependencies {
 tasks.processResources {
     from("src/main/java") {
         include("com/gtnhflow/platform/ui/adapter/layout/*.java")
+        include("com/gtnhflow/platform/ui/adapter/unigui/*.java")
         into("META-INF/gtnhflow/ui/sources")
     }
 }
@@ -64,3 +65,15 @@ tasks.processResources {
 tasks.test {
     useJUnitPlatform()
 }
+
+// Exercise the merged development archive in a separate JVM. No project classes, test
+// dependencies, upstream checkout or additional mod JAR may supply runtime widgets.
+val mergedClient = project(":app-bootstrap").tasks.named<Jar>("jar").flatMap { it.archiveFile }
+val verifyEmbeddedUi by tasks.registering(JavaExec::class) {
+    group = "verification"
+    description = "Check UI linkage and mod entry points in the single merged development JAR."
+    mainClass.set("com.gtnhflow.platform.ui.EmbeddedUiCheck")
+    classpath = files(sourceSets.test.get().output.classesDirs, mergedClient)
+}
+
+tasks.check { dependsOn(verifyEmbeddedUi) }

@@ -1,10 +1,12 @@
 package com.gtnhflow.platform.ui;
 
+import com.gtnhflow.platform.ui.adapter.GraphProjection;
+
 /** Immutable content-to-screen transform. The visible rectangle is always in GUI pixels. */
 final class PanelCamera {
     final PanelRect window;
     final double scale;
-    private final double x, y;
+    final GraphProjection projection;
 
     PanelCamera(PanelRect window) {
         this(window, window.x, window.y, 1);
@@ -15,23 +17,27 @@ final class PanelCamera {
             throw new IllegalArgumentException("Invalid viewport transform");
         }
         this.window = window;
-        this.x = x;
-        this.y = y;
-        this.scale = scale;
+        projection = new GraphProjection(x, y, scale);
+        this.scale = projection.scale();
+    }
+
+    private PanelCamera(PanelRect window, GraphProjection projection) {
+        this.window = window;
+        this.projection = projection;
+        scale = projection.scale();
     }
 
     PanelCamera reframe(PanelRect next) {
-        return new PanelCamera(next, x + next.x - window.x + (next.w - window.w) / 2.0,
-            y + next.y - window.y + (next.h - window.h) / 2.0, scale);
+        return new PanelCamera(next, projection.pan(next.x - window.x + (next.w - window.w) / 2.0,
+            next.y - window.y + (next.h - window.h) / 2.0));
     }
 
     PanelCamera pan(double dx, double dy) {
-        return new PanelCamera(window, x + dx, y + dy, scale);
+        return new PanelCamera(window, projection.pan(dx, dy));
     }
 
     PanelCamera zoomAt(int anchorX, int anchorY, double nextScale) {
-        return new PanelCamera(window, anchorX - localX(anchorX) * nextScale,
-            anchorY - localY(anchorY) * nextScale, nextScale);
+        return new PanelCamera(window, projection.zoomAt(anchorX, anchorY, nextScale));
     }
 
     PanelCamera focus(PanelRect node) {
@@ -39,12 +45,12 @@ final class PanelCamera {
             window.y + window.h / 2.0 - (node.y + node.h / 2.0) * scale, scale);
     }
 
-    double localX(int px) { return (px - x) / scale; }
-    double localY(int py) { return (py - y) / scale; }
+    double localX(int px) { return projection.localX(px); }
+    double localY(int py) { return projection.localY(py); }
 
     PanelRect project(PanelRect r) {
-        int left = pixel(x + scale * r.x), top = pixel(y + scale * r.y);
-        return new PanelRect(left, top, pixel(x + scale * r.right()) - left, pixel(y + scale * r.end()) - top);
+        int left = pixel(projection.screenX(r.x)), top = pixel(projection.screenY(r.y));
+        return new PanelRect(left, top, pixel(projection.screenX(r.right())) - left, pixel(projection.screenY(r.end())) - top);
     }
 
     private static int pixel(double value) {

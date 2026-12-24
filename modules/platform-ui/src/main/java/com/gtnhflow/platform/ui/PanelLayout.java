@@ -1,6 +1,6 @@
 package com.gtnhflow.platform.ui;
 
-import com.gtnhflow.platform.ui.PanelFlex.Track;
+import com.gtnhflow.platform.ui.adapter.WidgetLayout.Split;
 
 /** All measurements are scaled game pixels. Drawing and pointer input share these rectangles. */
 final class PanelLayout {
@@ -29,20 +29,29 @@ final class PanelLayout {
         frame = new PanelRect(west, inset, width - west - east, height - inset * 2);
         page = frame.pad(Math.max(gap, TRACK), gap);
         compact = page.w < 383;
-        int lw = compact ? 0 : clamp(page.w * prefs.left / 100, 84, page.w - 282);
-        int rw = compact ? Math.min(page.w - TRACK, clamp(page.w * prefs.right / 100, 94, page.w - 151))
-            : clamp(page.w * prefs.right / 100, 108, page.w - lw - 165);
-        PanelRect[] columns = PanelFlex.columns(page, 0, Track.fixed(lw), Track.fixed(compact ? 0 : TRACK),
-            Track.fill(0), Track.fixed(TRACK), Track.fixed(rw));
-        leftEdge = columns[1];
-        middle = columns[2];
-        rightEdge = columns[3];
-        right = columns[4];
-        int lower = clamp(page.h * prefs.lower / 100, 48, page.h - 83);
-        PanelRect[] rows = PanelFlex.rows(columns[0], 0, Track.fill(0), Track.fixed(TRACK), Track.fixed(lower));
-        left = rows[0];
-        lowerEdge = rows[1];
-        bottom = rows[2];
+        // Minimum sizes are in scaled pixels. The rail and lower pane take priority in compact windows.
+        int minRight = compact ? 94 : 108;
+        int minMiddle = compact ? 145 : 153;
+        PanelRect remaining = page;
+        PanelRect navigationArea = page.left(0);
+        if (compact) {
+            leftEdge = page.left(0);
+        } else {
+            Split navigation = new Split(page, false, TRACK, page.w * prefs.left / 100, 84, 276);
+            navigationArea = navigation.first;
+            leftEdge = navigation.divider;
+            remaining = navigation.second;
+        }
+        Split details = new Split(remaining, false, TRACK, remaining.w - TRACK - page.w * prefs.right / 100,
+            Math.min(minMiddle, Math.max(0, remaining.w - TRACK - minRight)), minRight);
+        middle = details.first;
+        rightEdge = details.divider;
+        right = details.second;
+        Split lower = new Split(navigationArea, true, TRACK,
+            page.h - TRACK - page.h * prefs.lower / 100, Math.min(77, Math.max(0, page.h - TRACK - 48)), 48);
+        left = lower.first;
+        lowerEdge = lower.divider;
+        bottom = lower.second;
         westEdge = frame.left(TRACK).center(TRACK, Math.min(frame.h, 36));
         eastEdge = frame.right(TRACK).center(TRACK, Math.min(frame.h, 36));
     }

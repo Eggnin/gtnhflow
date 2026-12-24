@@ -37,7 +37,8 @@ final class ArchitectureRulesSuite {
 
     private static final String[] THIRD_PARTY_MOD_PACKAGES = { "gregtech..", "appeng..", "mcp.mobius.waila..",
         "codechicken..", "com.gtnewhorizons.modularui..", "com.jaquadro.minecraft.storagedrawers..",
-        "net.dries007.holoInventory..", "com.gtnh.findit.." };
+        "net.dries007.holoInventory..", "com.gtnh.findit..", "dev.sixik.unigui..",
+        "com.gtnhflow.platform.ui.adapter.unigui.." };
 
     private static final List<String> FORBIDDEN_PLATFORM_BUSINESS_TOKENS = Collections
         .unmodifiableList(Arrays.asList("recipe", "craft", "ingredient", "orevein", "mining", "farming", "beekeeping"));

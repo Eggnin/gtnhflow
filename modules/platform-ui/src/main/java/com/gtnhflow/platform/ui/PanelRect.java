@@ -1,10 +1,10 @@
 package com.gtnhflow.platform.ui;
 
 /** Half-open bounds shared by the layout, painting and hit testing. */
-final class PanelRect {
-    final int x, y, w, h;
+public final class PanelRect {
+    public final int x, y, w, h;
 
-    PanelRect(int x, int y, int w, int h) {
+    public PanelRect(int x, int y, int w, int h) {
         this.x = x;
         this.y = y;
         this.w = Math.max(0, w);
@@ -39,15 +39,5 @@ final class PanelRect {
 
     PanelRect center(int width, int height) {
         return new PanelRect(x + (w - width) / 2, y + (h - height) / 2, width, height);
-    }
-
-    PanelRect column(int index, int count, int gap) {
-        int a = (w + gap) * index / count;
-        return after(a).left((w + gap) * (index + 1) / count - gap - a);
-    }
-
-    PanelRect row(int index, int count, int gap) {
-        int a = (h + gap) * index / count;
-        return below(a).top((h + gap) * (index + 1) / count - gap - a);
     }
 }

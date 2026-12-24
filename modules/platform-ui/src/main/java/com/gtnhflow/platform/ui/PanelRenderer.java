@@ -6,6 +6,8 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.platform.ui.adapter.WidgetLayout.Pages;
+import com.gtnhflow.platform.ui.adapter.WidgetLayout.Split;
 
 /** Draws one mounted declaration into a caller-supplied canvas. An empty host draws nothing. */
 final class PanelRenderer {
@@ -77,39 +79,37 @@ final class PanelRenderer {
             perPage = Math.max(1, (inside.h - 20) / step);
             int last = graphicPages - 1 + (lines.size() + perPage - 1) / perPage;
             int page = Math.min(last, m.detailPage);
-            PanelRect bar = inside.bottom(18);
-            ui.button(bar.left(48), "上一页", page > 0 ? "detail:" + (page - 1) : null);
-            ui.center(bar.pad(49, 0), "详情  " + (page + 1) + " / " + (last + 1), "dim");
-            ui.button(bar.right(48), "下一页", page < last ? "detail:" + (page + 1) : null);
-            inside = inside.above(20);
+            Split footer = new Split(inside, true, 2, inside.h - 20, 0, 18);
+            PanelRect bar = footer.second;
+            PanelFlex.Track button = PanelFlex.Track.fixed(Math.min(48, (bar.w - 2) / 2));
+            PanelRect[] parts = PanelFlex.columns(bar, 1, button, PanelFlex.Track.fill(0), button);
+            ui.button(parts[0], "上一页", page > 0 ? "detail:" + (page - 1) : null);
+            ui.center(parts[1], "详情  " + (page + 1) + " / " + (last + 1), "dim");
+            ui.button(parts[2], "下一页", page < last ? "detail:" + (page + 1) : null);
+            inside = footer.first;
             if (page < graphicPages) {
                 ui.label(inside.top(16), entry.title, "cyan");
                 content.draw(ui, inside.below(18), page);
                 return;
             }
         }
-        int start = Math.min(m.detailPage - graphicPages, (lines.size() - 1) / perPage) * perPage;
-        int visible = Math.min(perPage, lines.size() - start);
+        if (lines.isEmpty()) return;
+        int textPage = Math.min(m.detailPage - graphicPages, (lines.size() - 1) / perPage);
+        int visible = Math.min(perPage, lines.size() - textPage * perPage);
         int height = Math.min(30, inside.h / visible);
-        for (int i = 0; i < visible; i++) {
-            Line line = lines.get(start + i);
-            PanelRect row = inside.below(i * height).top(height);
+        int first = textPage * perPage;
+        new Pages(lines.size(), perPage, height).draw(inside, textPage, (i, row) -> {
+            Line line = lines.get(i);
             if (line.action != null) ui.button(row.pad(0, 1), line.text, line.action, line.tone);
             else {
-                if (i % 2 == 1) ui.fill(row, "plate");
+                if ((i - first) % 2 == 1) ui.fill(row, "plate");
                 ui.label(row.pad(1, 0), line.text, "accent".equals(line.tone) ? "cyan" : "white");
             }
-        }
+        });
     }
 
     private static void wrap(PanelWidgets ui, List<Line> output, int width, String value, String tone) {
-        String text = PanelWidgets.plain(value);
-        for (int start = 0; start < text.length();) {
-            int end = ui.lineEnd(text, start, width);
-            if (end == start) break;
-            output.add(new Line(text.substring(start, end), tone, null));
-            start = end;
-        }
+        ui.controls.wrap(PanelWidgets.plain(value), width, text -> output.add(new Line(text, tone, null)));
     }
 
     private static final class Line {

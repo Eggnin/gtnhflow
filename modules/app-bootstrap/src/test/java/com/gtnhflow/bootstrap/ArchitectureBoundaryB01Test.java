@@ -163,6 +163,15 @@ final class ArchitectureBoundaryB01Test {
     }
 
     @Test
+    void embeddedWidgetsMustStayInsideUiAdapters() {
+        JavaClasses leak = new ClassFileImporter().importClasses(ForbiddenUiViolations.UiRefsEmbeddedWidget.class);
+        Assertions.assertThrows(
+            AssertionError.class,
+            () -> FIXTURE_RULES.thirdPartyModClassesMustNotEscapeAdaptersOrMixins()
+                .check(leak));
+    }
+
+    @Test
     void negativeFeatureOrUiTouchingInternalPortFail() {
         JavaClasses featureInternal = new ClassFileImporter()
             .importClasses(ForbiddenFeatureCoreViolations.FeatureRefsInternalPort.class);
