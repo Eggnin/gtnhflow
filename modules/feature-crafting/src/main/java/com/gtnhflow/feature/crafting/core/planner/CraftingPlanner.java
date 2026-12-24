@@ -17,6 +17,7 @@ import com.gtnhflow.feature.crafting.core.fluid.FluidCarrier;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan.Demand;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan.Route;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan.Status;
+import com.gtnhflow.feature.crafting.core.singleblock.SolidSlots;
 
 /** Indexed recipes and pure, bounded, additional-output planning. No live world references. */
 public final class CraftingPlanner {
@@ -40,29 +41,46 @@ public final class CraftingPlanner {
 
     public CraftPlan plan(Material target, long quantity, Map<ResourceKey, Map<Material, Long>> sources,
         RoutePolicy policy, int budget, Map<ResourceKey, SnapshotStamp> stamps) {
+        return plan(target, quantity, sources, policy, budget, stamps, false);
+    }
+
+    /** Selected player slots only. Every downstream input must accept one complete upstream stack. */
+    public CraftPlan planWholeStacks(Material target, long quantity, Map<ResourceKey, Map<Material, Long>> sources,
+        RoutePolicy policy, int budget) {
+        if (sources.isEmpty() || sources.size() > 36 || sources.values().stream().anyMatch(stack -> stack.size() != 1)) {
+            throw new IllegalArgumentException("每个授权背包格必须对应一堆物品");
+        }
+        return plan(target, quantity, sources, policy, budget, Collections.emptyMap(), true);
+    }
+
+    private CraftPlan plan(Material target, long quantity, Map<ResourceKey, Map<Material, Long>> sources,
+        RoutePolicy policy, int budget, Map<ResourceKey, SnapshotStamp> stamps, boolean wholeStacks) {
         Objects.requireNonNull(target);
         if (quantity < 1 || budget < 1) throw new IllegalArgumentException("目标数量和预算必须为正");
         Map<ResourceKey, Map<Material, Long>> stock = new LinkedHashMap<>();
         sources.forEach((key, counts) -> stock.put(Objects.requireNonNull(key), RoutePolicy.quantities(counts)));
         ReservationLedger ledger = new ReservationLedger(stock);
-        Demand root = new Search(policy, budget).expand(target, quantity, ledger);
+        Demand root = new Search(policy, budget, wholeStacks ? stock : null).expand(target, quantity, ledger, 0);
         return new CraftPlan(root, ledger, stock, stamps);
     }
 
     private final class Search {
         private final RoutePolicy policy;
+        private final Map<ResourceKey, Map<Material, Long>> wholeStacks;
         private final Set<Material> path = new HashSet<>();
         private int remaining;
 
-        Search(RoutePolicy policy, int budget) {
+        Search(RoutePolicy policy, int budget, Map<ResourceKey, Map<Material, Long>> wholeStacks) {
             this.policy = Objects.requireNonNull(policy);
+            this.wholeStacks = wholeStacks;
             remaining = budget;
         }
 
-        Demand expand(Material key, long quantity, ReservationLedger ledger) {
+        Demand expand(Material key, long quantity, ReservationLedger ledger, long unit) {
             boolean root = path.isEmpty();
-            long surplus = root ? 0 : ledger.takeSurplus(key, quantity);
-            long stock = root ? 0 : ledger.takeStock(key, quantity - surplus);
+            long surplus = root || wholeStacks != null ? 0 : ledger.takeSurplus(key, quantity);
+            long stock = root ? 0 : wholeStacks != null
+                ? ledger.takeWholeStacks(wholeStacks, key, quantity, unit) : ledger.takeStock(key, quantity - surplus);
             long need = quantity - stock - surplus;
             ledger.raw(key, stock);
             List<Route> routes = new ArrayList<>();
@@ -94,6 +112,12 @@ public final class CraftingPlanner {
                     // The positive ceiling division from GTNHRTS RecipeSearch.batchesFor avoids addition overflow.
                     long batches = 1 + (need - 1) / recipe.yield;
                     List<String> reasons = policy.rejections(recipe, path);
+                    if (wholeStacks != null) {
+                        SolidSlots.rejection(recipe, policy.station(recipe)).ifPresent(reasons::add);
+                        if (!root && recipe.yield != unit) {
+                            reasons.add("每批产出 " + recipe.yield + " 件，下游每格需要 " + unit + " 件，不能拆堆或拼堆");
+                        }
+                    }
                     List<Demand> inputs = new ArrayList<>();
                     ReservationLedger trial = ledger.fork();
                     CostVector score = null;
@@ -110,7 +134,13 @@ public final class CraftingPlanner {
                                 unresolvedChild = true;
                                 reasons.add("需要先选择原料路线");
                             } else if (status == Status.BLOCKED) {
-                                reasons.add("原料路线未通过硬条件");
+                                Demand blocked = inputs.get(inputs.size() - 1);
+                                reasons.add(wholeStacks == null ? "原料路线未通过硬条件"
+                                    : blocked.material + " 缺少可执行路线，" + blocked.explanation);
+                            } else if (wholeStacks != null && trial.missingItems > ledger.missingItems) {
+                                reasons.add("缺少符合每批用量的授权整堆，不能拆堆或拼堆");
+                            } else if (wholeStacks != null && root && trial.wholeSlotCount() != wholeStacks.size()) {
+                                reasons.add("授权清单包含配方未用到的整堆");
                             } else {
                                 long produced = Math.multiplyExact(batches, recipe.yield);
                                 if (produced > need) trial.surplus.merge(key, produced - need, Math::addExact);
@@ -140,7 +170,12 @@ public final class CraftingPlanner {
                         Status.AMBIGUOUS.message);
                 }
                 if (selected == null) {
-                    return new Demand(key, quantity, stock, surplus, Status.BLOCKED, routes, null, Status.BLOCKED.message);
+                    String why = Status.BLOCKED.message;
+                    if (wholeStacks != null && !routes.isEmpty()) {
+                        Route example = routes.get(0);
+                        why = "配方 " + example.recipe.id + " 未通过检查，" + String.join("，", example.reasons);
+                    }
+                    return new Demand(key, quantity, stock, surplus, Status.BLOCKED, routes, null, why);
                 }
                 Status status = best.missingItems > ledger.missingItems || best.missingFluid > ledger.missingFluid
                     ? Status.SHORTAGE : Status.READY;
@@ -174,7 +209,7 @@ public final class CraftingPlanner {
                         inputs.add(new Demand(empty, required, held, 0, deficit == 0 ? Status.READY : Status.SHORTAGE,
                             Collections.emptyList(), null, deficit == 0 ? "已预留空载体" : "还缺 " + deficit + " 个空载体"));
                     }
-                    child = expand(input.material, amount, trial);
+                    child = expand(input.material, amount, trial, input.quantity);
                 }
                 inputs.add(child);
                 if (child.status != Status.READY && child.status != Status.SHORTAGE) return child.status;

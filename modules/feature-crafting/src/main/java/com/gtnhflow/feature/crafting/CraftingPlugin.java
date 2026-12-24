@@ -37,6 +37,8 @@ import com.gtnhflow.feature.crafting.adapter.ChestProtocol;
 import com.gtnhflow.feature.crafting.adapter.GtMachineCatalog;
 import com.gtnhflow.feature.crafting.adapter.GtRecipeSource;
 import com.gtnhflow.feature.crafting.adapter.SingleMachineProtocol;
+import com.gtnhflow.feature.crafting.core.executor.MachineOrderPlan;
+import com.gtnhflow.feature.crafting.core.executor.MachineOrderProgress;
 import com.gtnhflow.feature.crafting.core.executor.PreparationTask;
 import com.gtnhflow.feature.crafting.core.executor.SingleMachineTask;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineBinding;
@@ -60,6 +62,7 @@ public final class CraftingPlugin implements FlowPlugin {
     private final MachineCatalog catalog;
     private MachineBindings bindings;
     private SingleMachineTask production;
+    private MachineOrderPlan pendingOrder;
     private FlowPluginContext context;
     private CraftPlan preview;
     private PlanningInventory inventory;
@@ -118,6 +121,7 @@ public final class CraftingPlugin implements FlowPlugin {
 
     @Override
     public void onDisable() {
+        pendingOrder = null;
         planner = null;
         indexedSession = null;
         production = null;
@@ -150,6 +154,7 @@ public final class CraftingPlugin implements FlowPlugin {
     }
 
     private void invalidateSelection() {
+        pendingOrder = null;
         if (!context.taskKernel().activeTasks().isEmpty()) throw new IllegalStateException("请先核对正在执行的任务");
         preview = null;
         inventory = null;
@@ -168,6 +173,7 @@ public final class CraftingPlugin implements FlowPlugin {
 
     public CraftPlan previewBound(Material target, long amount, RoutePolicy policy, Set<BlockPos3> selected,
         int budget, long nowNanos) {
+        pendingOrder = null;
         preview = null;
         inventory = null;
         RoutePolicy bound = bindingOperation(() -> policy.withMachines(bindings.select(selected, nowNanos)));
@@ -177,10 +183,22 @@ public final class CraftingPlugin implements FlowPlugin {
     /** One additional batch. The caller selects specific whole stacks, never the player's inventory at large. */
     public TaskSnapshot submitSingleMachine(BlockPos3 position, Material product, RoutePolicy preferences,
         List<SlotSnapshot> approved, int budget, long now, long deadline) {
+        MachineOrderPlan order = previewMachineOrder(Collections.singleton(position), product, 1, preferences,
+            approved, budget, now);
+        if (order.batchCount() != 1) {
+            pendingOrder = null;
+            throw refuse("MULTIPLE_BATCHES", "请先备齐这一步的全部原料，或明确确认多批订单");
+        }
+        return submitMachineOrder(order, now, deadline);
+    }
+
+    /** Dry-run all batches against only the selected exact player stacks. Never dispatch from preview. */
+    public MachineOrderPlan previewMachineOrder(Set<BlockPos3> positions, Material product, long amount,
+        RoutePolicy preferences, List<SlotSnapshot> approved, int budget, long now) {
         return bindingOperation(() -> {
             invalidateSelection();
-            if (deadline <= now || approved.isEmpty() || approved.size() > 36) {
-                throw new IllegalArgumentException("缺少有效期限或明确的背包来源");
+            if (approved.isEmpty() || approved.size() > 36) {
+                throw new IllegalArgumentException("请明确选择要使用的背包来源");
             }
             List<SlotSnapshot> inputs = new ArrayList<>(approved);
             Map<ResourceKey, Map<Material, Long>> stock = new LinkedHashMap<>();
@@ -193,13 +211,39 @@ public final class CraftingPlugin implements FlowPlugin {
                     throw new IllegalArgumentException("背包槽位重复");
                 }
             }
-            RoutePolicy bound = preferences.withMachines(bindings.select(Collections.singleton(position), now));
-            CraftPlan plan = planner().plan(product, 1, stock, bound, budget);
-            if (!plan.ready()) throw new IllegalStateException(plan.root.explanation);
-            if (plan.stages.size() != 1) throw new IllegalStateException("请先备齐这一步的全部原料");
-            production = new SingleMachineTask(plan.stages.get(0), inputs, SingleMachineProtocol.open(), deadline);
+            RoutePolicy bound = preferences.withMachines(bindings.select(positions, now));
+            CraftPlan plan = planner().planWholeStacks(product, amount, stock, bound, budget);
+            if (!plan.ready()) {
+                if (plan.root.status == CraftPlan.Status.BLOCKED && !plan.root.candidates.isEmpty()) {
+                    throw new IllegalArgumentException(plan.root.explanation);
+                }
+                throw new IllegalStateException(plan.root.explanation);
+            }
+            MachineOrderPlan result = new MachineOrderPlan(plan, inputs, budget);
+            report("ORDER_PREVIEW", "共 " + result.batchCount() + " 批，预计新增 " + result.expected + " 件", DiagSeverity.INFO);
+            pendingOrder = result;
+            return result;
+        });
+    }
+
+    /** Accept the exact latest preview once. Re-binding a target invalidates old choices. */
+    public TaskSnapshot submitMachineOrder(MachineOrderPlan order, long now, long deadline) {
+        return bindingOperation(() -> {
+            if (order == null || pendingOrder != order) throw new IllegalStateException("订单预览已失效，请重新核对");
+            invalidateSelection();
+            if (deadline <= now) throw new IllegalArgumentException("订单截止时间已过");
+            Set<MachineStation> machines = new HashSet<>();
+            for (CraftPlan.Stage stage : order.plan.stages) machines.add(stage.station.get());
+            verifyMachines(order.plan, machines, now);
+            production = new SingleMachineTask(order, SingleMachineProtocol.open(), deadline);
             return context.taskKernel().submitTask(production);
         });
+    }
+
+    public Optional<MachineOrderProgress> latestOrder() {
+        requireActive();
+        if (production == null || !production.inSession(context.worldPerception().currentSessionId())) return Optional.empty();
+        return context.taskKernel().taskSnapshot(production.taskId()).map(production::progress);
     }
 
     /** Pure predicate for the host to bind to G02 when the protocol has passed field acceptance. */
@@ -211,6 +255,7 @@ public final class CraftingPlugin implements FlowPlugin {
 
     public CraftPlan preview(Material target, long amount, RoutePolicy policy, int budget, long nowNanos) {
         requireActive();
+        pendingOrder = null;
         preview = null;
         inventory = null;
         try {
@@ -226,6 +271,19 @@ public final class CraftingPlugin implements FlowPlugin {
         } catch (RuntimeException failure) {
             report("PLAN_FAILED", "规划失败，无法确认配方或库存", DiagSeverity.ERROR);
             throw failure;
+        }
+    }
+
+    private void verifyMachines(CraftPlan selection, Set<MachineStation> machines, long now) {
+        Set<BlockPos3> selected = new HashSet<>();
+        machines.forEach(machine -> selected.add(machine.controller.position()));
+        Map<String, MachineStation> current = bindings.select(selected, now);
+        for (CraftPlan.Stage stage : selection.stages) {
+            MachineStation planned = stage.station.get();
+            MachineStation live = current.get(stage.recipe.requirement.type);
+            if (live == null || !planned.profile.equals(live.profile) || !planned.targets.equals(live.targets)
+                || !live.accepts(stage.recipe)) throw new IllegalStateException("机器绑定已变化，请重新规划");
+            planned.verify(context.worldPerception(), now, true);
         }
     }
 
@@ -251,16 +309,7 @@ public final class CraftingPlugin implements FlowPlugin {
         }
         if (!machines.isEmpty()) {
             bindingOperation(() -> {
-                Set<BlockPos3> selected = new HashSet<>();
-                machines.forEach(machine -> selected.add(machine.controller.position()));
-                Map<String, MachineStation> current = bindings.select(selected, nowNanos);
-                for (CraftPlan.Stage stage : selection.stages) {
-                    MachineStation planned = stage.station.get();
-                    MachineStation live = current.get(stage.recipe.requirement.type);
-                    if (live == null || !planned.profile.equals(live.profile) || !planned.targets.equals(live.targets)
-                        || !live.accepts(stage.recipe)) throw new IllegalStateException("机器绑定已变化，请重新规划");
-                    planned.verify(context.worldPerception(), nowNanos, true);
-                }
+                verifyMachines(selection, machines, nowNanos);
                 return null;
             });
         }

@@ -2,9 +2,11 @@ package com.gtnhflow.feature.crafting.core.planner;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 
@@ -15,6 +17,7 @@ import com.gtnhflow.api.publicapi.id.ResourceKey;
 final class ReservationLedger {
 
     private final Map<Material, Long> initial;
+    private final Set<ResourceKey> wholeSlots = new HashSet<>();
     final Map<Material, Long> reserved = new LinkedHashMap<>();
     final Map<Material, Long> missing = new LinkedHashMap<>();
     final Map<Material, Long> surplus = new HashMap<>();
@@ -38,6 +41,8 @@ final class ReservationLedger {
     }
 
     void adopt(ReservationLedger trial) {
+        wholeSlots.clear();
+        wholeSlots.addAll(trial.wholeSlots);
         reserved.clear();
         reserved.putAll(trial.reserved);
         missing.clear();
@@ -64,6 +69,21 @@ final class ReservationLedger {
         if (take > 0) reserved.merge(key, take, Math::addExact);
         return take;
     }
+
+    /** Machine orders have one authorized physical stack per source. A losing trial gives its slots back. */
+    long takeWholeStacks(Map<ResourceKey, Map<Material, Long>> sources, Material key, long need, long unit) {
+        long taken = 0;
+        for (Map.Entry<ResourceKey, Map<Material, Long>> source : sources.entrySet()) {
+            if (taken == need) break;
+            if (source.getValue().getOrDefault(key, 0L) == unit && wholeSlots.add(source.getKey())) {
+                taken = Math.addExact(taken, unit);
+            }
+        }
+        if (taken > 0) reserved.merge(key, taken, Math::addExact);
+        return taken;
+    }
+
+    int wholeSlotCount() { return wholeSlots.size(); }
 
     long takeSurplus(Material key, long need) {
         long have = surplus.getOrDefault(key, 0L);

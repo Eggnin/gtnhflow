@@ -123,13 +123,23 @@ public final class MachineStation {
         }
     }
 
-    private static TargetTelemetrySnapshot sample(WorldPerception world, TargetRef target, long now, long age) {
+    private static void checkIdentity(WorldPerception world, TargetRef target) {
         if (!target.sessionId().equals(world.currentSessionId()) || !target.dimensionId().equals(world.currentDimensionId())
             || !target.dimensionId().equals(target.resourceKey().dimensionId()) || target.endpointId().isPresent()
             || !target.equals(resolve(world, target.position()))) {
             throw new IllegalStateException("设备实例、会话或维度已变化，请重新绑定 " + target.position());
         }
         access(world, target, AccessCapability.VIEW);
+    }
+
+    /** Wait passively only for missing or expired telemetry. Fresh data still has to pass the full gates. */
+    public boolean awaitingTelemetry(WorldPerception world, long now) {
+        checkIdentity(world, controller);
+        return !world.latestTelemetry(controller).filter(live -> live.stamp().freshnessMs(now) <= maxAgeMs).isPresent();
+    }
+
+    private static TargetTelemetrySnapshot sample(WorldPerception world, TargetRef target, long now, long age) {
+        checkIdentity(world, target);
         TargetTelemetrySnapshot sample = world.latestTelemetry(target)
             .orElseThrow(() -> new IllegalStateException("缺少设备遥测 " + target.position()));
         SnapshotStamp stamp = sample.stamp();

@@ -1,9 +1,7 @@
 package com.gtnhflow.feature.crafting.core.executor;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +26,7 @@ import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.StepId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
@@ -38,21 +37,26 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.VerifiedWindow;
 import com.gtnhflow.api.publicapi.task.FlowTask;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
-import com.gtnhflow.feature.crafting.core.multiblock.MachineBinding.Role;
+import com.gtnhflow.api.publicapi.task.TaskSnapshot;
 import com.gtnhflow.feature.crafting.core.multiblock.MachineStation;
 import com.gtnhflow.feature.crafting.core.planner.CraftPlan;
-import com.gtnhflow.feature.crafting.core.planner.Recipe;
 import com.gtnhflow.feature.crafting.core.singleblock.SolidSlots;
 
-/** Single-window, one-batch order. Every physical operation returns to the kernel as a separate intent. */
+/** Serial single-block stages share one task and deadline. At most one window and one action may be active. */
 public final class SingleMachineTask implements FlowTask, GateCheck {
 
     private final TaskId id = new TaskId(UUID.randomUUID().toString());
-    private final CraftPlan.Stage stage;
-    private final MachineStation station;
-    private final TargetRef target;
-    private final SolidSlots layout;
-    private final List<SlotSnapshot> sources;
+    private final MachineOrderPlan order;
+    private final BatchInventory inventory;
+    private CraftPlan.Stage stage;
+    private MachineStation station;
+    private TargetRef target;
+    private SolidSlots layout;
+    private List<SlotSnapshot> sources;
+    private int batchIndex;
+    private int destination;
+    private long confirmed;
+    private long transferVersion;
     private final Set<ResourceKey> resources;
     private final Map<String, String> opening;
     private final long deadline;
@@ -66,42 +70,43 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     private boolean waiting;
     private boolean finished;
 
-    public SingleMachineTask(CraftPlan.Stage stage, List<SlotSnapshot> approved, Map<String, String> opening, long deadline) {
-        this.stage = stage;
+    public SingleMachineTask(MachineOrderPlan order, Map<String, String> opening, long deadline) {
+        this.order = order;
+        this.inventory = new BatchInventory(order);
         this.deadline = deadline;
         this.opening = Collections.unmodifiableMap(new LinkedHashMap<>(opening));
-        station = stage.station.orElseThrow(() -> new IllegalArgumentException("请先绑定单机"));
-        target = station.controller;
-        layout = station.model.solidSlots.orElseThrow(() -> new IllegalArgumentException("没有可核对的物品槽布局"));
-        Recipe recipe = stage.recipe;
-        if (station.binding.machine.role != Role.SINGLE || !station.accepts(recipe) || stage.batches != 1
-            || recipe.recovery || !recipe.guaranteed || recipe.output.isFluid() || recipe.yield > 64
-            || recipe.inputs.size() > layout.inputs.size()) throw new IllegalArgumentException("仅支持单机单批确定性固体配方");
-        List<SlotSnapshot> available = new ArrayList<>(approved);
-        List<SlotSnapshot> ordered = new ArrayList<>();
-        Set<Integer> used = new HashSet<>();
-        for (Recipe.Input input : recipe.inputs) {
-            if (input.tool || input.material.isFluid()) throw new IllegalArgumentException("本次不支持流体、模具或电路");
-            SlotSnapshot stack = available.stream().filter(s -> s.slotIndex() < 36 && s.count() == input.quantity
-                && s.count() <= 64 && s.itemKey().equals(input.material.item())).findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("缺少与配方用量相符的授权背包整堆"));
-            if (!used.add(stack.slotIndex())) throw new IllegalArgumentException("背包来源重复");
-            available.remove(stack);
-            ordered.add(stack);
-        }
-        if (!available.isEmpty()) throw new IllegalArgumentException("授权清单包含额外物品");
-        sources = Collections.unmodifiableList(ordered);
-        Set<ResourceKey> keys = new LinkedHashSet<>();
-        keys.add(target.resourceKey());
+        selectBatch();
+        Set<ResourceKey> keys = new LinkedHashSet<>(order.machines);
         DimensionId playerDomain = new DimensionId(0);
         keys.add(new ResourceKey("player", playerDomain, "cursor"));
         for (int i = 0; i < 36; i++) keys.add(new ResourceKey("player", playerDomain, "slot:" + i));
         resources = Collections.unmodifiableSet(keys);
     }
 
+    private void selectBatch() {
+        MachineOrderPlan.Batch batch = order.batches.get(batchIndex);
+        stage = batch.stage;
+        station = stage.station.get();
+        layout = station.model.solidSlots.get();
+        target = station.controller;
+        sources = inventory.sources(batch);
+        inserted = 0;
+        destination = -1;
+        cycle = null;
+    }
+
+    public MachineOrderProgress progress(TaskSnapshot snapshot) {
+        if (!id.equals(snapshot.taskId())) throw new IllegalArgumentException("任务编号不匹配");
+        return new MachineOrderProgress(snapshot, order, batchIndex, confirmed);
+    }
+
+    public boolean inSession(SessionId session) {
+        return target.sessionId().equals(session);
+    }
+
     public TaskId taskId() { return id; }
     public String pluginId() { return "feature-crafting"; }
-    public String title() { return "单机加工 " + target.position(); }
+    public String title() { return "单机加工 " + order.batchCount() + " 批，目标 " + order.plan.root.quantity + " 件"; }
     public String ruleId() { return "single_machine"; }
     public Set<ResourceKey> declaredResources() { return resources; }
     public List<GateCheck> gateChecks() { return Collections.singletonList(this); }
@@ -141,8 +146,6 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         if (generation == null) {
             if (view.lastOutcome().isPresent()) throw stop("工序初始回执异常");
             generation = view.generation();
-            openedAt = now;
-            return emit("open", ActionKind.OPEN_CONTAINER, AccessCapability.OPEN, opening);
         }
         boolean resumed = !generation.equals(view.generation());
         if (pending != null) {
@@ -157,45 +160,54 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
                 return Optional.empty();
             }
             if (previous == ActionKind.CLOSE_CONTAINER) {
-                finished = true;
-                return Optional.empty();
+                window = null;
+                mapping = null;
+                if (batchIndex == order.batchCount()) {
+                    finished = true;
+                    return Optional.empty();
+                }
+                selectBatch();
+                generation = view.generation();
+                return openWhenReady(view);
             }
             ContainerSessionId actual = result.containerSessionId().orElseThrow(() -> stop("缺少绑定窗口"));
             if (!actual.taskId().equals(id) || !actual.targetRef().equals(target)
                 || (window != null && !window.equals(actual))) throw stop("窗口目标或轮次发生变化");
             window = actual;
             if (previous == ActionKind.ATOMIC_TRANSFER) {
-                if (cycle.phase() == MachineCycle.Phase.UNKNOWN || cycle.phase() == MachineCycle.Phase.STOPPED) {
-                    throw stop("转移效果无法核实");
-                }
+                recordTransfer(result);
                 if (cycle.phase() == MachineCycle.Phase.COMPLETE) {
-                    if (resumed) {
-                        finished = true; // The pickup is confirmed but the previous window belongs to the player.
+                    if (!resumed) {
+                        verifyPickup(view);
+                        if (batchIndex == order.batchCount()
+                            || !target.equals(order.batches.get(batchIndex).stage.station.get().controller)) {
+                            return emit("close", ActionKind.CLOSE_CONTAINER, AccessCapability.OPEN, Collections.emptyMap());
+                        }
+                    } else if (batchIndex == order.batchCount()) {
+                        // The motor settled before the pause. Never touch the surrendered window.
+                        finished = true;
                         return Optional.empty();
                     }
-                    return emit("close", ActionKind.CLOSE_CONTAINER, AccessCapability.OPEN, Collections.emptyMap());
+                    if (resumed) mapping = null;
+                    selectBatch();
                 }
-                inserted++;
             }
         }
 
         if (resumed) {
             if (cycle != null) cycle.resume(view.generation());
             generation = view.generation();
-            openedAt = now;
             window = null;
-            return emit("reopen-" + generation.value(), ActionKind.OPEN_CONTAINER, AccessCapability.OPEN, opening);
         }
-        VerifiedWindow frame = view.verifiedWindow().orElseThrow(() -> stop("当前窗口没有可信的槽位映射或完整同步"));
-        if (!window.equals(frame.window()) || !generation.equals(frame.generation())
-            || frame.cursor().presence() != SlotPresence.EMPTY || frame.inventory().stamp().capturedAtMonotonicNanos() < openedAt
-            || frame.inventory().stamp().capturedAtMonotonicNanos() > now) throw stop("窗口证据或光标状态异常");
-        if (mapping == null) {
-            mapping = frame.slotNumbers();
+        if (window == null) return openWhenReady(view);
+        VerifiedWindow frame = frame(view);
+        inventory.verify(frame);
+        if (mapping == null) mapping = frame.slotNumbers();
+        if (!mapping.equals(frame.slotNumbers())) throw stop("槽位映射已变化");
+        if (cycle == null) {
             cycle = new MachineCycle(stage, id, generation, target, physical(layout.output), view.perception(), now,
                 deadline, frame.inventory());
         }
-        if (!mapping.equals(frame.slotNumbers())) throw stop("槽位映射已变化");
 
         if (cycle.phase() == MachineCycle.Phase.LOADING) {
             validateInputs(frame);
@@ -216,9 +228,57 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
             waiting = true;
             return Optional.empty();
         }
-        int destination = frame.backpack().stream().filter(s -> s.presence() == SlotPresence.EMPTY)
+        destination = frame.backpack().stream().filter(s -> s.presence() == SlotPresence.EMPTY)
             .mapToInt(SlotSnapshot::slotIndex).findFirst().orElseThrow(() -> stop("背包没有空位，保留机器产物"));
         return transfer(view, frame, false, layout.output, destination, stage.recipe.output.item().get(), stage.recipe.yield);
+    }
+
+    private void recordTransfer(ActionOutcome result) {
+        if (cycle.phase() == MachineCycle.Phase.UNKNOWN || cycle.phase() == MachineCycle.Phase.STOPPED) {
+            throw stop("转移效果无法核实");
+        }
+        boolean collected = cycle.phase() == MachineCycle.Phase.COMPLETE;
+        int changedSlot = collected ? destination : sources.get(inserted).slotIndex();
+        if (!result.affectedResources().contains(new ResourceKey("player", new DimensionId(0), "slot:" + changedSlot))) {
+            throw stop("转移回执缺少指定背包格");
+        }
+        if (!collected) {
+            inventory.inserted(sources.get(inserted));
+            inserted++;
+            return;
+        }
+        inventory.received(order.batches.get(batchIndex), destination);
+        if (stage.recipe.output.equals(order.plan.root.material)) {
+            confirmed = Math.addExact(confirmed, cycle.received());
+        }
+        batchIndex++;
+    }
+
+    private void verifyPickup(TaskExecutionView view) {
+        VerifiedWindow after = frame(view);
+        if (after.inventory().stamp().version() <= transferVersion
+            || !mapping.equals(after.slotNumbers()) || slot(after, layout.output).presence() != SlotPresence.EMPTY) {
+            throw stop("缺少本次收货后的输出槽同步");
+        }
+        inventory.verify(after);
+    }
+
+    private Optional<ActionRequest> openWhenReady(TaskExecutionView view) {
+        if (station.awaitingTelemetry(view.perception(), view.nowMonotonicNanos())) {
+            waiting = true;
+            return Optional.empty();
+        }
+        openedAt = view.nowMonotonicNanos();
+        return emit("open-" + generation.value(), ActionKind.OPEN_CONTAINER, AccessCapability.OPEN, opening);
+    }
+
+    private VerifiedWindow frame(TaskExecutionView view) {
+        VerifiedWindow frame = view.verifiedWindow().orElseThrow(() -> stop("当前窗口没有可信的槽位映射或完整同步"));
+        long captured = frame.inventory().stamp().capturedAtMonotonicNanos();
+        if (!window.equals(frame.window()) || !generation.equals(frame.generation())
+            || frame.cursor().presence() != SlotPresence.EMPTY || captured < openedAt
+            || captured > view.nowMonotonicNanos()) throw stop("窗口证据或光标状态异常");
+        return frame;
     }
 
     private void validateInputs(VerifiedWindow frame) {
@@ -231,10 +291,6 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
                     throw stop("已投原料变化，停止继续投料");
                 }
             } else if (current.presence() != SlotPresence.EMPTY) throw stop("输入槽已占用");
-        }
-        for (int i = inserted; i < sources.size(); i++) {
-            SlotSnapshot reserved = sources.get(i);
-            if (!reserved.equals(frame.backpack().get(reserved.slotIndex()))) throw stop("授权来源已变化");
         }
     }
 
@@ -253,6 +309,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     private Optional<ActionRequest> transfer(TaskExecutionView view, VerifiedWindow frame, boolean load,
         int backing, int playerSlot, ItemKey item, long count) {
         String step = load ? "insert-" + inserted : "extract";
+        transferVersion = frame.inventory().stamp().version();
         Map<String, String> params = new LinkedHashMap<>();
         params.put("protocolType", "CUSTOM_PACKET_ADAPTER");
         params.put("adapterId", opening.get("adapterId"));
@@ -260,7 +317,7 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
         params.put("backingSlot", Integer.toString(backing));
         params.put(load ? "targetSlot" : "sourceSlot", Integer.toString(physical(backing)));
         params.put("playerSlot", Integer.toString(playerSlot));
-        params.put("actionReference", id.value() + "-" + step);
+        params.put("actionReference", id.value() + "-" + batchIndex + "-" + step);
         params.put("windowSequence", Long.toString(window.openSequence()));
         params.put("expectedItemRegistry", item.registryName());
         params.put("expectedItemMeta", Integer.toString(item.meta()));
@@ -276,13 +333,22 @@ public final class SingleMachineTask implements FlowTask, GateCheck {
     }
 
     private Optional<ActionRequest> emit(String step, ActionKind kind, AccessCapability capability, Map<String, String> params) {
+        step = batchIndex + "-" + step;
         EvidenceRequirement evidence = kind == ActionKind.CLOSE_CONTAINER ? EvidenceRequirement.NONE
             : new EvidenceRequirement(new LinkedHashSet<>(Arrays.asList("allowedToWork", "active", "metaTileId",
                 "stuttering", "blockedSteamVent")), station.maxAgeMs(), null, false);
         pending = new ActionRequest(new ActionId(id.value() + "-" + step), id, generation, new StepId(step), pluginId(),
             kind, kind.requiredExecutionMode(), target, capability, window, evidence,
-            kind == ActionKind.ATOMIC_TRANSFER ? resources : Collections.singleton(target.resourceKey()), params, deadline);
+            kind == ActionKind.ATOMIC_TRANSFER ? transferResources() : Collections.singleton(target.resourceKey()), params, deadline);
         return Optional.of(pending);
+    }
+
+    private Set<ResourceKey> transferResources() {
+        // The order declares all stations. One transfer can only affect this station and player slots.
+        Set<ResourceKey> affected = new LinkedHashSet<>(resources);
+        affected.removeAll(order.machines);
+        affected.add(target.resourceKey());
+        return affected;
     }
 
     private IllegalStateException stop(String reason) {
