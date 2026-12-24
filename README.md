@@ -8,7 +8,7 @@
 
 > **当前进度**　感知层已内置 [OmniOcular 的 GT 预计产出提示](docs/omniocular.md)，通过 WAILA 显示。游戏内没有独立的 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 暂停全部任务，取物任务可用本地命令恢复。详见[客户端交互现状](docs/in-game-ui.md)。
 
-> [按量取物插件](docs/storage.md)默认装配。`/flowtake` 可从已授权的箱体、抽屉、桶、盖板、AE2 有线或手持终端按量取物，也可用空容器取液。原版箱窗口缺少坐标时只读。已离线联调，尚未实机验收。[自动合成插件](docs/crafting.md)已按构建开关注册，单方块固体投料、运行和收货已通过离线联调，实机传输与下单入口尚未开放。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
+> [按量取物插件](docs/storage.md)默认装配。`/flowtake` 可从已授权的箱体、抽屉、桶、盖板、AE2 有线或手持终端按量取物，也可用空容器取液。普通箱、陷阱箱及同类大箱会核对同一轮的开窗、库存和方块回包，缺少必要回包时不点击。已离线联调，尚未实机验收。[自动合成插件](docs/crafting.md)已按构建开关注册，单方块固体投料、运行和收货已通过离线联调，实机传输与下单入口尚未开放。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
 
 ## 本地检查
 

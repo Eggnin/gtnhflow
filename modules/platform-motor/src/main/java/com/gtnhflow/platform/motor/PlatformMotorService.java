@@ -242,8 +242,26 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public void onBlockUseObserved(BlockPos3 position, int face, long time) {
         requireClientThread();
-        deliverApplied(applied.competingAction());
+        deliverApplied(applied.blockUse(position, face, time));
         observations.blockUse(position, face, time);
+    }
+
+    @Override
+    public void onWindowInitialized(int id, int type, int slots, long now) {
+        requireClientThread();
+        applied.windowInitialized(id, type, slots, now);
+    }
+
+    @Override
+    public void onBlockStateApplied(BlockPos3 pos, int block, int meta, long now) {
+        requireClientThread();
+        applied.blockState(pos, block, meta, now);
+    }
+
+    @Override
+    public void onBlockActionApplied(BlockPos3 pos, int block, int action, int value, long now) {
+        requireClientThread();
+        applied.blockAction(pos, block, action, value, now);
     }
 
     @Override
@@ -324,7 +342,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         try {
             observations.close(windowId, closedAtMonotonicNanos);
         } finally {
-            MotorExecutionReport report = atomicCoordinator.onWindowClosed(windowId, closedAtMonotonicNanos);
+            MotorExecutionReport report = applied.windowClosed(windowId, closedAtMonotonicNanos);
             applied.releaseIfIdle();
             if (report != null) {
                 deliverAtomicReport(report);

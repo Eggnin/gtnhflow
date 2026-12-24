@@ -8,6 +8,7 @@ import java.util.function.Function;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.client.gui.inventory.GuiChest;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ContainerChest;
 import net.minecraft.inventory.IInventory;
@@ -16,6 +17,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.chunk.Chunk;
@@ -32,6 +34,7 @@ import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.platform.motor.MotorParameterKeys;
 import com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator;
+import com.gtnhflow.platform.motor.container.ChestOpenSequence;
 import com.gtnhflow.platform.motor.container.WindowTransport;
 
 import cpw.mods.fml.common.Loader;
@@ -50,7 +53,7 @@ final class StorageWindowTransport implements WindowTransport {
     private final Thread thread = Thread.currentThread();
     private final NativeBlockTransfers access;
     private final Function<ItemStack, Optional<ItemKey>> keys;
-    private final VanillaChestBinding vanilla = new VanillaChestBinding();
+    private VanillaChestBinding vanilla;
     private TargetRef target;
     private StoragePort port;
     private String expectedType;
@@ -133,8 +136,8 @@ final class StorageWindowTransport implements WindowTransport {
                         .startsWith("cpw.mods.ironchest.TileEntity")
                     && !mc.theWorld.isSideSolid(tile.xCoord, tile.yCoord + 1, tile.zCoord, ForgeDirection.DOWN);
             case CHEST:
-                return ContainerChest.class.getName()
-                    .equals(type) && vanilla.proven(mc, tile, target);
+                return ContainerChest.class.getName().equals(type) && tile.getClass() == TileEntityChest.class
+                    && ((TileEntityChest) tile).numPlayersUsing == 0;
             case TERMINAL:
                 return terminalEnabled() && TerminalWindow.TYPE.equals(type);
             case OUTPUT:
@@ -244,6 +247,10 @@ final class StorageWindowTransport implements WindowTransport {
             || mc.currentScreen != null) {
             throw new WindowTransport.NotSent("交互被取消或目标已变化");
         }
+        if (port.kind() == StoragePort.Kind.CHEST) {
+            vanilla = VanillaChestBinding.prepare(mc, tile, target, face);
+            if (vanilla == null) throw new NotSent("箱体已被打开、替换或大箱两半无法核实");
+        }
         source = tile;
         player = current;
         boolean cover = port.kind() == StoragePort.Kind.COVER;
@@ -278,6 +285,24 @@ final class StorageWindowTransport implements WindowTransport {
     }
 
     @Override
+    public ChestOpenSequence chestOpening() {
+        return vanilla == null ? null : vanilla.opening();
+    }
+
+    @Override
+    public boolean captureChestWindow(int id) {
+        Minecraft mc = client();
+        if (vanilla == null || !displayed || restore || player != mc.thePlayer || player == null
+            || mc.currentScreen == null || mc.currentScreen.getClass() != GuiChest.class
+            || player.openContainer == null || player.openContainer.getClass() != ContainerChest.class
+            || player.openContainer.windowId != id || ((GuiChest)mc.currentScreen).inventorySlots != player.openContainer
+            || screen != null && screen != mc.currentScreen || loaded(mc, target.position()) != source
+            || !access.port(target).filter(port::equals).isPresent()) return false;
+        screen = (GuiChest)mc.currentScreen;
+        return true;
+    }
+
+    @Override
     public Optional<ContainerWindowEvent> identify(int id, int count, long now) {
         Minecraft mc = client();
         if (!displayed || restore
@@ -305,6 +330,7 @@ final class StorageWindowTransport implements WindowTransport {
         if (!current(id)) return Optional.empty();
         BlockPos3 actual = source == null ? target.position()
             : new BlockPos3(source.xCoord, source.yCoord, source.zCoord);
+        if (vanilla != null) actual = vanilla.opening().returnedPosition();
         return Optional.of(new ContainerWindowEvent(id, expectedType, actual, now));
     }
 
@@ -414,7 +440,7 @@ final class StorageWindowTransport implements WindowTransport {
         }
         Object owner = source;
         if (port.kind() == StoragePort.Kind.CHEST) {
-            if (!vanilla.matches(mc, window, source, target)) return false;
+            if (vanilla == null || !vanilla.matches(mc, window, source, target)) return false;
             owner = ((ContainerChest) window).getLowerChestInventory();
         }
         return validLayout(window, owner, player.inventory, window.inventorySlots.size());
@@ -521,7 +547,6 @@ final class StorageWindowTransport implements WindowTransport {
 
     @Override
     public void tick() {
-        if (player == null) vanilla.observe(client());
         if (!restore) return;
         Minecraft mc = client();
         if (player != mc.thePlayer || player.openContainer != screen.inventorySlots || player.worldObj != mc.theWorld) {
@@ -540,6 +565,7 @@ final class StorageWindowTransport implements WindowTransport {
 
     private void clear() {
         target = null;
+        vanilla = null;
         port = null;
         expectedType = null;
         initialId = 0;

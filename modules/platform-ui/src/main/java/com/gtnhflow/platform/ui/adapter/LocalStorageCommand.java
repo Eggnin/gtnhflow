@@ -129,7 +129,7 @@ public final class LocalStorageCommand extends CommandBase {
                     if (world.storagePort(ref)
                         .map(p -> p.kind() == StoragePort.Kind.CHEST)
                         .orElse(false)) {
-                        return line("已授权 " + label(ref) + "。大箱两半分别授权。原版窗口缺少箱子坐标，无法核实归属时只显示库存。");
+                        return line("已授权 " + label(ref) + "。大箱两半分别授权。等库存显示后用 /flowtake list，取物时请空手并保持箱子空闲。");
                     }
                     return line("本次允许查看和提取 " + label(ref) + "，拆堆时可放回余量。大箱两半分别授权。终端请先打开查看，再用 /flowtake list");
                 case "list":
@@ -284,7 +284,7 @@ public final class LocalStorageCommand extends CommandBase {
             case FAILED:
                 String reason = task.terminalReasonCode()
                     .orElse("");
-                if (reason.contains("UNVERIFIED_PROTOCOL_PATH")) return "无法核实来源或窗口归属，已停止。原版箱需要带坐标的窗口";
+                if (reason.contains("UNVERIFIED_PROTOCOL_PATH")) return "无法核实来源或窗口归属，已停止。请检查手持物和箱子是否空闲";
                 if (reason.contains("INVENTORY_FULL")) return "背包没有可用空间，已停止";
                 if (reason.contains("WINDOW_CHANGED")) return "当前窗口已变化，已停止";
                 return "已停止 " + reason;

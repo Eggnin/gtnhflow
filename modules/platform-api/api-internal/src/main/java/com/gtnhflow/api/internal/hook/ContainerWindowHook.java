@@ -26,6 +26,13 @@ public interface ContainerWindowHook {
 
     default void onNativeHandApplied(long now) {}
 
+    /** Applied by the local play handler. No individual signal identifies a block's window. */
+    default void onWindowInitialized(int windowId, int type, int slots, long now) {}
+
+    default void onBlockStateApplied(BlockPos3 position, int blockId, int metadata, long now) {}
+
+    default void onBlockActionApplied(BlockPos3 position, int blockId, int action, int value, long now) {}
+
     default void onBlockUseObserved(BlockPos3 position, int face, long monotonicNanos) {}
 
     default void onWindowIdObserved(int windowId, int windowType, int containerSlots, long monotonicNanos) {}

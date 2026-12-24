@@ -10,6 +10,7 @@ import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.motor.MotorExecutionReport;
 import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
 import com.gtnhflow.api.publicapi.id.ContainerSessionId;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.platform.motor.MotorPlayerController;
 import com.gtnhflow.platform.motor.MotorReasonCodes;
@@ -43,7 +44,35 @@ public final class AppliedWindowSync {
     }
 
     public boolean deferDisplay(ContainerWindowEvent event) {
-        return transport != null && coordinator.awaitingOpen() && transport.observeDisplay(event);
+        if (transport == null || !coordinator.awaitingOpen() || !transport.observeDisplay(event)) return false;
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) chest.display(event.windowId(), event.receivedAtMonotonicNanos());
+        return true;
+    }
+
+    private ChestOpenSequence openingChest() {
+        return transport != null && coordinator.awaitingOpen() ? transport.chestOpening() : null;
+    }
+
+    public MotorExecutionReport blockUse(BlockPos3 position, int face, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null && transport.sending()) chest.use(position, face, now);
+        return competingAction();
+    }
+
+    public void windowInitialized(int id, int type, int slots, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) chest.window(id, type, slots, transport.captureChestWindow(id), now);
+    }
+
+    public void blockState(BlockPos3 position, int block, int meta, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) chest.blockState(position, block, meta, now);
+    }
+
+    public void blockAction(BlockPos3 position, int block, int action, int users, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) chest.blockAction(position, block, action, users, now);
     }
 
     public MotorExecutionReport competingAction() {
@@ -51,7 +80,22 @@ public final class AppliedWindowSync {
         return abort();
     }
 
+    public MotorExecutionReport windowClosed(int id, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null && id > 0 && chest.id() == id) return abort();
+        return coordinator.onWindowClosed(id, now);
+    }
+
     public MotorExecutionReport contentsApplied(int id, int count, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) {
+            chest.contents(id, count, now);
+            return null;
+        }
+        return bindContents(id, count, now);
+    }
+
+    private MotorExecutionReport bindContents(int id, int count, long now) {
         if (transport == null || !inUse() || id == 0) return null;
         if (pending != null || publisher == null) return abort();
         opening = coordinator.awaitingOpen();
@@ -75,6 +119,11 @@ public final class AppliedWindowSync {
     }
 
     public MotorExecutionReport cursorApplied(boolean empty, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) {
+            chest.cursor(empty, now);
+            return null;
+        }
         ContainerSessionId round = pending;
         if (round == null) return null;
         int id = round.windowId();
@@ -104,6 +153,11 @@ public final class AppliedWindowSync {
     /** A physical output can refill while the window is open. Amend exactly one mapped
      * server-written slot, only between transactions, never in place of an initial baseline. */
     public void physicalSlotApplied(int id, int index, long now) {
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) {
+            chest.slot(id, index, now);
+            return;
+        }
         if (id <= 0 || pending != null || transport == null || !transport.machineWindow() || publisher == null) return;
         ContainerSessionState state = coordinator.verifiedBaseline().orElse(null);
         if (state == null || state.windowId() != id || state.inFlightClickActionId() != null
@@ -127,6 +181,18 @@ public final class AppliedWindowSync {
 
     public MotorExecutionReport tick(long now) {
         if (transport != null) transport.tick();
+        ChestOpenSequence chest = openingChest();
+        if (chest != null) {
+            if (chest.failed()) return abort();
+            if (chest.returnedPosition() == null) return null;
+            // Keep the real GUI visible and the verifier unbound until the whole response arrived.
+            if (!transport.captureChestWindow(chest.id())
+                || !chest.matchesInitialSlots(player.readContainerSlots(chest.id()), player.readPlayerInventorySlots(), now)
+                || !SlotSnapshot.empty(0).equals(player.readCursorSlot())) return abort();
+            MotorExecutionReport failure = bindContents(chest.id(), chest.count(), now);
+            if (failure != null || pending == null) return failure;
+            return cursorApplied(true, now);
+        }
         return cursorReceived ? cursorApplied(true, now) : null;
     }
 

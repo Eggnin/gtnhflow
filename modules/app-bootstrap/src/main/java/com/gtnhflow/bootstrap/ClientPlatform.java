@@ -172,6 +172,21 @@ final class ClientPlatform {
     private final class WindowEvents implements ContainerWindowHook {
 
         @Override
+        public void onWindowInitialized(int id, int type, int slots, long now) {
+            motor.onWindowInitialized(id, type, slots, now);
+        }
+
+        @Override
+        public void onBlockStateApplied(BlockPos3 pos, int block, int meta, long now) {
+            motor.onBlockStateApplied(pos, block, meta, now);
+        }
+
+        @Override
+        public void onBlockActionApplied(BlockPos3 pos, int block, int action, int value, long now) {
+            motor.onBlockActionApplied(pos, block, action, value, now);
+        }
+
+        @Override
         public void onNativeHandApplied(long now) {
             motor.onNativeHandApplied(now);
             invalidateUnboundWindow();

@@ -8,8 +8,13 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.inventory.Container;
+import net.minecraft.network.NetHandlerPlayServer;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.network.Packet;
+import net.minecraft.network.play.server.S23PacketBlockChange;
+import net.minecraft.network.play.server.S24PacketBlockAction;
 import net.minecraft.network.play.server.S2DPacketOpenWindow;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
@@ -75,6 +80,8 @@ final class MixinTargetContractTest {
         assertPacketTarget(mappings, "onOutgoingPacket", Packet.class, "func_147297_a", "HEAD");
         assertPacketTarget(mappings, "onOpenWindow", S2DPacketOpenWindow.class, "func_147265_a", "RETURN");
         assertPacketTarget(mappings, "onWindowItems", S30PacketWindowItems.class, "func_147241_a", "HEAD");
+        assertPacketTarget(mappings, "afterBlockChange", S23PacketBlockChange.class, "func_147234_a", "RETURN");
+        assertPacketTarget(mappings, "afterBlockAction", S24PacketBlockAction.class, "func_147261_a", "RETURN");
         assertPacketTarget(mappings, "onSetSlot", S2FPacketSetSlot.class, "func_147266_a", "HEAD");
         assertAppliedTarget(mappings, "afterWindowItems", S30PacketWindowItems.class, "func_147241_a",
             "func_75131_a", -1, 2);
@@ -128,6 +135,33 @@ final class MixinTargetContractTest {
             }
         }
         Assertions.fail("Missing windowId assignment");
+    }
+
+    @Test
+    void patchedServerSendsWindowAndContentsInsideTheUseBeforeBothBlockCorrections() throws Exception {
+        assertCallOrder(NetHandlerPlayServer.class,
+            "processPlayerBlockPlacement(Lnet/minecraft/network/play/client/C08PacketPlayerBlockPlacement;)V",
+            "activateBlockOrUseItem", "S23PacketBlockChange.<init>", "sendPacket", "S23PacketBlockChange.<init>",
+            "sendPacket");
+        assertCallOrder(EntityPlayerMP.class, "displayGUIChest(Lnet/minecraft/inventory/IInventory;)V",
+            "S2DPacketOpenWindow.<init>", "sendPacket", "ContainerChest.<init>", "addCraftingToCrafters");
+        assertCallOrder(Container.class, "addCraftingToCrafters(Lnet/minecraft/inventory/ICrafting;)V",
+            "sendContainerAndContentsToPlayer", "detectAndSendChanges");
+        assertCallOrder(EntityPlayerMP.class,
+            "sendContainerAndContentsToPlayer(Lnet/minecraft/inventory/Container;Ljava/util/List;)V",
+            "S30PacketWindowItems.<init>", "sendPacket", "S2FPacketSetSlot.<init>", "sendPacket");
+    }
+
+    private static void assertCallOrder(Class<?> owner, String method, String... order) throws Exception {
+        int next = 0;
+        for (AbstractInsnNode instruction : target(owner, method).instructions) {
+            if (!(instruction instanceof MethodInsnNode)) continue;
+            MethodInsnNode call = (MethodInsnNode) instruction;
+            String name = "<init>".equals(call.name) ? call.owner.substring(call.owner.lastIndexOf('/') + 1)
+                + "." + call.name : call.name;
+            if (order[next].equals(name) && ++next == order.length) return;
+        }
+        Assertions.fail(method + " missing " + order[next]);
     }
 
     @Test

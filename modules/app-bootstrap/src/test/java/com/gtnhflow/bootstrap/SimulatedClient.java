@@ -52,7 +52,7 @@ class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     Runnable onCapture;
     BlockPos3 doorway;
     final InventoryPlayer backpack = new InventoryPlayer(null);
-    final ContainerChest chest = new ContainerChest(backpack, new InventoryBasic("test", false, 27));
+    final ContainerChest chest;
     private final Item testItem = new Item();
     final List<Integer> clicks = new ArrayList<>();
     final EnumSet<SimulatedInput> inputs = EnumSet.noneOf(SimulatedInput.class);
@@ -62,6 +62,11 @@ class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     SlotSnapshot cursor;
 
     SimulatedClient() {
+        this(27);
+    }
+
+    SimulatedClient(int chestSlots) {
+        chest = new ContainerChest(backpack, new InventoryBasic("test", false, chestSlots));
         snapshotChest();
     }
 
@@ -380,7 +385,7 @@ class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
         throw new AssertionError("Unexpected direct transfer");
     }
 
-    private static final class OpenRoom implements MotorWorldTopology {
+    static class OpenRoom implements MotorWorldTopology {
 
         private final BlockPos3 doorway;
 

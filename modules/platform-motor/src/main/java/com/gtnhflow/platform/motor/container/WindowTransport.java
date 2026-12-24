@@ -26,6 +26,11 @@ public interface WindowTransport {
 
     boolean matches(int windowId, TargetRef target);
 
+    /** A candidate without an inventory owner must complete the server's block-use response first. */
+    default ChestOpenSequence chestOpening() { return null; }
+
+    default boolean captureChestWindow(int id) { return false; }
+
     default boolean networkWindow() { return false; }
     default boolean machineWindow() { return false; }
     default long internalCount(ItemKey key) { return -1; }

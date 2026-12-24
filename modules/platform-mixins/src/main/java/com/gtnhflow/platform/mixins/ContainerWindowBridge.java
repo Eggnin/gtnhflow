@@ -1,10 +1,13 @@
 package com.gtnhflow.platform.mixins;
 
+import net.minecraft.block.Block;
 import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C0EPacketClickWindow;
+import net.minecraft.network.play.server.S23PacketBlockChange;
+import net.minecraft.network.play.server.S24PacketBlockAction;
 import net.minecraft.network.play.server.S2DPacketOpenWindow;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
@@ -55,7 +58,29 @@ public final class ContainerWindowBridge {
             int id = packet.func_148901_c();
             int type = packet.func_148899_d();
             int slots = packet.func_148898_f();
-            return hook -> hook.onWindowIdObserved(id, type, slots, now);
+            return hook -> {
+                hook.onWindowInitialized(id, type, slots, now);
+                hook.onWindowIdObserved(id, type, slots, now);
+            };
+        });
+    }
+
+    public static void afterBlockChange(S23PacketBlockChange packet, long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> {
+            BlockPos3 pos = new BlockPos3(packet.func_148879_d(), packet.func_148878_e(), packet.func_148877_f());
+            int block = Block.getIdFromBlock(packet.func_148880_c());
+            int meta = packet.func_148881_g();
+            return hook -> hook.onBlockStateApplied(pos, block, meta, now);
+        });
+    }
+
+    public static void afterBlockAction(S24PacketBlockAction packet, long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> {
+            BlockPos3 pos = new BlockPos3(packet.func_148867_d(), packet.func_148866_e(), packet.func_148865_f());
+            int block = Block.getIdFromBlock(packet.func_148868_c());
+            int action = packet.func_148869_g();
+            int value = packet.func_148864_h();
+            return hook -> hook.onBlockActionApplied(pos, block, action, value, now);
         });
     }
 

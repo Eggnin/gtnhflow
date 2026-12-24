@@ -2,6 +2,8 @@ package com.gtnhflow.platform.mixins.early;
 
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.network.Packet;
+import net.minecraft.network.play.server.S23PacketBlockChange;
+import net.minecraft.network.play.server.S24PacketBlockAction;
 import net.minecraft.network.play.server.S2DPacketOpenWindow;
 import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.network.play.server.S30PacketWindowItems;
@@ -33,6 +35,18 @@ public abstract class MixinNetHandlerPlayClient {
         require = 0)
     private void gtnhflow$onOpenWindow(S2DPacketOpenWindow packet, CallbackInfo ci) {
         ContainerWindowBridge.onOpenWindow(packet, System.nanoTime());
+    }
+
+    @Inject(method = "handleBlockChange(Lnet/minecraft/network/play/server/S23PacketBlockChange;)V",
+        at = @At("RETURN"), require = 0)
+    private void gtnhflow$afterBlockChange(S23PacketBlockChange packet, CallbackInfo ci) {
+        ContainerWindowBridge.afterBlockChange(packet, System.nanoTime());
+    }
+
+    @Inject(method = "handleBlockAction(Lnet/minecraft/network/play/server/S24PacketBlockAction;)V",
+        at = @At("RETURN"), require = 0)
+    private void gtnhflow$afterBlockAction(S24PacketBlockAction packet, CallbackInfo ci) {
+        ContainerWindowBridge.afterBlockAction(packet, System.nanoTime());
     }
 
     @Inject(

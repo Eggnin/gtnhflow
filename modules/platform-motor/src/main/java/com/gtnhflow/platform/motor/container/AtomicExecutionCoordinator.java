@@ -190,7 +190,7 @@ public final class AtomicExecutionCoordinator {
             || kind == ActionKind.CONTAINER_CLICK) && !supportsWindow(request)) {
             if (kind == ActionKind.OPEN_CONTAINER && "CHEST".equals(request.parameters.get("storagePort"))) {
                 return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
-                    "无法核实原版窗口对应的箱子坐标，已停止自动开箱", null);
+                    "请空手并确认目标箱子空闲、没有其他窗口，已停止自动开箱", null);
             }
             return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
                 "尚未验证窗口目标、初始同步与交易号，已禁止自动开窗和点击", null);
