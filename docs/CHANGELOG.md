@@ -32,6 +32,28 @@
 
 ## 更新记录
 
+## [2026-12-24] 实现 `platform-runtime` 会话、唯一门禁流水线（G01–G07）、许可租约与锁/未决限制内核
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：`platform-runtime`、`docs`（`CHANGELOG.md`）
+- **变更类型**：`功能实现`
+- **变更摘要**：
+  - **实现会话/代次管理与单调身份分配**（`SessionManager`、`RuntimeClock`、`RuntimeIdGenerator`、`RuntimeConfig`）：进世界、重连、切维度、重生与玩家实体替换立即分配新 `SessionId`，先撤销活动任务/租约/模拟输入/在途探测并通知 `SessionLifecycleListener`、`ActiveProbePort.invalidateForSessionChange` 与 `DiagnosticsSink` 世界会话开闭；提供异步计算版本与会话一致性校验（`isAsyncResultValid`）。
+  - **实现唯一显式门禁流水线（G01–G07）**（`GatePipeline`、`GateEvaluationResult`、`ActionSupportPolicy`）：按固定顺序 `G01→G07` 执行、首次拒绝立即短路并仅上报一条主 `GATE_REJECT`（含门号、原因码与实测值），拒绝或 `G04` 延后刷新时立即释放本次取得的整组锁及未用诊断预留；`G02` 强制拦截诊断降级、未注册插件、不可核对批量点击与空间未授权；`G04` 跳过 `NOT_APPLICABLE` 字段，遇必需遥测缺失/过期且有可用适配器与 `VIEW` 权限时先释放锁与预留再进入 `WAITING`，支持准星被动复用（零主动发包）或派生带独立 `ActionId` 的单次只读 `ACTIVE_PROBE` 完整过 `G01–G07`，同一代次同一步骤最多补查一次且最多唤醒一次以新 `ActionId` 从 `G01` 重检；`G05` 拦截重复规则与异常并留痕；`G07` 在主线程复核易变权限、目标实例版本、窗口绑定与锁/未决状态后签发许可或租约；`previewGates` 仅复用 `G04/G05` 纯检查，不取锁、不探测、不签发许可。
+  - **实现原子许可与连续租约签发/撤销**（`RuntimePermitIssuer` 实现 `PermitIssuer`）：`ActionPermit` 严格一次性消费，拦截重放/过期/已撤许可并在 `G07` 留痕；`ControlLease` 支持轻量周期续签与到期自动回收，急停、玩家接管、会话变更或条件偏离时立即撤销并释放全部模拟输入。
+  - **实现整组资源锁与精准 `ResourceKey` 未决限制**（`ResourceLockManager`、`ResourceLockHandle`、`UnresolvedRestrictionRegistry`）：结合 `WorldPerception.canonicalResourceKey` 与别名表归并大箱两半等共享物理资源，全有或全无申请避免部分占锁死锁，采用令牌 ID 守卫释放防止旧持有者迟到释放新锁；动作结果 `UNKNOWN` 或 `PENDING` 被中断时仅隔离受影响精确 `ResourceKey`，支持运行时显式核对解除与可信 `CONTAINER_SYNC` 自动核对解除。
+  - **实现任务内核、急停/接管/复位、插件宿主与分档配置/多语言/快捷键**（`RuntimeTaskKernel`、`RuntimePluginHost`、`ScopedConfigService`、`RuntimeI18nService`、`RuntimeShortcutRegistry`、`PlatformRuntime`）：严格遵循撤销顺序，急停与释放输入绝不依赖诊断/磁盘健康，`resetEmergencyStop` 需显式确认且不自动续跑旧任务；暂停废止旧代次、恢复分配更高代次重过完整门禁；`RuntimePluginHost` 仅向插件暴露严格隔离的公共 `FlowPluginContext`（包装只读 `TaskKernel` 视图，零 `api-internal` 泄漏），注销时移除全部 UI 插座并取消活动任务，同时完整保留 `ConfigService` 分档持久化配置原件。
+- **前置门禁链排查结论**：不适用（新建运行时内核实现，未修改已有业务或门禁外补丁）。
+- **清理/删除的旧代码或死逻辑**：无。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，未改动 `platform-api` 或其他模块，仅修改 `modules/platform-runtime/` 与 `docs/CHANGELOG.md`
+  - [x] 纯 Java 8 字节码实现（`major=52`），零 MC/IO/第三方模组依赖、零业务词汇、零 `static` 可变字段/集合/服务定位器，通过 `B01` 字节码校验
+  - [x] 职责单一，所有门禁拒绝、规则异常、超时、撤销与未决限制均接入 `DiagnosticsSink` 且急停不依赖诊断健康
+- **验证结果**：
+  - **文档审查**：已按 `AGENTS.md` 顺序核对 `ARCHITECTURE_RULES.md`、`MODULE_MAP.md`、`modules/platform-runtime/README.md`、`specs/platform-core.md`（1–4 节）、`docs/ACCEPTANCE.md`（A01–A05、R01–R04、B03）及 `platform-api` 公共/内部契约。
+  - **编译与字节码测试（`B01` 通过）**：`GRADLE_USER_HOME=D:\Antigravity\cache\gradle .\gradlew.bat verifyModuleBoundaries check :platform-runtime:test :app-bootstrap:test --rerun-tasks` 全量通过（10 模块物理依赖边界与无环检查通过；`PlatformRuntime.class` 为 Java 8 字节码 `major=52`；`ArchitectureBoundaryB01Test` 12/12 通过）。
+  - **模拟单测（`A01`–`A05`、`R01`–`R04`、`B03` 通过）**：`platform-runtime` 新增 JUnit 5 单测 **10/10 通过**（`GatePipelineAcceptanceTest` 5/5、`RuntimeLifecycleAcceptanceTest` 5/5）；全仓库 JUnit 5 合计 43/43 通过（0 失败 / 0 错误 / 0 跳过）。
+  - **GTNH 2.9 实机结果**：未执行（按规范未打正式包、未部署）。
+
 ## [2026-12-24] 实现 `platform-diagnostics` 两级异步黑匣子并通过 D01–D03 / U02 / B01 验证
 - **提交 / 分支**：`main` / 待提交
 - **涉及模块**：`platform-diagnostics`、`docs`（`CHANGELOG.md`）

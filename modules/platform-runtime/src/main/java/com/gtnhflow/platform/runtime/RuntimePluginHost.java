@@ -1,0 +1,372 @@
+package com.gtnhflow.platform.runtime;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+import com.gtnhflow.api.internal.lifecycle.PluginLifecycleHost;
+import com.gtnhflow.api.publicapi.action.ActionRequest;
+import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
+import com.gtnhflow.api.publicapi.gate.GateCheck;
+import com.gtnhflow.api.publicapi.gate.GateDecision;
+import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.TaskId;
+import com.gtnhflow.api.publicapi.perception.WorldPerception;
+import com.gtnhflow.api.publicapi.service.ConfigService;
+import com.gtnhflow.api.publicapi.service.I18nService;
+import com.gtnhflow.api.publicapi.task.FlowPlugin;
+import com.gtnhflow.api.publicapi.task.FlowPluginContext;
+import com.gtnhflow.api.publicapi.task.FlowTask;
+import com.gtnhflow.api.publicapi.task.TaskKernel;
+import com.gtnhflow.api.publicapi.task.TaskSnapshot;
+import com.gtnhflow.api.publicapi.ui.UiKit;
+import com.gtnhflow.api.publicapi.ui.UiSlotRegistry;
+
+/**
+ * Restricted plugin lifecycle host implemented by {@code platform-runtime} and invoked by
+ * {@code app-bootstrap} (ARCHITECTURE_RULES.md §1.2-§1.3, B03, R03).
+ *
+ * <p>Provides each plugin a strictly public {@link FlowPluginContext} (never exposing
+ * {@code api-internal} ports), cleanly removes UI slots and revokes active tasks on unregister,
+ * and preserves persisted {@link ConfigService} plugin profiles untouched.
+ */
+public final class RuntimePluginHost implements PluginLifecycleHost {
+
+    /**
+     * Internal callback notifying the runtime kernel when a plugin is disabled.
+     */
+    public interface PluginRevocationHook {
+
+        void onPluginUnregistered(String pluginId);
+    }
+
+    private final RuntimeClock clock;
+    private final RuntimeIdGenerator idGenerator;
+    private final TaskKernel taskKernel;
+    private final WorldPerception worldPerception;
+    private final DiagnosticsSink diagnosticsSink;
+    private final ConfigService configService;
+    private final I18nService i18nService;
+    private final UiSlotRegistry uiSlotRegistry;
+    private final UiKit uiKit;
+    private final ActionSupportPolicy actionSupportPolicy;
+    private PluginRevocationHook revocationHook;
+
+    private final Map<String, FlowPlugin> plugins = new LinkedHashMap<String, FlowPlugin>();
+
+    public RuntimePluginHost(
+        RuntimeClock clock,
+        RuntimeIdGenerator idGenerator,
+        TaskKernel taskKernel,
+        WorldPerception worldPerception,
+        DiagnosticsSink diagnosticsSink,
+        ConfigService configService,
+        I18nService i18nService,
+        UiSlotRegistry uiSlotRegistry,
+        UiKit uiKit,
+        ActionSupportPolicy actionSupportPolicy) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.idGenerator = Objects.requireNonNull(idGenerator, "idGenerator");
+        this.taskKernel = Objects.requireNonNull(taskKernel, "taskKernel");
+        this.worldPerception = Objects.requireNonNull(worldPerception, "worldPerception");
+        this.diagnosticsSink = Objects.requireNonNull(diagnosticsSink, "diagnosticsSink");
+        this.configService = Objects.requireNonNull(configService, "configService");
+        this.i18nService = Objects.requireNonNull(i18nService, "i18nService");
+        this.uiSlotRegistry = Objects.requireNonNull(uiSlotRegistry, "uiSlotRegistry");
+        this.uiKit = Objects.requireNonNull(uiKit, "uiKit");
+        this.actionSupportPolicy = Objects.requireNonNull(actionSupportPolicy, "actionSupportPolicy");
+    }
+
+    void bindRevocationHook(PluginRevocationHook hook) {
+        this.revocationHook = Objects.requireNonNull(hook, "hook");
+    }
+
+    @Override
+    public void registerPlugin(FlowPlugin plugin) {
+        Objects.requireNonNull(plugin, "plugin");
+        String pluginId = requireNonBlank(plugin.pluginId(), "pluginId");
+        if (plugins.containsKey(pluginId)) {
+            recordLifecycleEvent("PLUGIN_DUPLICATE", "Duplicate plugin registration rejected: " + pluginId, pluginId);
+            throw new IllegalStateException("Plugin already registered: " + pluginId);
+        }
+
+        plugins.put(pluginId, plugin);
+        FlowPluginContext context = new PublicOnlyPluginContext(
+            new PublicTaskKernelView(taskKernel),
+            worldPerception,
+            diagnosticsSink,
+            configService,
+            i18nService,
+            uiSlotRegistry,
+            uiKit);
+
+        try {
+            plugin.onEnable(context);
+            recordLifecycleEvent("PLUGIN_REGISTERED", "Plugin enabled: " + pluginId, pluginId);
+        } catch (RuntimeException ex) {
+            plugins.remove(pluginId);
+            safeUnregisterUi(pluginId);
+            actionSupportPolicy.unregisterPluginWhitelist(pluginId);
+            recordUncaughtError("PLUGIN_ENABLE_FAILED", pluginId, ex);
+            throw ex;
+        }
+    }
+
+    @Override
+    public boolean unregisterPlugin(String pluginId) {
+        if (pluginId == null || pluginId.trim().isEmpty()) {
+            return false;
+        }
+        String cleanId = pluginId.trim();
+        FlowPlugin removed = plugins.remove(cleanId);
+        if (removed == null) {
+            return false;
+        }
+
+        // First revoke active tasks & whitelists so onDisable cannot dispatch stale actions.
+        actionSupportPolicy.unregisterPluginWhitelist(cleanId);
+        if (revocationHook != null) {
+            try {
+                revocationHook.onPluginUnregistered(cleanId);
+            } catch (RuntimeException ex) {
+                recordUncaughtError("PLUGIN_REVOKE_TASKS_FAILED", cleanId, ex);
+            }
+        }
+
+        // Completely remove UI slots owned by this plugin (B03).
+        safeUnregisterUi(cleanId);
+
+        // Invoke plugin disable hook without deleting persisted ConfigService profiles (R03).
+        try {
+            removed.onDisable();
+        } catch (RuntimeException ex) {
+            recordUncaughtError("PLUGIN_DISABLE_FAILED", cleanId, ex);
+        }
+
+        recordLifecycleEvent("PLUGIN_UNREGISTERED", "Plugin disabled and cleaned up: " + cleanId, cleanId);
+        return true;
+    }
+
+    @Override
+    public Set<String> registeredPluginIds() {
+        return Collections.unmodifiableSet(new LinkedHashSet<String>(plugins.keySet()));
+    }
+
+    public boolean isPluginRegistered(String pluginId) {
+        return pluginId != null && plugins.containsKey(pluginId.trim());
+    }
+
+    private void safeUnregisterUi(String pluginId) {
+        try {
+            uiSlotRegistry.unregisterAllForPlugin(pluginId);
+        } catch (RuntimeException ex) {
+            recordUncaughtError("PLUGIN_UI_CLEANUP_FAILED", pluginId, ex);
+        }
+    }
+
+    private void recordLifecycleEvent(String reasonCode, String message, String pluginId) {
+        try {
+            long seq = idGenerator.nextEventSequence();
+            Map<String, String> details = new LinkedHashMap<String, String>();
+            details.put("pluginId", pluginId);
+            diagnosticsSink.record(DiagnosticsEvent.builder(
+                idGenerator.nextEventId(seq),
+                "platform-runtime",
+                DiagCategory.TASK_LIFECYCLE,
+                DiagSeverity.INFO)
+                .sequenceNumber(seq)
+                .epochMillis(clock.epochMillis())
+                .monotonicNanos(clock.monotonicNanos())
+                .clientTick(clock.clientTick())
+                .reasonCode(reasonCode)
+                .message(message)
+                .details(details)
+                .build());
+        } catch (RuntimeException ignored) {
+            // Diagnostics failure must not break plugin lifecycle operations.
+        }
+    }
+
+    private void recordUncaughtError(String reasonCode, String pluginId, RuntimeException ex) {
+        try {
+            long seq = idGenerator.nextEventSequence();
+            Map<String, String> details = new LinkedHashMap<String, String>();
+            details.put("pluginId", pluginId);
+            details.put("exceptionType", ex.getClass().getName());
+            details.put("exceptionMessage", ex.getMessage() == null ? "" : ex.getMessage());
+            diagnosticsSink.record(DiagnosticsEvent.builder(
+                idGenerator.nextEventId(seq),
+                "platform-runtime",
+                DiagCategory.UNCAUGHT_ERROR,
+                DiagSeverity.ERROR)
+                .sequenceNumber(seq)
+                .epochMillis(clock.epochMillis())
+                .monotonicNanos(clock.monotonicNanos())
+                .clientTick(clock.clientTick())
+                .reasonCode(reasonCode)
+                .message(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage())
+                .details(details)
+                .build());
+        } catch (RuntimeException ignored) {
+            // Best-effort diagnostics logging.
+        }
+    }
+
+    private static String requireNonBlank(String value, String name) {
+        Objects.requireNonNull(value, name);
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+        return trimmed;
+    }
+
+    /**
+     * Strictly public capability facade passed to plugins. Holds zero references to restricted
+     * {@code api-internal} ports so reflection or downcasting cannot bypass isolation (B03).
+     */
+    private static final class PublicOnlyPluginContext implements FlowPluginContext {
+
+        private final TaskKernel taskKernel;
+        private final WorldPerception worldPerception;
+        private final DiagnosticsSink diagnosticsSink;
+        private final ConfigService configService;
+        private final I18nService i18nService;
+        private final UiSlotRegistry uiSlotRegistry;
+        private final UiKit uiKit;
+
+        private PublicOnlyPluginContext(
+            TaskKernel taskKernel,
+            WorldPerception worldPerception,
+            DiagnosticsSink diagnosticsSink,
+            ConfigService configService,
+            I18nService i18nService,
+            UiSlotRegistry uiSlotRegistry,
+            UiKit uiKit) {
+            this.taskKernel = taskKernel;
+            this.worldPerception = worldPerception;
+            this.diagnosticsSink = diagnosticsSink;
+            this.configService = configService;
+            this.i18nService = i18nService;
+            this.uiSlotRegistry = uiSlotRegistry;
+            this.uiKit = uiKit;
+        }
+
+        @Override
+        public TaskKernel taskKernel() {
+            return taskKernel;
+        }
+
+        @Override
+        public WorldPerception worldPerception() {
+            return worldPerception;
+        }
+
+        @Override
+        public DiagnosticsSink diagnosticsSink() {
+            return diagnosticsSink;
+        }
+
+        @Override
+        public ConfigService configService() {
+            return configService;
+        }
+
+        @Override
+        public I18nService i18nService() {
+            return i18nService;
+        }
+
+        @Override
+        public UiSlotRegistry uiSlotRegistry() {
+            return uiSlotRegistry;
+        }
+
+        @Override
+        public UiKit uiKit() {
+            return uiKit;
+        }
+    }
+
+    /**
+     * Narrow wrapper exposing strictly {@link TaskKernel} to plugins so downcasting cannot reach
+     * restricted runtime internals or {@code api-internal} callbacks (B03).
+     */
+    private static final class PublicTaskKernelView implements TaskKernel {
+
+        private final TaskKernel delegate;
+
+        private PublicTaskKernelView(TaskKernel delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public TaskSnapshot submitTask(FlowTask task) {
+            return delegate.submitTask(task);
+        }
+
+        @Override
+        public Optional<TaskSnapshot> taskSnapshot(TaskId taskId) {
+            return delegate.taskSnapshot(taskId);
+        }
+
+        @Override
+        public List<TaskSnapshot> activeTasks() {
+            return delegate.activeTasks();
+        }
+
+        @Override
+        public void pauseTask(TaskId taskId, String reason) {
+            delegate.pauseTask(taskId, reason);
+        }
+
+        @Override
+        public void resumeTask(TaskId taskId) {
+            delegate.resumeTask(taskId);
+        }
+
+        @Override
+        public void cancelTask(TaskId taskId, String reason) {
+            delegate.cancelTask(taskId, reason);
+        }
+
+        @Override
+        public void triggerEmergencyStop(String reason) {
+            delegate.triggerEmergencyStop(reason);
+        }
+
+        @Override
+        public boolean isEmergencyStopped() {
+            return delegate.isEmergencyStopped();
+        }
+
+        @Override
+        public boolean resetEmergencyStop(String confirmationNote) {
+            return delegate.resetEmergencyStop(confirmationNote);
+        }
+
+        @Override
+        public List<UnresolvedRestriction> unresolvedRestrictions() {
+            return delegate.unresolvedRestrictions();
+        }
+
+        @Override
+        public boolean reconcileAndClearRestriction(ResourceKey resourceKey, String confirmationNote) {
+            return delegate.reconcileAndClearRestriction(resourceKey, confirmationNote);
+        }
+
+        @Override
+        public GateDecision previewGates(ActionRequest request, List<GateCheck> pluginChecks) {
+            return delegate.previewGates(request, pluginChecks);
+        }
+    }
+}
