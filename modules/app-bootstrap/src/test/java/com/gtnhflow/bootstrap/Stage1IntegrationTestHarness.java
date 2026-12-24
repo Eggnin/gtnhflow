@@ -137,6 +137,8 @@ final class Stage1IntegrationTestHarness implements AutoCloseable {
         if (registerDefaultPlugin) {
             runtime.pluginLifecycleHost()
                 .registerPlugin(new MinimalPlugin(DEFAULT_PLUGIN_ID));
+            runtime.actionSupportPolicy()
+                .registerPluginWhitelist(DEFAULT_PLUGIN_ID, request -> Optional.empty());
         }
     }
 
