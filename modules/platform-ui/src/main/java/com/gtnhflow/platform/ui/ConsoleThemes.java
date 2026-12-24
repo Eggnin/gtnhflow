@@ -1,0 +1,61 @@
+package com.gtnhflow.platform.ui;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
+
+/** Opaque game palettes in the token order below, including inherited prototype colors. */
+public final class ConsoleThemes {
+
+    private static final String KEYS = "canvas shell panel well tile high edge faint ink mid dim "
+        + "grid accent shine on ok warn bad info steel rim";
+    private static final UiThemeTokens INDUSTRIAL = palette("industrial", 140,
+        0x151a20, 0x363c43, 0x292e35, 0x11151b, 0x383f48, 0x464e59, 0x515864,
+        0x2b313b, 0xf3f5f8, 0xd1d8de, 0xadb8c5, 0x30363e, 0xffac48, 0xffb573,
+        0x21140a, 0x58d6a0, 0xffc160, 0xff7476, 0x77baff, 0x777e85, 0x090c11);
+    private static final UiThemeTokens ALLOY = palette("alloy", 140,
+        0xcbccd4, 0xcbccd4, 0xcbccd4, 0x9a9fb4, 0xadb0c4, 0xc4d4eb, 0x878fa5,
+        0xafb2c1, 0x292839, 0x393848, 0x444359, 0xb3b6c6, 0x334a81, 0x30487f,
+        0xffffff, 0x13513c, 0x76380c, 0x882138, 0x33477b, 0xcbccd4, 0x413f54);
+    private static final UiThemeTokens CRYOGENIC = palette("cryogenic", 200,
+        0x0a161f, 0x0f202c, 0x132531, 0x0b1923, 0x1a3140, 0x244351, 0x34505f,
+        0x233b4b, 0xf3f5f8, 0xb1c9d6, 0x89a7b8, 0x234155, 0x53d9f5, 0x9eecff,
+        0x08262c, 0x58d6a0, 0xffc160, 0xff7476, 0x77baff, 0x58768a, 0x090c11);
+    private static final UiThemeTokens QUARTZ = palette("quartz", 140,
+        0xe4e9ec, 0xf7f9fa, 0xfafbfc, 0xe9eef2, 0xffffff, 0xdfe6ec, 0xc0cbd4,
+        0xdbe1e6, 0x172531, 0x3e5264, 0x586d7e, 0xbdcad2, 0x016e76, 0x0c8189,
+        0xffffff, 0x0b8051, 0x9b5a05, 0xc23e48, 0x266dc1, 0xaeb8bd, 0x4c5564);
+
+    private ConsoleThemes() {}
+
+    private static UiThemeTokens palette(String id, int duration, int... rgb) {
+        Map<String, Integer> colors = new LinkedHashMap<>();
+        int index = 0;
+        for (String key : KEYS.split(" ")) {
+            colors.put(key, 0xff000000 | rgb[index++]);
+        }
+        return new UiThemeTokens(id, colors, 1f, 1, 10, 1, duration);
+    }
+
+    public static UiThemeTokens byId(String id) {
+        if ("alloy".equals(id)) return ALLOY;
+        if ("cryogenic".equals(id)) return CRYOGENIC;
+        if ("quartz".equals(id)) return QUARTZ;
+        return INDUSTRIAL;
+    }
+
+    public static UiThemeTokens next(String id) {
+        if ("industrial".equals(id)) return ALLOY;
+        if ("alloy".equals(id)) return CRYOGENIC;
+        if ("cryogenic".equals(id)) return QUARTZ;
+        return INDUSTRIAL;
+    }
+
+    public static String label(String id) {
+        if ("alloy".equals(id)) return "合金灰";
+        if ("cryogenic".equals(id)) return "冷却蓝";
+        if ("quartz".equals(id)) return "石英白";
+        return "工业橙";
+    }
+}

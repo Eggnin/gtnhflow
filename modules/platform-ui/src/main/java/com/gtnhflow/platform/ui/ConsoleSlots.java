@@ -1,0 +1,252 @@
+package com.gtnhflow.platform.ui;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiConsumer;
+
+import com.gtnhflow.api.publicapi.id.AsyncRequestVersion;
+import com.gtnhflow.api.publicapi.service.I18nService;
+import com.gtnhflow.api.publicapi.ui.UiCommand;
+import com.gtnhflow.api.publicapi.ui.UiEntryKey;
+import com.gtnhflow.api.publicapi.ui.UiKit;
+import com.gtnhflow.api.publicapi.ui.UiPanelModel;
+import com.gtnhflow.api.publicapi.ui.UiSlotKind;
+import com.gtnhflow.api.publicapi.ui.UiSlotRegistration;
+import com.gtnhflow.api.publicapi.ui.UiSlotRegistry;
+import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
+import com.gtnhflow.api.publicapi.ui.UiViewHandle;
+
+/** Main-thread registry. Each mount owns one dispatcher, even when its key is reused. */
+public final class ConsoleSlots implements UiSlotRegistry {
+
+    public static final class Entry {
+        public final UiEntryKey key;
+        public final UiSlotKind kind;
+        public final AsyncRequestVersion version;
+        public final String title;
+        public final List<String> lines;
+        public final Map<String, String> actions;
+
+        private Entry(UiSlotRegistration registration, String title, UiPanelModel panel) {
+            key = registration.key();
+            kind = registration.slotKind();
+            version = panel.version();
+            this.title = title;
+            lines = panel.lines();
+            actions = panel.actions();
+        }
+    }
+
+    private final Map<UiEntryKey, Mount> mounts = new LinkedHashMap<>();
+    private final UiKit kit;
+    private final BiConsumer<String, String> audit;
+    private boolean busy;
+    private boolean reporting;
+
+    public ConsoleSlots(UiKit kit, BiConsumer<String, String> audit) {
+        Objects.requireNonNull(kit, "kit");
+        this.audit = Objects.requireNonNull(audit, "audit");
+        // Do not expose other interfaces implemented by the host.
+        this.kit = new UiKit() {
+            public UiThemeTokens themeTokens() { return kit.themeTokens(); }
+            public I18nService i18n() { return kit.i18n(); }
+        };
+    }
+
+    @Override
+    public void register(UiSlotRegistration registration) {
+        if (mounts.putIfAbsent(registration.key(), new Mount(registration)) != null) {
+            report("duplicate", "入口重复注册");
+            throw new IllegalStateException("Duplicate UI entry: " + registration.key());
+        }
+    }
+
+    @Override
+    public boolean unregister(UiEntryKey key) {
+        Mount removed = mounts.remove(key);
+        if (removed == null) return false;
+        dispose(Collections.singletonList(removed));
+        return true;
+    }
+
+    @Override
+    public void unregisterAllForPlugin(String pluginId) {
+        List<Mount> removed = new ArrayList<>();
+        mounts.entrySet().removeIf(item -> {
+            if (!item.getKey().pluginId().equals(pluginId)) return false;
+            removed.add(item.getValue());
+            return true;
+        });
+        dispose(removed);
+    }
+
+    public void resetViews() {
+        List<Mount> old = new ArrayList<>(mounts.values());
+        mounts.replaceAll((key, mount) -> new Mount(mount.registration));
+        dispose(old);
+    }
+
+    // Detach the entire batch before invoking even the first disposal callback.
+    private void dispose(List<Mount> removed) {
+        boolean previous = busy;
+        busy = true;
+        try {
+            for (Mount mount : removed) {
+                UiViewHandle view = mount.view;
+                mount.view = null;
+                mount.panel = null;
+                if (view != null) release(view);
+            }
+        } finally {
+            busy = previous;
+        }
+    }
+
+    private void release(UiViewHandle view) {
+        try {
+            view.onDispose();
+        } catch (RuntimeException | LinkageError failure) {
+            report("dispose_failed", "视图清理失败");
+        }
+    }
+
+    @Override
+    public List<UiSlotRegistration> entries(UiSlotKind slotKind) {
+        List<UiSlotRegistration> result = new ArrayList<>();
+        for (Mount mount : mounts.values()) {
+            if (mount.registration.slotKind() == slotKind) result.add(mount.registration);
+        }
+        result.sort(Comparator.comparingInt(UiSlotRegistration::sortOrder));
+        return Collections.unmodifiableList(result);
+    }
+
+    public List<Entry> snapshot() {
+        if (busy) return Collections.emptyList();
+        busy = true;
+        try {
+            List<Mount> ordered = new ArrayList<>(mounts.values());
+            ordered.sort(Comparator.comparing((Mount m) -> m.registration.slotKind())
+                .thenComparingInt(m -> m.registration.sortOrder()));
+            Map<Mount, Entry> visible = new LinkedHashMap<>();
+            for (Mount mount : ordered) {
+                if (!mount.current()) continue;
+                try {
+                    if (!mount.open()) continue;
+                    mount.refresh();
+                    if (!mount.current()) continue;
+                    String title = kit.i18n().translate(mount.registration.titleKey());
+                    if (mount.current()) {
+                        visible.put(mount, new Entry(mount.registration, title, mount.panel));
+                        mount.published = true;
+                    }
+                } catch (RuntimeException | LinkageError failure) {
+                    dispose(Collections.singletonList(mount));
+                    report("view_failed", "视图读取失败");
+                }
+            }
+            // A later view may have removed an earlier one during sampling.
+            visible.keySet().removeIf(mount -> !mount.current());
+            return Collections.unmodifiableList(new ArrayList<>(visible.values()));
+        } finally {
+            busy = false;
+        }
+    }
+
+    public boolean activate(UiEntryKey key, String commandId, long nanos) {
+        Mount mount = mounts.get(key);
+        if (mount == null || mount.panel == null || !mount.panel.actions().containsKey(commandId)) {
+            report("rejected", "视图命令无效或已过期");
+            return false;
+        }
+        return mount.send(new UiCommand(key, commandId, Collections.emptyMap(), nanos), false);
+    }
+
+    private final class Mount {
+        final UiSlotRegistration registration;
+        UiViewHandle view;
+        UiPanelModel panel;
+        boolean attempted;
+        boolean published;
+
+        Mount(UiSlotRegistration registration) {
+            this.registration = registration;
+        }
+
+        boolean current() {
+            return mounts.get(registration.key()) == this;
+        }
+
+        boolean open() {
+            if (attempted) return view != null;
+            attempted = true;
+            Thread owner = Thread.currentThread();
+            UiViewHandle candidate = Objects.requireNonNull(
+                registration.viewFactory().create(kit, command -> {
+                    if (Thread.currentThread() != owner) {
+                        throw new IllegalStateException("UI commands require the view thread");
+                    }
+                    send(command, true);
+                }));
+            try {
+                if (!current() || !registration.key().equals(candidate.entryKey()) || !current()) {
+                    report("invalid_view", "视图与入口不匹配");
+                    return false;
+                }
+                view = candidate;
+                return true;
+            } finally {
+                if (view == null) release(candidate);
+            }
+        }
+
+        boolean refresh() {
+            UiPanelModel next = Objects.requireNonNull(view.panel());
+            if (!current()) return false;
+            if (panel != null && next.version().isStaleComparedTo(panel.version())) return false;
+            panel = next;
+            return true;
+        }
+
+        boolean send(UiCommand command, boolean fromView) {
+            if (busy || reporting || !current() || command == null || !registration.key().equals(command.sourceEntry())
+                || !published || panel == null || !panel.actions().containsKey(command.commandId())) {
+                report("rejected", "视图命令无效或已过期");
+                return false;
+            }
+            busy = true;
+            try {
+                UiPanelModel drawn = panel;
+                if (!refresh() || !drawn.version().equals(panel.version())
+                    || !drawn.actions().equals(panel.actions()) || !drawn.lines().equals(panel.lines())) {
+                    published = false;
+                    report("rejected", "视图命令无效或已过期");
+                    return false;
+                }
+                view.onCommand(command);
+                if (fromView) report("activated", "视图已接收命令");
+                return true;
+            } catch (RuntimeException | LinkageError failure) {
+                dispose(Collections.singletonList(this));
+                report("command_failed", "视图命令处理失败");
+                return false;
+            } finally {
+                busy = false;
+            }
+        }
+    }
+
+    private void report(String event, String message) {
+        if (reporting) return;
+        reporting = true;
+        try {
+            audit.accept("slot_" + event, message);
+        } finally {
+            reporting = false;
+        }
+    }
+}

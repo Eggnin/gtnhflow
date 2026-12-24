@@ -1,0 +1,118 @@
+package com.gtnhflow.platform.ui;
+
+import java.util.List;
+
+import com.gtnhflow.api.publicapi.ui.UiThemeTokens;
+
+/** Stateless primitives except for the current frame's pointer targets and hover hint. */
+final class PanelWidgets {
+    static final class Target {
+        final PanelRect bounds;
+        final String action;
+
+        Target(PanelRect bounds, String action) {
+            this.bounds = bounds;
+            this.action = action;
+        }
+    }
+
+    final PanelCanvas canvas;
+    final int line;
+    private final UiThemeTokens theme;
+    private final List<Target> targets;
+    private final int mouseX, mouseY;
+    String hint = "";
+
+    PanelWidgets(PanelCanvas canvas, UiThemeTokens theme, List<Target> targets, int mouseX, int mouseY) {
+        this.canvas = canvas;
+        this.theme = theme;
+        this.targets = targets;
+        this.mouseX = mouseX;
+        this.mouseY = mouseY;
+        line = canvas.lineHeight();
+    }
+
+    int color(String token) { return theme.colorOrDefault(token, 0xff808080); }
+    boolean over(PanelRect r) { return r.contains(mouseX, mouseY); }
+
+    void target(PanelRect r, String action) {
+        if (action != null && r.w > 0 && r.h > 0) targets.add(new Target(r, action));
+    }
+
+    void fill(PanelRect r, String token) {
+        if (r.w > 0 && r.h > 0) canvas.fill(r.x, r.y, r.w, r.h, color(token));
+    }
+
+    void border(PanelRect r, String token) {
+        fill(r.top(1), token);
+        fill(r.left(1), token);
+        fill(r.bottom(1), token);
+        fill(r.right(1), token);
+    }
+
+    void box(PanelRect r, String token, boolean inset) {
+        fill(r, "rim");
+        PanelRect face = r.pad(1);
+        fill(face, token);
+        fill(face.top(1), inset ? "rim" : "edge");
+        fill(face.left(1), inset ? "rim" : "edge");
+        fill(face.bottom(1), inset ? "edge" : "well");
+        fill(face.right(1), inset ? "edge" : "well");
+    }
+
+    // Do not let a plugin string alter the colour/width of subsequent text via game formatting codes.
+    static String plain(String text) {
+        return text.replace('\u00a7', '?').replace('\n', ' ').replace('\r', ' ').replace('\t', ' ');
+    }
+
+    int lineEnd(String value, int start, int width) {
+        int end = start;
+        while (end < value.length()) {
+            int next = value.offsetByCodePoints(end, 1);
+            if (canvas.width(value.substring(start, next)) > width) break;
+            end = next;
+        }
+        return end;
+    }
+
+    void label(PanelRect area, String value, String token) { text(area, value, token, 0); }
+    void center(PanelRect area, String value, String token) { text(area, value, token, 1); }
+    void right(PanelRect area, String value, String token) { text(area, value, token, 2); }
+
+    private void text(PanelRect area, String value, String token, int align) {
+        if (area.w <= 0 || line > area.h || value == null || value.isEmpty()) return;
+        String shown = plain(value);
+        int size = canvas.width(shown);
+        if (size > area.w) {
+            String tail = "...";
+            int room = area.w - canvas.width(tail);
+            if (room < 0) return;
+            shown = shown.substring(0, lineEnd(shown, 0, room)) + tail;
+            size = canvas.width(shown);
+            if (over(area)) hint = plain(value);
+        }
+        if (size <= area.w) {
+            canvas.text(shown, area.x + (area.w - size) * align / 2, area.y + (area.h - line) / 2, color(token));
+        }
+    }
+
+    void button(PanelRect r, String title, String action) {
+        button(r, title, action, "ink");
+    }
+
+    void button(PanelRect r, String title, String action, String tone) {
+        boolean hot = action != null && over(r);
+        box(r, hot ? "high" : action == null ? "panel" : "tile", false);
+        if (hot) border(r, "accent");
+        center(r.pad(3, 0), title, action == null ? "dim" : tone);
+        target(r, action);
+    }
+
+    void meter(PanelRect area, int used, int capacity, String tone) {
+        box(area, "well", true);
+        PanelRect rail = area.pad(2);
+        int pixels = capacity <= 0 ? 0 : (int) Math.ceil(rail.w * (double) used / capacity);
+        fill(rail.left(pixels), tone);
+        for (int i = 1; i < 10; i++) fill(rail.after(rail.w * i / 10).left(1), "panel");
+    }
+}
