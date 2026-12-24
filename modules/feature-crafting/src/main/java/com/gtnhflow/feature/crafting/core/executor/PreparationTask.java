@@ -34,6 +34,7 @@ import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.task.FlowTask;
 import com.gtnhflow.api.publicapi.task.TaskExecutionView;
+import com.gtnhflow.feature.crafting.core.multiblock.MachineStation;
 
 /**
  * Serial whole-stack preparation. Only the kernel may dispatch these intents. Finishing this task
@@ -47,6 +48,7 @@ public final class PreparationTask implements FlowTask {
     private final Set<ResourceKey> resources;
     private final Map<String, String> opening;
     private final long maxAgeMs;
+    private final Set<MachineStation> stations;
 
     private int index;
     private ActionRequest pending;
@@ -57,6 +59,12 @@ public final class PreparationTask implements FlowTask {
 
     public PreparationTask(String plugin, List<StorageWithdrawalRequest> withdrawals, Map<String, String> opening,
         long maxAgeMs) {
+        this(plugin, withdrawals, opening, maxAgeMs, Collections.emptySet());
+    }
+
+    public PreparationTask(String plugin, List<StorageWithdrawalRequest> withdrawals, Map<String, String> opening,
+        long maxAgeMs, Set<MachineStation> stations) {
+        this.stations = Collections.unmodifiableSet(new LinkedHashSet<>(stations));
         if (withdrawals.isEmpty() || maxAgeMs <= 0) throw new IllegalArgumentException("缺少备料清单或时效");
         this.plugin = plugin;
         this.withdrawals = Collections.unmodifiableList(new ArrayList<>(withdrawals));
@@ -89,8 +97,10 @@ public final class PreparationTask implements FlowTask {
 
     @Override
     public List<GateCheck> gateChecks() {
-        return Collections.singletonList(new VerifySource(stopped ? null : pending,
-            withdrawals.get(Math.min(index, withdrawals.size() - 1)), baseline));
+        List<GateCheck> checks = new ArrayList<>();
+        checks.add(new VerifySource(stopped ? null : pending, withdrawals.get(Math.min(index, withdrawals.size() - 1)), baseline));
+        if (!stations.isEmpty()) checks.add(new VerifyMachines());
+        return Collections.unmodifiableList(checks);
     }
 
     @Override
@@ -201,6 +211,26 @@ public final class PreparationTask implements FlowTask {
             kind == ActionKind.CONTAINER_CLICK ? AccessCapability.EXTRACT : AccessCapability.OPEN,
             window, evidence, Collections.singleton(target.resourceKey()), params, 0L);
         return Optional.of(pending);
+    }
+
+    private final class VerifyMachines implements GateCheck {
+        public String pluginId() { return plugin; }
+        public String ruleId() { return "bound_machines"; }
+
+        public GateDecision evaluate(GateCheckContext context) {
+            if (context.request().actionKind() != ActionKind.CLOSE_CONTAINER) {
+                for (MachineStation station : stations) {
+                    try {
+                        station.verify(context.perception(), context.nowMonotonicNanos(), true);
+                    } catch (IllegalStateException invalid) {
+                        return GateDecision.reject(GateId.G05, Collections.emptyList(),
+                            new GateReason(GateId.G05, plugin + ".MACHINE_UNAVAILABLE", invalid.getMessage(),
+                                Collections.singletonMap("controller", station.controller.position().toString())));
+                    }
+                }
+            }
+            return GateDecision.allow(GateId.G05, Collections.emptyList());
+        }
     }
 
     private final class VerifySource implements GateCheck {

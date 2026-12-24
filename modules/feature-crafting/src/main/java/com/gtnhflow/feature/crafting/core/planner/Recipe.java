@@ -21,9 +21,20 @@ public final class Recipe {
     public final long ticks;
     public final boolean recovery;
     public final boolean guaranteed;
+    public final boolean needsMachineBinding;
 
     public Recipe(String id, Material output, long yield, List<Input> inputs, Requirement requirement,
         long ticks, boolean recovery, boolean guaranteed) {
+        this(id, output, yield, inputs, requirement, ticks, recovery, guaranteed, false);
+    }
+
+    public static Recipe machine(String id, Material output, long outputCount, List<Input> inputs,
+        Requirement requirement, long ticks, boolean recovery, boolean guaranteed) {
+        return new Recipe(id, output, outputCount, inputs, requirement, ticks, recovery, guaranteed, true);
+    }
+
+    private Recipe(String id, Material output, long yield, List<Input> inputs, Requirement requirement,
+        long ticks, boolean recovery, boolean guaranteed, boolean needsMachineBinding) {
         this.id = nonBlank(id);
         this.output = Objects.requireNonNull(output);
         if (yield < 1 || ticks < 0 || inputs.isEmpty()) throw new IllegalArgumentException("配方数量或耗时无效");
@@ -35,6 +46,7 @@ public final class Recipe {
         this.ticks = ticks;
         this.recovery = recovery;
         this.guaranteed = guaranteed;
+        this.needsMachineBinding = needsMachineBinding;
     }
 
     private static String nonBlank(String value) {
@@ -56,7 +68,7 @@ public final class Recipe {
             this.cleanroom = cleanroom;
         }
 
-        boolean meets(Requirement required) {
+        public boolean meets(Requirement required) {
             return type.equals(required.type) && voltage >= required.voltage && heat >= required.heat
                 && (!required.cleanroom || cleanroom);
         }

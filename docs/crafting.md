@@ -20,9 +20,36 @@
 | `execution/FluidContainers` | 手持搬运单独核算空载体。只接受已识别的整单元或基础用水的原版水桶，未确认返还的空壳不重复分配。不迁移自动造壳或向上取整灌液。 |
 | `execution/actions/CraftStationAction` | 单批工作台核对器只比较可信前后快照。初始九格、光标和结果槽必须为空。按指定背包来源逐格核对，保留已填格，重复回执不扣料。未核实的变化冻结为 UNKNOWN。 |
 
+## 机器绑定与单批核对
+
+**当前边界**　插件已有绑定、解绑和选机接口。上面的整堆备料是目前唯一实现的任务。没有游戏内绑定按钮，机器投料、等待和取成品目前只做离线回执模拟。没有新增机器点击白名单。
+
+### 使用顺序
+
+1. 宿主在主线程向 `CraftingPlugin` 注入当前世界档案的提供函数。调用 `bindMachine` 时，单机只选机器本体。多方块要选控制器，并逐个指定物品输入总线、物品输出总线、流体输入仓或流体输出仓。只接受能核对实际型号和用途的目标。限制范围只用于排除过远的仓室。相邻、共墙、同名或同型号都不能建立归属。
+2. `machines()` 读取本世界、当前维度的选择，`unbindMachine` 删除指定绑定。档案只记坐标、角色和型号。一个仓室只能绑定给一台控制器。保存使用 `ConfigService` 的 `PLUGIN_PROFILE`，保留其他设置。当前正式装配未接入配置落盘端口，只验证了同一配置服务内重载和世界隔离，未验证重启游戏后恢复。
+3. `previewBound` 从已绑定的设备中为每种工艺明确选择一台。GT5U 读取的配方要求绑定。每个工序记住对应设备、仓室及采样版本。检查会话、维度、实例、型号、权限、遥测时效、运行状态、结构及维护。提交备料时重新核对，开箱和取料经过 G05 时再次检查。停用只报告停用，卡顿只有在明确上报排气堵塞或储能不足时才说明原因。
+4. `MachineCycle` 核对绑定工序中的**一批**确定性固体加工，要求初始输出槽为空。只有匹配任务、代次、目标、窗口、动作号和数量的确认回执才记投料。全部投完后，须观察到更新的运行证据，再观察到空闲。此时还没有收货。核对指定输出槽的精确物品和剩余数量后，以提取回执记实收。缺少启动证据时不会用配方耗时推算完工，超时停止。未决、回执不符和部分转移不自动补投。
+
+### 旧实现审查
+
+以下位置见 [GTNHRTS 271237f](https://github.com/2941037313/gtnhrts/tree/271237f9289de83758208c180a1b3b7fc99e3d3d/src/main/java/com/gtnhrts)。列出的是按源码推演的风险，尚未在服务器复现。
+
+| 入口 | 风险与本轮处理 |
+| --- | --- |
+| `world/MultiblockBinding.complete`、`GtMachineInspector.bindingLive`、`inspectMultiblock` | 旧实现未绑定时允许继续，并可能从控制器列表或周围扫描补仓。两个控制器共墙时无法仅凭距离确认归属。保留手动端口清单和型号复核，每批另按配方检查物品、流体的输入输出方向。 |
+| `production/execution/ProductionJob`、`actions/MachineProcessAction.settlePendingSolidInputMove`、`MultiblockProcessAction.confirmBusLoad` | 原来在等待同步后按背包和光标同类物品的减少量扣减待投量。若玩家同时移动同类物品，无法仅凭净差证明投进了指定设备。本轮按单次受控转移的回执记账。 |
+| `actions/MachineProcessAction.updateCollectedDelta`、`MultiblockProcessAction.updateCollectedDelta`、`ActiveMachineRun.canCollectWholeStack` | 背包增量可能来自其他来源，原本空的输出总线也可能被其他订单写入。禁止仅按增量记产出，不领取原有物品和超出预期的整堆。实际接线前仍须证明工序独占与输出归属。 |
+
+### 待接入的证据
+
+- **感知**　适配器只识别可确认型号的普通电力单机、工业压缩机、工业锻锤、工业线材轧机及标准物品总线和流体仓。未知子类和网络仓室不参与。用实机逐个确认目标是否提供 `metaTileId`。GT5U 5.09.54.277 多方块提供的 `energyTier` 当前未进入公共遥测快照。缺型号时无法建立绑定，缺电压证据时不能选机开工。复测时先观察同一目标的原始字段与解析快照，再由感知与钩子模块对接，不能借用相邻机器的电压。
+- **动作与运行时**　现有原版箱子协议不提供已验证的机器输入、输出槽映射。实机派发前须核对端口和窗口的归属、玩家物品来源、输入实际接受量、输出来源和跨步骤资源隔离。模拟中的 `ATOMIC_TRANSFER` 只用于核对数据，G02 对实际机器操作仍然拒绝。
+- **装配**　待接入世界档案、异步配置持久化和玩家显式选择入口。复测同坐标换机、跨服同坐标、仓室拆换、任务中途停用、漏掉极短配方的启动上报和迟到回执。
+
 ## 后续交接与复测
 
-- **插件**　运行 `gradlew.bat --offline --no-parallel --no-configuration-cache :feature-crafting:test verifyModuleBoundaries`。以 `CraftingPlannerTest` 检查 F01、F02 和 F03 计算，以 `CraftingPluginTest` 检查备料意图和来源复核，以 `WorktableFillTest` 检查 F06。下一步接入实际设备证据、显式绑定的多方块、NEI 收藏与书签、档案偏好、界面及产物收取。工作台核对器还没有可派发的填格协议。
+- **插件**　运行 `gradlew.bat --offline --no-parallel --no-configuration-cache :feature-crafting:test verifyModuleBoundaries`。以 `CraftingPlannerTest` 检查 F01、F02 和 F03 计算，以 `MachineBindingTest`、`MachineCycleTest` 检查 F04 和单批回执，以 `CraftingPluginTest` 检查备料意图和来源复核，以 `WorktableFillTest` 检查 F06。NEI 收藏与书签、档案偏好、界面、实际生产与工作台填格协议仍待接入。
 - **装配**　当前启用构建开关只把模块加入依赖。对照 `Stage2PlatformIntegrationTest` 的模拟客户端，在独立装配测试中注册插件，给单箱授予查看、开窗与提取权限。用展示缓存提供 64 件，预览每件耗 2 个原料、目标 32 件的配方。未注册白名单时应在 G02 拒绝。绑定 `plugin::rejectionReason` 后重新规划，开窗后把整堆同步到第 17 格。匹配回执后应仅转移一次并关窗，背包第 8 格实收 64 件，活动锁归零。正式装配仍须等待白名单确认与实机准入。
 - **仓储**　没有绑定窗口时，客户端每 tick 清除窗口同步。用展示缓存选定目标后必须重新取得真实槽位。`windowWithdrawalCandidates` 目前仅宿主可见，插件通过公共接口复核来源和权限，后续若需复用该查询须先由公共契约模块评估。详见[仓储说明](storage.md)。
 - **动作与感知**　按[阶段 2 验收条件](ACCEPTANCE.md)复现原版开窗归属问题。未证明窗口与目标、轮次和同步的关系前保持关闭。工作台需额外提供窗口绑定的九格、结果槽、全部背包槽与光标证据。任何真实交互都须逐次经过门禁，不能用模拟窗口结论放行。

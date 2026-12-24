@@ -114,7 +114,7 @@ public final class CraftingPlanner {
                             } else {
                                 long produced = Math.multiplyExact(batches, recipe.yield);
                                 if (produced > need) trial.surplus.merge(key, produced - need, Math::addExact);
-                                trial.stages.add(new CraftPlan.Stage(recipe, batches));
+                                trial.stages.add(new CraftPlan.Stage(recipe, batches, policy.station(recipe)));
                                 trial.effort = Math.addExact(trial.effort, policy.penalty(recipe));
                                 trial.ticks = Math.addExact(trial.ticks, Math.multiplyExact(recipe.ticks, batches));
                                 score = policy.cost(recipe, ledger, trial, produced);

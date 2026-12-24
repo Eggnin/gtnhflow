@@ -329,7 +329,7 @@ class CraftingPluginTest {
     }
 
     /** A recording public-contract fixture. It never issues a permit or simulates a live server. */
-    private static final class FakeHost implements FlowPluginContext, TaskKernel, WorldPerception,
+    static class FakeHost implements FlowPluginContext, TaskKernel, WorldPerception,
         TaskExecutionView, GateCheckContext {
 
         SessionId session = new SessionId("first");

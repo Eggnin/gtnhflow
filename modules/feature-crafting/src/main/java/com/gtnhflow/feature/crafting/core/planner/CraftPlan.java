@@ -11,6 +11,7 @@ import com.gtnhflow.api.publicapi.gate.CostVector;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.feature.crafting.core.multiblock.MachineStation;
 
 /** Immutable explanation tree and the selected branch's serial work list. */
 public final class CraftPlan {
@@ -131,10 +132,12 @@ public final class CraftPlan {
     public static final class Stage {
         public final Recipe recipe;
         public final long batches;
+        public final Optional<MachineStation> station;
 
-        Stage(Recipe recipe, long batches) {
+        Stage(Recipe recipe, long batches, MachineStation station) {
             this.recipe = recipe;
             this.batches = batches;
+            this.station = Optional.ofNullable(station);
         }
     }
 }

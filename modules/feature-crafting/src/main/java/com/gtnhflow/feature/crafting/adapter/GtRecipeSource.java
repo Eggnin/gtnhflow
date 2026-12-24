@@ -109,7 +109,7 @@ public final class GtRecipeSource {
                 }
             }
             if (!consumes) return null;
-            return new Recipe(id.toString(), Material.item(output), out.stackSize, inputs,
+            return Recipe.machine(id.toString(), Material.item(output), out.stackSize, inputs,
                 new Recipe.Requirement(type, row.mEUt, heat, cleanroom), row.mDuration, recovery, chance == 10000);
         }
 
