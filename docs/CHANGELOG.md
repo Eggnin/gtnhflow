@@ -32,6 +32,27 @@
 
 ## 更新记录
 
+## [2026-12-24] 完成阶段 1 端到端联调封板与阶段 2 MC 1.7.10 多模块构建/合包铺路
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：`platform-perception`、`platform-motor`、`platform-mixins`、`platform-ui`、`feature-crafting`、`app-bootstrap`、`docs`（`CHANGELOG.md`）及根构建脚本（`build.gradle.kts`、`gradle.properties`）
+- **变更类型**：`功能实现`、`新建模块`（构建基建与联调验证）
+- **变更摘要**：
+  - **纯 Java 底座零污染保持 + 5 个游戏交互子模块 MC 1.7.10 `compileOnly` 类路径就绪**：`platform-api-public`、`platform-api-internal`、`platform-runtime`、`platform-diagnostics` 维持纯 Java（零 MC/第三方模组依赖）不变；在 `gradle.properties` 锁定 GTNH 2.9.2 实测版本基线（UniMixins `0.3.1`、GTNHLib `0.11.58`、Waila `1.19.36`、HoloInventory `2.5.18-GTNH`、FindIt `1.4.8`、GT5U `5.09.54.277`、AE2 `rv3-beta-1104-GTNH`、AE2FC `1.6.0-gtnh`、StorageDrawers `2.2.31-GTNH`、JABBA `1.5.25`、ModularUI `1.3.4`、ModularUI2 `2.3.97-1.7.10`、NEI `2.8.176-GTNH`、CodeChickenCore `1.4.24`、StructureLib `1.4.47`），通过复用 `:app-bootstrap` 的 RFG `packagePatchedMc` / `patchedMinecraft` / `lwjgl2Classpath` 产物与 GTNH Maven `:dev` 制品为 `platform-perception`、`platform-motor`、`platform-mixins`、`platform-ui`、`feature-crafting` 按最小权限配好 `compileOnly` 类路径（无循环项目依赖）；为 `platform-mixins` 配好 UniMixins 注解处理器参数（`reobfSrgFile`、`outRefMapFile=mixins.gtnhflow.refmap.json`、`outSrgFile=mixins.gtnhflow.srg`、`defaultObfuscationEnv=searge`）。
+  - **`:app-bootstrap` 多模块合包与 RFG `reobfJar` 接线**：新增非传递 `bundleModules` 配置与配置缓存安全的 `jar` 合包流程，将所有启用子模块的类与资源（含未来 `platform-mixins` 生成的 `*.refmap.json` 与 mixin 配置）先合入 `:app-bootstrap` 再送入 RFG `reobfJar`（并挂载 `platform-mixins` 生成的 `*.srg` 至 `extraSrgFiles`、修正 Gradle 9 `reobfJarInputConfiguration` 的 `LibraryElements.JAR` 变体歧义、保持 `gson` 不被重复打包）；完整支持 `-PgtnhflowEnableCraftingPlugin=false` 零插件构建。
+  - **强化 `verifyModuleBoundaries` 物理边界校验**：在不放松任何既有禁边与无环约束的前提下，补充校验 `annotationProcessor`/`bundleModules` 项目依赖、`:app-bootstrap` 启用模块与零插件开关一致性、`platform-api-*`/`platform-runtime`/`platform-diagnostics` 纯 Java 洁净度，以及 5 个游戏交互子模块的外部依赖严格限制于 `compileOnly`（及 `:platform-mixins` 的 `annotationProcessor`）。
+  - **新增阶段 1 真实端到端联调与 B02 零插件测试**（`modules/app-bootstrap/src/test/java/com/gtnhflow/bootstrap/`）：新增 `Stage1IntegrationTestHarness`、`Stage1RuntimeDiagnosticsIntegrationTest`（4 项：真 `PlatformRuntime` + 真 `BlackBoxDiagnosticsSink` 验证会话开关无双目录与单调权威序号、阶段 1 连续租约+G04 自动探测+原子许可完整闭环及 `permitToken`/`holderTokenId` 原样落盘、5 轮 `PENDING` 原子中断无诊断预算预留泄漏、磁盘写失败触发 `G02 DIAGNOSTICS_DEGRADED` 熔断且不阻塞急停并可探测恢复）与 `ZeroPluginAssemblyB02Test`（4 项：零插件启停急停闭环、未注册插件 `G02 PLUGIN_UNREGISTERED` 拦截留痕、缺失可选模组适配器 `G04` 隔离不发包、未绑定 `MixinHookBinding` 透传保原版行为）。
+- **前置门禁链排查结论**：不适用（阶段 1 联调封板与阶段 2 构建铺路，未写 perception/motor/mixins 业务逻辑）。
+- **清理/删除的旧代码或死逻辑**：无。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，未触碰 `docs/ui-prototype/` 中的改动，未向 `platform-perception`/`platform-motor`/`platform-mixins` 写入业务逻辑
+  - [x] `platform-api-public`、`platform-api-internal`、`platform-runtime`、`platform-diagnostics` 维持纯 Java 零 MC/第三方模组依赖；外部模组依赖严格隔离在游戏交互子模块的 `compileOnly` 中，通过 `verifyModuleBoundaries` 与 `B01` 字节码校验
+  - [x] `Stage1RuntimeDiagnosticsIntegrationTest` 与 `ZeroPluginAssemblyB02Test` 零业务词汇、零静态全局服务定位器，严格穿过 `G01–G07` 与真实异步黑匣子落盘核验
+- **验证结果**：
+  - **文档审查**：已按 `AGENTS.md` 顺序复核 `ARCHITECTURE_RULES.md`、`MODULE_MAP.md`、`ROADMAP.md`、`ACCEPTANCE.md`（B01–B03）、`specs/platform-core.md` §6、`D:\GTNHRTS` 构建配置与本地 GTNH 2.9.2 `mods/` 基线。
+  - **编译与字节码测试（`B01` / `B02` 通过，含配置缓存）**：`GRADLE_USER_HOME=D:\Antigravity\cache\gradle .\gradlew.bat verifyModuleBoundaries check --rerun-tasks` 与 `-PgtnhflowEnableCraftingPlugin=false` 零插件模式全量通过；`reobfJar` 在默认与零插件模式下均配置缓存通过并验证合入 `platform-api-*`、`platform-runtime`、`platform-diagnostics`、`app-bootstrap` 类与 `mcmod.info` 且零 `gson` 泄漏（已清理本地临时测试 JAR，未打正式发布包、未部署游戏目录）。
+  - **模拟与端到端单测（57/57 通过）**：全仓库 JUnit 5 合计 **57/57 通过**（0 失败 / 0 错误 / 0 跳过），其中 `:app-bootstrap` 20/20（`ArchitectureBoundaryB01Test` 12/12、`Stage1RuntimeDiagnosticsIntegrationTest` 4/4、`ZeroPluginAssemblyB02Test` 4/4）、`platform-runtime` 14/14、`platform-diagnostics` 13/13、`platform-api-public` 7/7、`platform-api-internal` 3/3。
+  - **GTNH 2.9 实机结果**：未执行（按规范未打正式发布包、未部署到游戏目录）。
+
 ## [2026-12-24] 修复 `platform-diagnostics` 交叉审查发现的 3 项清洗/序号/首因归因缺陷
 - **提交 / 分支**：`main` / 待提交
 - **涉及模块**：`platform-diagnostics`、`docs`（`CHANGELOG.md`）
