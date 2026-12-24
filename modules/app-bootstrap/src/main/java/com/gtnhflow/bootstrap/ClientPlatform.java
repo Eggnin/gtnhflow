@@ -2,6 +2,8 @@ package com.gtnhflow.bootstrap;
 
 import java.util.function.LongSupplier;
 
+import net.minecraft.client.gui.inventory.GuiContainer;
+
 import org.lwjgl.input.Keyboard;
 
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
@@ -9,6 +11,7 @@ import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
 import com.gtnhflow.api.internal.hook.MixinHookBinding;
 import com.gtnhflow.api.internal.hook.WindowItemCounts;
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
 import com.gtnhflow.api.publicapi.id.DimensionId;
@@ -51,10 +54,15 @@ final class ClientPlatform {
 
     ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
         BlackBoxDiagnosticsSink diagnostics) {
+        this(clock, world, player, diagnostics, null);
+    }
+
+    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
+        BlackBoxDiagnosticsSink diagnostics, WindowPresentation<GuiContainer> windows) {
         this.clock = clock;
         capture = new ClientDiagnostics(diagnostics, clock);
         // Network hook failures go straight to the asynchronous event sink, never to live player suppliers.
-        hooks = new PlatformMixinHookBinding(diagnostics::record);
+        hooks = new PlatformMixinHookBinding(diagnostics::record, windows);
         perception = new WorldPerceptionService(PerceptionConfig.defaults(), clock, world, new PolicySource(), capture);
         // These callbacks are invoked only after construction. Only the kernel can issue permits.
         java.util.List<ProtocolAdapter> protocols = new java.util.ArrayList<>();
@@ -212,6 +220,11 @@ final class ClientPlatform {
         @Override
         public void onBlockUseObserved(BlockPos3 position, int face, long now) {
             motor.onBlockUseObserved(position, face, now);
+        }
+
+        @Override
+        public void onItemUseObserved(long now) {
+            motor.onItemUseObserved(now);
         }
 
         @Override

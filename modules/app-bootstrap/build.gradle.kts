@@ -121,6 +121,8 @@ dependencies {
     testImplementation(platform("org.junit:junit-bom:$junitVersion"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testImplementation("com.tngtech.archunit:archunit-junit5:$archunitVersion")
+    // Vanilla GuiScreen initializes RenderItem even when no screen is drawn.
+    testRuntimeOnly(files(configurations.named("lwjgl2Classpath")))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

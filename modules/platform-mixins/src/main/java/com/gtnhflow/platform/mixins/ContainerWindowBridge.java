@@ -1,6 +1,8 @@
 package com.gtnhflow.platform.mixins;
 
 import net.minecraft.block.Block;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
@@ -34,6 +36,7 @@ public final class ContainerWindowBridge {
                 int face = use.func_149568_f();
                 int y = use.func_149571_d();
                 // Air use has face 255 and y -1. Block Y is an unsigned byte on the wire.
+                if (face == 255) return hook -> hook.onItemUseObserved(now);
                 if (face < 0 || face > 5 || y < 0 || y > 255) {
                     return null;
                 }
@@ -141,10 +144,21 @@ public final class ContainerWindowBridge {
         MixinHookGateway.activeSlot().dispatchObservation(() -> hook -> hook.onNativeHandApplied(now));
     }
 
-    /**
-     * Display is notification-only. S2D stamps the server ID after displayGuiScreen returns and supplies
-     * no block coordinates. An unverified player GUI must never be cancelled or replace openContainer here.
-     */
+    /** Called at the screen write, after Forge cancellation/replacement and before focus changes. */
+    public static boolean beforeScreenChange(GuiScreen previous, GuiScreen next, Container active,
+        Container inventory, long now) {
+        GuiContainer incoming = next instanceof GuiContainer ? (GuiContainer) next : null;
+        return screenChange(MixinHookGateway.activeSlot(),
+            previous instanceof GuiContainer ? ((GuiContainer) previous).inventorySlots : null,
+            incoming == null ? null : incoming.inventorySlots, active, inventory, now,
+            previous == null ? incoming : null);
+    }
+
+    /** A visible player screen always retains priority. Never replace Minecraft.currentScreen for packets. */
+    public static GuiScreen inventoryReceiver(GuiScreen visible) {
+        return visible == null ? MixinHookGateway.activeSlot().inventoryReceiver() : visible;
+    }
+
     public static void onScreenChange(
         Container previousGuiContainer,
         Container incomingContainer,
@@ -162,15 +176,21 @@ public final class ContainerWindowBridge {
         Container activeOpenContainer,
         Container playerInventoryContainer,
         long now) {
+        screenChange(slot, previousGuiContainer, incomingContainer, activeOpenContainer, playerInventoryContainer, now, null);
+    }
+
+    private static boolean screenChange(HookBindingSlot slot, Container previousGuiContainer,
+        Container incomingContainer, Container activeOpenContainer, Container playerInventoryContainer, long now,
+        GuiContainer candidate) {
         if (!slot.hasContainerHook() || previousGuiContainer == incomingContainer) {
-            return;
+            return false;
         }
         // closeScreenNoPacket already notified us if vanilla reset openContainer before display.
         boolean needsClose = previousGuiContainer != null && previousGuiContainer == activeOpenContainer
             && previousGuiContainer != playerInventoryContainer;
         ContainerWindowEvent opening = incomingContainer == null ? null : new ContainerWindowEvent(
             incomingContainer.windowId, incomingContainer.getClass().getName(), null, now);
-        slot.dispatchScreenChange(needsClose ? previousGuiContainer.windowId : 0, opening, now);
+        return slot.dispatchScreenChange(needsClose ? previousGuiContainer.windowId : 0, opening, now, candidate);
     }
 
     public static void onPlayerCloseScreen(Container closingContainer, long closedAtMonotonicNanos) {
@@ -184,7 +204,7 @@ public final class ContainerWindowBridge {
         if (!slot.hasContainerHook() || closingContainer == null || closingContainer.windowId <= 0) {
             return;
         }
-        slot.dispatchScreenChange(closingContainer.windowId, null, closedAtMonotonicNanos);
+        slot.dispatchScreenChange(closingContainer.windowId, null, closedAtMonotonicNanos, null);
     }
 
     public static void onConfirmTransaction(S32PacketConfirmTransaction packet, long receivedAtMonotonicNanos) {

@@ -4,15 +4,19 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import net.minecraft.client.gui.inventory.GuiContainer;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
 import net.minecraft.tileentity.TileEntity;
 
 import com.cleanroommc.modularui.factory.PosGuiData;
+import com.cleanroommc.modularui.screen.GuiContainerWrapper;
 import com.cleanroommc.modularui.screen.ModularContainer;
 import com.cleanroommc.modularui.widgets.slot.ModularSlot;
 import com.gtnewhorizons.modularui.common.internal.wrapper.BaseSlot;
+import com.gtnewhorizons.modularui.common.internal.wrapper.ModularGui;
 import com.gtnewhorizons.modularui.common.internal.wrapper.ModularUIContainer;
 import com.gtnhflow.api.publicapi.perception.StoragePort;
 
@@ -32,6 +36,28 @@ import gtPlusPlus.xmod.gregtech.common.tileentities.storage.MTETieredTank;
 final class MachineStorageWindow {
 
     private MachineStorageWindow() {}
+
+    /** Before display, MUI2 has assigned its id but may not yet have mounted the container. */
+    static boolean acceptsScreen(GuiContainer screen, TileEntity tile, EntityPlayer player, StoragePort port) {
+        if (tile == null || tile.isInvalid()) return false;
+        Container window = screen.inventorySlots;
+        if (window instanceof ModularUIContainer) {
+            ModularUIContainer ui = (ModularUIContainer) window;
+            return screen instanceof ModularGui && port != null && port.kind() == StoragePort.Kind.OUTPUT
+                && !ui.getContext().isClientOnly() && ui.getContext().getPlayer() == player
+                && !mapping(window, player.inventory, tile, port).isEmpty();
+        }
+        if (!(screen instanceof GuiContainerWrapper) || !(window instanceof ModularContainer)) return false;
+        ModularContainer ui = (ModularContainer) window;
+        if (ui.isClientOnly() || ui.getPlayer() != player || !(ui.getGuiData() instanceof PosGuiData)) return false;
+        PosGuiData data = (PosGuiData) ui.getGuiData();
+        if (data.getPlayer() != player || data.getTileEntity() != tile) return false;
+        if (port == null || port.kind() != StoragePort.Kind.COVER) return !(data instanceof CoverGuiData);
+        if (!(data instanceof CoverGuiData)) return false;
+        CoverGuiData cover = (CoverGuiData) data;
+        return !cover.isPopUp() && cover.getCover() instanceof CoverChest && cover.getCoverID() == cover.getCover().getCoverID()
+            && cover.getSide().ordinal() == port.face().get().ordinal();
+    }
 
     static long internalCount(TileEntity source, com.gtnhflow.api.publicapi.model.ItemKey item,
         java.util.function.Function<net.minecraft.item.ItemStack, java.util.Optional<com.gtnhflow.api.publicapi.model.ItemKey>> keys) {

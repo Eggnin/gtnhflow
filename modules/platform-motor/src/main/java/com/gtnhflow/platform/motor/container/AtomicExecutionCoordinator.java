@@ -110,6 +110,12 @@ public final class AtomicExecutionCoordinator {
             && windowVerifier.pendingOpen().isPresent();
     }
 
+    boolean canHoldDisplay(long received) {
+        long now = clock.monotonicNanos();
+        return awaitingOpen() && received >= pendingOperation.lastEvidenceNanos
+            && received <= now && now <= pendingOperation.receiptDeadlineNanos;
+    }
+
     boolean awaitingClickResync() {
         return pendingOperation != null && pendingOperation.command.kind == ActionKind.CONTAINER_CLICK
             && (pendingOperation.awaitingResyncAfterS32Reject || pendingOperation.accepted);

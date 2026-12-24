@@ -40,11 +40,15 @@ AE2 的展示列表受搜索、筛选和置顶影响。适配器只读已核对�
 | 拾取再放下 | 先从源槽拿到临时持物位，再放入指定背包格（两次模式 0）。两次操作各自过门和核对。中途急停时保留持物，若结果未明，后续任务不能复用该位置。 |
 | 拆堆 | 取整堆或向上取半。剩余量超过需求时，只能从已核实的临时持物逐件放回同一个原槽。确认所需数量后再放入空背包格。 |
 
-### 原版箱为什么能在后台取物
+### 后台取物与手动开箱
 
 GTNHRTS 在自动交互时通过 `HeadlessContainerHelper.onGuiOpen` 保留服务端要同步的真实容器，拦截弹出的界面。`WalkAndOpenAction` 在普通容器打开后等 3 个游戏刻让库存同步。玩家可以一直看原来的画面。
 
-Flow 会先保留实际界面，等核对通过才隐藏，所以回包较慢时可能短暂看到箱子。它将本次右键、新窗口、全量库存、空光标和各非空槽更新，与服务端回传的目标方块、点击面相邻格、箱子使用人数一起核对。大箱两半都要授权且都要收到打开事件。随后按本轮真实槽号拆堆和转移。
+Flow 在游戏准备显示自动任务的窗口时就拦下弹窗。原来的画面和鼠标焦点保持不变，真实容器在后台接收窗口号、库存与交易回执。这个过程也用于 IronChest、GT 储物窗口和 AE2 终端。玩家自己打开箱子、背包或终端时照常显示。首次手动查看库存的步骤不变。
+
+尚未核实的后台窗口没有点击或关窗权限。遇到暂停、超时或核对失败，如果玩家还连着同一个容器，Flow 会在没有其他前台界面时把它交还给玩家，方便检查临时持物。不会强关或抢回已经换掉的窗口。
+
+对原版箱，Flow 将本次右键、新窗口、全量库存、空光标和各非空槽更新，与服务端回传的目标方块、点击面相邻格、箱子使用人数一起核对。大箱两半都要授权且都要收到打开事件。随后按本轮真实槽号拆堆和转移。
 
 原版开窗包没有坐标，两条方块更新即使开箱被拒也可能收到，使用人数又会广播给旁人。因此只能按[原版处理流程](../specs/platform-motor.md#原版箱的开窗核对)交叉核对，无法为任意改写开箱行为的服务器提供保证。条件不全、另一只箱子同时打开或玩家先行操作时不点击，不代关窗口。
 
@@ -61,6 +65,7 @@ IronChest 的 Forge 窗口绑定实际箱体，先验证窗口和箱体归属，
 | world/StorageCacheStore、world/Ae2MirrorPolicy | 只用 EvidenceTierStore，沿用 PhysicalContainerResolver，将 ConservativeStockSummary 移到公共 API。无需再落一份旧库存。拒用库存相似度证明网络身份，未知代理与网络同键取最大值，再与独立本地合计取最大值，标注潜在重叠。 |
 | production/execution/actions/StorageFetchAction、WalkAndOpenAction、production/execution/HeadlessContainerHelper、gui/ContainerSlotAdapter | 公共契约以 StorageWithdrawalRequest 表达选择。沿用 Flow 的窗口归属、真实槽位、单次点击和回执核对。旧的时间窗、按显示顺序选槽和自动重试均未迁入。 |
 | compat/UnifiedStorageBridge.openedTerminal、readOpenAe2GuiRepo、Ae2TerminalLocation、Ae2Withdrawal、production/execution/actions/Ae2SyncWindow | 沿用实际目标定位、仓库原始列表、实存数量与真实物品键的读取思路。保留长整数，物品和流体分开。无线入口按手持终端重新绑定。未沿用准星兜底、等待列表稳定或用总量差认定入包。 |
+| production/execution/HeadlessContainerHelper、mixin/late/ae2/MixinPacketMEInventoryUpdate | 保留真实容器，显示前拦截本轮预期界面。只给当前后台终端转交 ME 库存更新，不替换玩家前台界面。 |
 | compat/GtItemHolder、world/ItemHolderStock | 沿用按面识别、核对槽数和独立计数的逻辑。盖板实例纳入宿主身份，仍共用宿主的物理锁。 |
 
 插件通过注入的 WorldPerception 获取 knownInventories、latestInventory 和 summarizeConservativeStock。读取和汇总在去重前核对 VIEW。指定最低证据等级和正数毫秒上限可排除过期证据，非正上限沿用原逻辑不按年龄筛选。重复轮询相同客户端字段不刷新时间。数量按注册名、meta 和等价 NBT 摘要分组。缓存估算不代表可取量。StorageWithdrawalRequest 只携带目标、采样标记、物品键和数量，不包含槽号或执行许可。

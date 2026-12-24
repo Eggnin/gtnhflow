@@ -44,7 +44,8 @@ public final class AppliedWindowSync {
     }
 
     public boolean deferDisplay(ContainerWindowEvent event) {
-        if (transport == null || !coordinator.awaitingOpen() || !transport.observeDisplay(event)) return false;
+        if (transport == null || !coordinator.canHoldDisplay(event.receivedAtMonotonicNanos())
+            || !transport.observeDisplay(event)) return false;
         ChestOpenSequence chest = openingChest();
         if (chest != null) chest.display(event.windowId(), event.receivedAtMonotonicNanos());
         return true;
@@ -185,7 +186,7 @@ public final class AppliedWindowSync {
         if (chest != null) {
             if (chest.failed()) return abort();
             if (chest.returnedPosition() == null) return null;
-            // Keep the real GUI visible and the verifier unbound until the whole response arrived.
+            // A hidden candidate still has no click or close authority.
             if (!transport.captureChestWindow(chest.id())
                 || !chest.matchesInitialSlots(player.readContainerSlots(chest.id()), player.readPlayerInventorySlots(), now)
                 || !SlotSnapshot.empty(0).equals(player.readCursorSlot())) return abort();

@@ -125,5 +125,6 @@ public final class ChestOpenSequence {
     int id() { return id; }
     int count() { return size + 36; }
     boolean failed() { return phase == Phase.FAILED; }
+    public boolean awaitingWindow(int slots) { return phase == Phase.WINDOW && slots == size; }
     public BlockPos3 returnedPosition() { return phase == Phase.READY ? returned : null; }
 }

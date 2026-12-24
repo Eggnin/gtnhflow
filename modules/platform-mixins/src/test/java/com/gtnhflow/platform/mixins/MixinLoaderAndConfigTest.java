@@ -23,7 +23,7 @@ final class MixinLoaderAndConfigTest {
     @Test
     void terminalReceiptRequiresThePinnedClientAndMod() {
         Set<String> ae = Collections.singleton("appliedenergistics2");
-        Assertions.assertEquals(Collections.singletonList("storage.MixinInventoryAction"),
+        Assertions.assertEquals(java.util.Arrays.asList("storage.MixinInventoryAction", "storage.MixinTerminalInventoryUpdate"),
             GtnhFlowLateMixinLoader.selectTerminal(ae, true, () -> "rv3-beta-1104-GTNH"));
         Assertions.assertTrue(GtnhFlowLateMixinLoader.selectTerminal(ae, true, () -> "unknown").isEmpty());
         Assertions.assertTrue(GtnhFlowLateMixinLoader.selectTerminal(ae, false, () -> { throw new AssertionError(); }).isEmpty());

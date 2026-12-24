@@ -4,7 +4,11 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import net.minecraft.client.gui.inventory.GuiContainer;
+
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.ContainerHookDecision;
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
 import com.gtnhflow.api.internal.hook.TelemetryHookDecision;
 import com.gtnhflow.api.internal.hook.TelemetryPacketHook;
@@ -17,14 +21,15 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 final class HookBindingSlot {
 
     private volatile BoundHook<TelemetryPacketHook> telemetry;
-    private volatile BoundHook<ContainerWindowHook> container;
+    private volatile BoundWindow container;
 
     void bindTelemetryHook(TelemetryPacketHook hook, Consumer<DiagnosticsEvent> reporter) {
         telemetry = hook == null ? null : new BoundHook<>(hook, reporter);
     }
 
-    void bindContainerHook(ContainerWindowHook hook, Consumer<DiagnosticsEvent> reporter) {
-        container = hook == null ? null : new BoundHook<>(hook, reporter);
+    void bindContainerHook(ContainerWindowHook hook, Consumer<DiagnosticsEvent> reporter,
+        WindowPresentation<GuiContainer> screens) {
+        container = hook == null ? null : new BoundWindow(hook, reporter, screens);
     }
 
     void unbindAll() {
@@ -37,8 +42,8 @@ final class HookBindingSlot {
     }
 
     // Check before a merged method reads any player, GUI or container field.
-    private BoundHook<ContainerWindowHook> clientHook() {
-        BoundHook<ContainerWindowHook> bound = container;
+    private BoundWindow clientHook() {
+        BoundWindow bound = container;
         if (bound != null && bound.bindingThread != Thread.currentThread()) {
             bound.report("MIXIN_WRONG_THREAD", "非客户端主线程，忽略窗口通知");
             return null;
@@ -82,10 +87,12 @@ final class HookBindingSlot {
     }
 
     void dispatchScreenChange(int closingId, ContainerWindowEvent opening, long now) {
-        BoundHook<ContainerWindowHook> bound = clientHook();
-        if (bound == null) {
-            return;
-        }
+        dispatchScreenChange(closingId, opening, now, null);
+    }
+
+    boolean dispatchScreenChange(int closingId, ContainerWindowEvent opening, long now, GuiContainer candidate) {
+        BoundWindow bound = clientHook();
+        if (bound == null) return false;
         if (closingId > 0) {
             try {
                 bound.hook.onWindowClosed(closingId, now);
@@ -95,11 +102,25 @@ final class HookBindingSlot {
         }
         if (opening != null && bound == container) {
             try {
-                // An observed display alone cannot establish the server ID and target needed for suppression.
-                bound.hook.onWindowOpen(opening);
+                ContainerHookDecision decision = bound.hook.onWindowOpen(opening);
+                return decision == ContainerHookDecision.HOLD_FOR_SYNC && closingId == 0 && candidate != null
+                    && bound == container && bound.screens != null && bound.screens.hold(candidate) && bound == container;
             } catch (RuntimeException | LinkageError ex) {
                 bound.failure("MIXIN_WINDOW_OPEN_FAILED", ex);
             }
+        }
+        return false;
+    }
+
+    GuiContainer inventoryReceiver() {
+        BoundWindow bound = clientHook();
+        if (bound == null || bound.screens == null) return null;
+        try {
+            GuiContainer receiver = bound.screens.inventoryReceiver();
+            return bound == container ? receiver : null;
+        } catch (RuntimeException | LinkageError ex) {
+            bound.failure("MIXIN_WINDOW_INVENTORY_FAILED", ex);
+            return null;
         }
     }
 
@@ -118,10 +139,19 @@ final class HookBindingSlot {
         }
     }
 
-    private static final class BoundHook<T> {
+    private static final class BoundWindow extends BoundHook<ContainerWindowHook> {
+        final WindowPresentation<GuiContainer> screens;
 
-        private final Thread bindingThread = Thread.currentThread();
-        private final T hook;
+        BoundWindow(ContainerWindowHook hook, Consumer<DiagnosticsEvent> reporter, WindowPresentation<GuiContainer> screens) {
+            super(hook, reporter);
+            this.screens = screens;
+        }
+    }
+
+    private static class BoundHook<T> {
+
+        final Thread bindingThread = Thread.currentThread();
+        final T hook;
         private final Consumer<DiagnosticsEvent> reporter;
 
         BoundHook(T hook, Consumer<DiagnosticsEvent> reporter) {

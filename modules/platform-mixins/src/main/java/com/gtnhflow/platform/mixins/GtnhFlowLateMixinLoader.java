@@ -48,7 +48,8 @@ public final class GtnhFlowLateMixinLoader implements ILateMixinLoader {
     static List<String> selectTerminal(Set<String> loadedMods, boolean client, Supplier<String> version) {
         if (client && loadedMods != null && loadedMods.contains("appliedenergistics2")) {
             try {
-                if ("rv3-beta-1104-GTNH".equals(version.get())) return Collections.singletonList("storage.MixinInventoryAction");
+                if ("rv3-beta-1104-GTNH".equals(version.get())) return java.util.Arrays.asList(
+                    "storage.MixinInventoryAction", "storage.MixinTerminalInventoryUpdate");
                 else PlatformMixinHookBinding.warn("MIXIN_TERMINAL_VERSION 终端回执协议版本未验证");
             } catch (RuntimeException | LinkageError unavailable) {
                 PlatformMixinHookBinding.warn("MIXIN_TERMINAL_METADATA 无法核实终端回执协议");

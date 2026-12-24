@@ -4,9 +4,12 @@ import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
+import net.minecraft.client.gui.inventory.GuiContainer;
+
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
 import com.gtnhflow.api.internal.hook.MixinHookBinding;
 import com.gtnhflow.api.internal.hook.TelemetryPacketHook;
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 
 /**
@@ -18,15 +21,25 @@ public final class PlatformMixinHookBinding implements MixinHookBinding {
 
     private final HookBindingSlot slot;
     private final Consumer<DiagnosticsEvent> reporter;
+    private final WindowPresentation<GuiContainer> screens;
 
     /** Bind windows on the client thread. The reporter may only enqueue immutable events on either thread. */
     public PlatformMixinHookBinding(Consumer<DiagnosticsEvent> reporter) {
-        this(MixinHookGateway.activeSlot(), reporter);
+        this(MixinHookGateway.activeSlot(), reporter, null);
+    }
+
+    public PlatformMixinHookBinding(Consumer<DiagnosticsEvent> reporter, WindowPresentation<GuiContainer> screens) {
+        this(MixinHookGateway.activeSlot(), reporter, screens);
     }
 
     PlatformMixinHookBinding(HookBindingSlot slot, Consumer<DiagnosticsEvent> reporter) {
+        this(slot, reporter, null);
+    }
+
+    PlatformMixinHookBinding(HookBindingSlot slot, Consumer<DiagnosticsEvent> reporter, WindowPresentation<GuiContainer> screens) {
         this.slot = Objects.requireNonNull(slot, "slot");
         this.reporter = Objects.requireNonNull(reporter, "reporter");
+        this.screens = screens;
     }
 
     static void warn(String message) {
@@ -45,7 +58,7 @@ public final class PlatformMixinHookBinding implements MixinHookBinding {
 
     @Override
     public void bindContainerHook(ContainerWindowHook hook) {
-        this.slot.bindContainerHook(hook, reporter);
+        this.slot.bindContainerHook(hook, reporter, screens);
     }
 
     @Override

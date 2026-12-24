@@ -33,6 +33,7 @@ import org.spongepowered.asm.lib.tree.MethodNode;
 import org.spongepowered.asm.lib.tree.VarInsnNode;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import com.google.gson.Gson;
@@ -41,6 +42,7 @@ import com.gtnhflow.api.internal.hook.TelemetryHookDecision;
 import com.gtnhflow.platform.mixins.early.MixinClientScreen;
 import com.gtnhflow.platform.mixins.early.MixinEntityClientPlayerMP;
 import com.gtnhflow.platform.mixins.early.MixinNetHandlerPlayClient;
+import com.gtnhflow.platform.mixins.late.storage.MixinTerminalInventoryUpdate;
 import com.gtnhflow.platform.mixins.late.waila.MixinWailaMessage0x02TENBTData;
 import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
 
@@ -170,7 +172,12 @@ final class MixinTargetContractTest {
         int cancelledReturn = -1;
         int replacement = -1;
         int writes = 0;
+        int focusChanges = 0;
         for (AbstractInsnNode insn : display.instructions) {
+            if (insn instanceof MethodInsnNode && "setIngameNotInFocus".equals(((MethodInsnNode)insn).name)) {
+                Assertions.assertEquals(1, writes, "the cancellable screen write must precede mouse release");
+                focusChanges++;
+            }
             if (insn.getOpcode() == Opcodes.RETURN && writes == 0) {
                 cancelledReturn = display.instructions.indexOf(insn);
             }
@@ -189,6 +196,42 @@ final class MixinTargetContractTest {
             }
         }
         Assertions.assertEquals(1, writes);
+        Assertions.assertEquals(1, focusChanges);
+    }
+
+    @Test
+    void terminalUpdateInterceptsOnlyTheLocalScreenReferenceBeforePostUpdate() throws Exception {
+        ModifyVariable hook = MixinTerminalInventoryUpdate.class
+            .getDeclaredMethod("gtnhflow$inventoryReceiver", GuiScreen.class).getAnnotation(ModifyVariable.class);
+        Assertions.assertEquals("STORE", hook.at().value());
+        Assertions.assertEquals(0, hook.ordinal());
+        Assertions.assertEquals(0, hook.require());
+        Assertions.assertFalse(hook.remap());
+        ClassNode packet = new ClassNode();
+        try (InputStream bytes = getClass().getResourceAsStream("/appeng/core/sync/packets/PacketMEInventoryUpdate.class")) {
+            Assertions.assertNotNull(bytes);
+            new ClassReader(bytes).accept(packet, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        }
+        MethodNode method = packet.methods.stream().filter(m -> hook.method()[0].equals(m.name))
+            .findFirst().orElseThrow(AssertionError::new);
+        int slot = -1;
+        boolean loaded = false;
+        for (AbstractInsnNode insn : method.instructions) {
+            if (insn instanceof FieldInsnNode && "currentScreen".equals(((FieldInsnNode) insn).name)) {
+                Assertions.assertEquals(Opcodes.GETFIELD, insn.getOpcode());
+                Assertions.assertEquals(Opcodes.ASTORE, insn.getNext().getOpcode());
+                slot = ((VarInsnNode) insn.getNext()).var;
+            }
+            if (insn.getOpcode() == Opcodes.ALOAD && ((VarInsnNode) insn).var == slot) loaded = true;
+            if (insn instanceof MethodInsnNode) {
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (call.owner.endsWith("/GuiMEMonitorable") && "postUpdate".equals(call.name)) {
+                    Assertions.assertTrue(loaded);
+                    return;
+                }
+            }
+        }
+        Assertions.fail("AE2 monitor update no longer uses the GUI receiver");
     }
 
     @Test
@@ -279,7 +322,7 @@ final class MixinTargetContractTest {
 
     private static void assertTarget(JsonObject mappings, Class<?> mixin, Class<?> owner,
         Inject inject, String srgName, String at) throws Exception {
-        Assertions.assertFalse(inject.cancellable());
+        Assertions.assertEquals(mixin == MixinClientScreen.class, inject.cancellable());
         Assertions.assertEquals(0, inject.require());
         Assertions.assertEquals(at, inject.at()[0].value());
         String selector = inject.method()[0];

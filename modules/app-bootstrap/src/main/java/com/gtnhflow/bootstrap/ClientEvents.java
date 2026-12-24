@@ -60,7 +60,7 @@ public final class ClientEvents {
             world.itemKeyAdapter()::fromItemStack,
             StorageWiring.ENABLED,
             CraftingWiring.ENABLED);
-        ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics);
+        ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics, player.windowPresentation());
         OmniOcular.install(
             platform.diagnosticPerception,
             clock,

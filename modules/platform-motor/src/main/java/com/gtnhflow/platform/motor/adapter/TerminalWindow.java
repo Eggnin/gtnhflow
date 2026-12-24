@@ -128,6 +128,8 @@ final class TerminalWindow {
         if (target != null) return true;
         try {
             ItemRepo repo = (ItemRepo) field(GuiMEMonitorable.class, "repo", ItemRepo.class, gui);
+            // The background GUI never receives updateScreen(). Mirror only its server power flag.
+            repo.setPowered(container.isPowered());
             if (!repo.hasPower()) return false;
             int budget = 256;
             Object rows = field(ItemRepo.class, "list", IItemList.class, repo);

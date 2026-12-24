@@ -7,6 +7,7 @@ import java.util.function.Function;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.gui.inventory.GuiChest;
 import net.minecraft.inventory.Container;
@@ -26,6 +27,7 @@ import net.minecraftforge.event.ForgeEventFactory;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockFace;
@@ -47,7 +49,7 @@ import cpw.mods.fml.common.eventhandler.Event;
  * never an inventory reconstructed from a display. Adapted from GTNHRTS HeadlessContainerHelper
  * and ContainerSlotAdapter (LGPL-3.0, see docs/storage.md).
  */
-final class StorageWindowTransport implements WindowTransport {
+final class StorageWindowTransport implements WindowTransport, WindowPresentation<GuiContainer> {
 
     private static final String TYPE = "cpw.mods.ironchest.ContainerIronChest";
     private static final String GUI = "cpw.mods.ironchest.client.GUIChest";
@@ -293,7 +295,7 @@ final class StorageWindowTransport implements WindowTransport {
 
     @Override
     public boolean observeDisplay(ContainerWindowEvent event) {
-        if (player == null || displayed
+        if (player == null || displayed || restore || screen != null || client().currentScreen != null
             || event.windowId() < 0
             || event.windowId() > 100
             || !expectedType.equals(verifiedType(event.containerTypeName()))
@@ -305,6 +307,73 @@ final class StorageWindowTransport implements WindowTransport {
         return true;
     }
 
+    /**
+     * Adapted from GTNHRTS HeadlessContainerHelper.onGuiOpen. The caller is still inside
+     * displayGuiScreen, before Minecraft assigns currentScreen or releases the mouse.
+     * The original container must receive the server id after this method returns.
+     */
+    @Override
+    public boolean hold(GuiContainer candidate) {
+        Minecraft mc = client();
+        if (!displayed || silent || restore || screen != null || candidate == null || mc.currentScreen != null
+            || !mc.inGameHasFocus || player == null || mc.thePlayer != player || player.worldObj != mc.theWorld
+            || player.inventory.getItemStack() != null || target == null || player.dimension != target.dimensionId().value()
+            || source != null && loaded(mc, target.position()) != source
+            || !ordinarySlots && !access.port(target).filter(port::equals).isPresent()) return false;
+        Container incoming = candidate.inventorySlots;
+        if (incoming == null || incoming == player.inventoryContainer || incoming.windowId != initialId
+            || player.openContainer != player.inventoryContainer && player.openContainer != incoming
+            || !expectedType.equals(verifiedType(incoming.getClass().getName()))
+            || !expectedScreen(candidate, incoming)) return false;
+
+        ScaledResolution resolution = new ScaledResolution(mc, mc.displayWidth, mc.displayHeight);
+        candidate.mc = mc;
+        candidate.width = resolution.getScaledWidth();
+        candidate.height = resolution.getScaledHeight();
+        // Vanilla normally attaches this in GuiContainer.initGui. MUI1 also needs its widget
+        // handshake, but a terminal's normal initGui would take keyboard focus and edit search state.
+        Container previous = player.openContainer;
+        EntityClientPlayerMP owner = player;
+        boolean attached = false;
+        try {
+            owner.openContainer = incoming;
+            if (machine() && !ordinarySlots && port.kind() == StoragePort.Kind.OUTPUT) candidate.initGui();
+            if (owner != player || owner != mc.thePlayer || mc.currentScreen != null || !displayed
+                || owner.openContainer != incoming || candidate.inventorySlots != incoming) return false;
+            screen = candidate;
+            attached = true;
+            return true;
+        } finally {
+            if (!attached && owner.openContainer == incoming) owner.openContainer = previous;
+        }
+    }
+
+    private boolean expectedScreen(GuiContainer candidate, Container incoming) {
+        if (vanilla != null) {
+            if (candidate.getClass() != GuiChest.class || incoming.getClass() != ContainerChest.class) return false;
+            IInventory inventory = ((ContainerChest) incoming).getLowerChestInventory();
+            return inventory != null && vanilla.opening().awaitingWindow(inventory.getSizeInventory())
+                && validLayout(incoming, inventory, player.inventory, incoming.inventorySlots.size());
+        }
+        if (terminal != null) return terminal.matches(player, candidate, source, port);
+        if (machine()) return MachineStorageWindow.acceptsScreen(candidate, source, player, port);
+        return port.kind() == StoragePort.Kind.LOCAL_CHEST && GUI.equals(candidate.getClass().getName())
+            && validLayout(incoming, source, player.inventory, incoming.inventorySlots.size());
+    }
+
+    @Override
+    public GuiContainer inventoryReceiver() {
+        Minecraft mc = client();
+        if (terminal == null || screen == null || restore || !displayed || player == null || mc.thePlayer != player
+            || mc.currentScreen != null || mc.theWorld != player.worldObj || player.openContainer != screen.inventorySlots
+            || player.openContainer.windowId <= 0 || player.openContainer.windowId > 100
+            || initialId > 0 && player.openContainer.windowId != initialId
+            || !access.port(target).filter(port::equals).isPresent()
+            || source != null && loaded(mc, target.position()) != source
+            || !terminal.matches(player, screen, source, port)) return null;
+        return screen;
+    }
+
     @Override
     public ChestOpenSequence chestOpening() {
         return vanilla == null ? null : vanilla.opening();
@@ -314,12 +383,11 @@ final class StorageWindowTransport implements WindowTransport {
     public boolean captureChestWindow(int id) {
         Minecraft mc = client();
         if (vanilla == null || !displayed || restore || player != mc.thePlayer || player == null
-            || mc.currentScreen == null || mc.currentScreen.getClass() != GuiChest.class
+            || mc.currentScreen != null || screen == null || screen.getClass() != GuiChest.class
             || player.openContainer == null || player.openContainer.getClass() != ContainerChest.class
-            || player.openContainer.windowId != id || ((GuiChest)mc.currentScreen).inventorySlots != player.openContainer
-            || screen != null && screen != mc.currentScreen || loaded(mc, target.position()) != source
+            || player.openContainer.windowId != id || screen.inventorySlots != player.openContainer
+            || loaded(mc, target.position()) != source
             || !access.port(target).filter(port::equals).isPresent()) return false;
-        screen = (GuiChest)mc.currentScreen;
         return true;
     }
 
@@ -340,15 +408,9 @@ final class StorageWindowTransport implements WindowTransport {
                     player.openContainer.getClass()
                         .getName())))
             return Optional.empty();
-        if (screen == null) {
-            if (!(mc.currentScreen instanceof GuiContainer)
-                || (!ordinarySlots && port.kind() == StoragePort.Kind.LOCAL_CHEST && !GUI.equals(
-                    mc.currentScreen.getClass()
-                        .getName()))
-                || ((GuiContainer) mc.currentScreen).inventorySlots != player.openContainer) return Optional.empty();
-            screen = (GuiContainer) mc.currentScreen;
-        }
+        if (screen == null || mc.currentScreen != null) return Optional.empty();
         if (!current(id)) return Optional.empty();
+        initialId = id;
         BlockPos3 actual = source == null ? target.position()
             : new BlockPos3(source.xCoord, source.yCoord, source.zCoord);
         if (vanilla != null) actual = vanilla.opening().returnedPosition();
@@ -519,14 +581,12 @@ final class StorageWindowTransport implements WindowTransport {
     @Override
     public boolean enterSilentMode(int id, TargetRef target) {
         Minecraft mc = client();
-        if (silent || !matches(id, target) || mc.currentScreen != screen || player.inventory.getItemStack() != null) {
+        if (silent || !matches(id, target) || mc.currentScreen != null || player.inventory.getItemStack() != null) {
             return false;
         }
-        // Do not call onGuiClosed on an active container. Keep the exact GUI for safe handback.
+        // Display was withheld at arrival. Only now can gated transactions use this container.
         silent = true;
-        mc.currentScreen = null;
-        mc.setIngameFocus();
-        return mc.currentScreen == null && current(id);
+        return true;
     }
 
     short click(int id, int index, int button, int mode) {
@@ -589,7 +649,7 @@ final class StorageWindowTransport implements WindowTransport {
 
     @Override
     public void release() {
-        if (silent) restore = true;
+        if (screen != null) restore = true;
         else clear();
     }
 
@@ -597,7 +657,8 @@ final class StorageWindowTransport implements WindowTransport {
     public void tick() {
         if (!restore) return;
         Minecraft mc = client();
-        if (player != mc.thePlayer || player.openContainer != screen.inventorySlots || player.worldObj != mc.theWorld) {
+        if (player != mc.thePlayer || player.openContainer != screen.inventorySlots || player.worldObj != mc.theWorld
+            || initialId > 0 && player.openContainer.windowId != initialId) {
             clear();
         } else if (mc.currentScreen == null) {
             GuiContainer previous = screen;

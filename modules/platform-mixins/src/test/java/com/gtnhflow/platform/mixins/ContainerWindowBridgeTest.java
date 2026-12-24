@@ -5,6 +5,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.item.Item;
@@ -25,10 +27,81 @@ import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
 import com.gtnhflow.api.internal.hook.WindowItemCounts;
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 
 final class ContainerWindowBridgeTest {
+
+    private static GuiContainer screen(Container container) {
+        return new GuiContainer(container) {
+            @Override protected void drawGuiContainerBackgroundLayer(float partial, int x, int y) {
+                Assertions.fail("The hidden candidate must never draw");
+            }
+        };
+    }
+
+    @Test
+    void onlyTheExpectedCandidateCanCancelTheInitialScreenWrite() {
+        GuiContainer incoming = screen(new StubContainer(0));
+        GuiContainer manual = screen(new StubContainer(4));
+        StubContainer player = new StubContainer(0);
+        List<GuiContainer> held = new ArrayList<>();
+        WindowPresentation<GuiContainer> screens = new WindowPresentation<GuiContainer>() {
+            @Override public boolean hold(GuiContainer candidate) {
+                if (candidate != incoming) return false;
+                held.add(candidate);
+                return true;
+            }
+            @Override public GuiContainer inventoryReceiver() { return held.isEmpty() ? null : held.get(0); }
+        };
+        PlatformMixinHookBinding live = new PlatformMixinHookBinding(e -> Assertions.fail(e.reasonCode()), screens);
+        try {
+            live.bindContainerHook(new RecordingContainerHook(ContainerHookDecision.PASS_THROUGH));
+            Assertions.assertFalse(ContainerWindowBridge.beforeScreenChange(null, incoming, player, player, 1));
+            live.bindContainerHook(new RecordingContainerHook(ContainerHookDecision.HOLD_FOR_SYNC));
+            Assertions.assertFalse(ContainerWindowBridge.beforeScreenChange(null, manual, player, player, 2));
+            Assertions.assertFalse(ContainerWindowBridge.beforeScreenChange(new GuiScreen(), incoming, player, player, 3));
+            Assertions.assertTrue(held.isEmpty());
+            Assertions.assertTrue(ContainerWindowBridge.beforeScreenChange(null, incoming, player, player, 4));
+            Assertions.assertSame(incoming, held.get(0));
+            Assertions.assertEquals(0, incoming.inventorySlots.windowId);
+            incoming.inventorySlots.windowId = 7;
+            Assertions.assertSame(incoming, ContainerWindowBridge.inventoryReceiver(null));
+            Assertions.assertSame(manual, ContainerWindowBridge.inventoryReceiver(manual));
+        } finally {
+            live.unbindAll();
+        }
+        Assertions.assertNull(ContainerWindowBridge.inventoryReceiver(null));
+        Assertions.assertFalse(ContainerWindowBridge.beforeScreenChange(null, incoming, player, player, 5));
+    }
+
+    @Test
+    void rebindingOrAttachmentFailureLeavesTheIncomingGuiAlone() {
+        List<DiagnosticsEvent> errors = new ArrayList<>();
+        WindowPresentation<GuiContainer> broken = new WindowPresentation<GuiContainer>() {
+            @Override public boolean hold(GuiContainer candidate) { throw new IllegalStateException(); }
+            @Override public GuiContainer inventoryReceiver() { throw new IllegalStateException(); }
+        };
+        PlatformMixinHookBinding live = new PlatformMixinHookBinding(errors::add, broken);
+        GuiContainer candidate = screen(new StubContainer(0));
+        try {
+            live.bindContainerHook(new RecordingContainerHook(ContainerHookDecision.HOLD_FOR_SYNC) {
+                @Override public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
+                    live.unbindAll();
+                    return ContainerHookDecision.HOLD_FOR_SYNC;
+                }
+            });
+            Assertions.assertFalse(ContainerWindowBridge.beforeScreenChange(null, candidate, null, null, 1));
+            Assertions.assertTrue(errors.isEmpty());
+            live.bindContainerHook(new RecordingContainerHook(ContainerHookDecision.HOLD_FOR_SYNC));
+            Assertions.assertFalse(ContainerWindowBridge.beforeScreenChange(null, candidate, null, null, 2));
+            Assertions.assertNull(ContainerWindowBridge.inventoryReceiver(null));
+            Assertions.assertEquals(2, errors.size());
+        } finally {
+            live.unbindAll();
+        }
+    }
 
     private final HookBindingSlot slot = new HookBindingSlot();
     private final PlatformMixinHookBinding binding = new PlatformMixinHookBinding(

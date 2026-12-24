@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.publicapi.diagnostics.PlayerFieldState;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
@@ -25,6 +26,7 @@ import com.gtnhflow.platform.motor.nav.Rotation;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.Slot;
@@ -73,6 +75,10 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     }
 
     @Override public Optional<BlockTransferTransport> blockTransfers() { return Optional.ofNullable(blocks); }
+
+    public WindowPresentation<GuiContainer> windowPresentation() {
+        return windows;
+    }
 
     @Override public boolean supportsProtocolAdapter(String id) {
         return blocks != null && (blocks.supports(id)

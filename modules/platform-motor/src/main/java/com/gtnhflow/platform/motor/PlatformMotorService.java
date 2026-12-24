@@ -247,6 +247,12 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     }
 
     @Override
+    public void onItemUseObserved(long time) {
+        requireClientThread();
+        deliverApplied(applied.competingAction());
+    }
+
+    @Override
     public void onWindowInitialized(int id, int type, int slots, long now) {
         requireClientThread();
         applied.windowInitialized(id, type, slots, now);
@@ -326,7 +332,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         observations.display(event);
         // A player opening the inventory takes the controls, not ownership of a navigation task.
         leaseController.yieldForPlayerInput();
-        if (applied.deferDisplay(event)) return ContainerHookDecision.PASS_THROUGH;
+        if (applied.deferDisplay(event)) return ContainerHookDecision.HOLD_FOR_SYNC;
         List<MotorExecutionReport> reports = new ArrayList<MotorExecutionReport>(1);
         ContainerHookDecision decision = atomicCoordinator.onWindowOpen(event, reports);
         applied.releaseIfIdle();

@@ -35,6 +35,9 @@ public interface ContainerWindowHook {
 
     default void onBlockUseObserved(BlockPos3 position, int face, long monotonicNanos) {}
 
+    /** An additional use of a held item can open its own screen without a block position. */
+    default void onItemUseObserved(long monotonicNanos) {}
+
     default void onWindowIdObserved(int windowId, int windowType, int containerSlots, long monotonicNanos) {}
 
     default void onWindowItemsObserved(int windowId, WindowItemCounts counts, long monotonicNanos) {}

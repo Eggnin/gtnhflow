@@ -721,7 +721,7 @@ final class SingleMachineFlowTest {
     private void arrive(BlockPos3 pos) {
         client.window = 9;
         assertEquals(
-            ContainerHookDecision.PASS_THROUGH,
+            ContainerHookDecision.HOLD_FOR_SYNC,
             motor.onWindowOpen(new ContainerWindowEvent(9, TYPE, null, now)));
         motor.onWindowContentsApplied(9, 38, now);
         motor.onCursorApplied(true, now);

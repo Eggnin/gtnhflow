@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.inventory.Container;
 import net.minecraft.inventory.ICrafting;
 import net.minecraft.item.ItemStack;
@@ -26,6 +27,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.WindowPresentation;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.id.DimensionId;
@@ -73,7 +75,7 @@ final class VanillaStorageRouteTest {
             new NioDiagnosticsFileSystem(),
             clock,
             DiagnosticsHealthListener.noop());
-        platform = new ClientPlatform(clock, game, game, logs);
+        platform = new ClientPlatform(clock, game, game, logs, game);
         plugin = StorageWiring.register(platform);
         platform.join(new WorldKey(WorldKey.Mode.SINGLEPLAYER, "vanilla", "player"), DIM, "world");
         LocalStorageCommand command = StorageWiring.command(platform, game, clock, plugin);
@@ -121,7 +123,10 @@ final class VanillaStorageRouteTest {
     }
 
     private void open(int id, int type, int size, boolean echo) {
-        platform.motor.onWindowOpen(new ContainerWindowEvent(0, SimulatedClient.TYPE, null, now));
+        assertTrue(ContainerWindowBridge.beforeScreenChange(null, game.screen, null, null, now));
+        assertTrue(game.staged);
+        assertFalse(game.verified);
+        assertEquals(0, game.chest.windowId);
         game.openChest(7, game.sourceSlot);
         ContainerWindowBridge.onOpenWindow(new S2DPacketOpenWindow(id, type, "identical", size, false), now);
         game.chest.addCraftingToCrafters(new ICrafting() {
@@ -153,7 +158,7 @@ final class VanillaStorageRouteTest {
     }
 
     private void assertUntouched() {
-        assertFalse(game.hidden);
+        assertFalse(game.verified);
         assertTrue(game.clicks.isEmpty());
         assertEquals(0, game.closes);
         assertEquals(0, plugin.delivered());
@@ -182,7 +187,7 @@ final class VanillaStorageRouteTest {
             platform.motor.onBlockActionApplied(game.partner, game.blockId, 1, 1, now);
         }
         tick(false);
-        assertTrue(game.hidden);
+        assertTrue(game.verified);
         assertTrue(game.clicks.isEmpty());
         for (int i = 0; i < 5 && game.clicks.isEmpty(); i++) tick(true);
         assertEquals(Collections.singletonList(game.sourceSlot), game.clicks);
@@ -227,7 +232,7 @@ final class VanillaStorageRouteTest {
         strings = { "wrong-id", "wrong-type", "wrong-size", "wrong-chest", "wrong-face", "wrong-kind", "wrong-users",
             "duplicate", "no-echo", "lid-only", "no-lid", "manual-use", "changed-window", "stale", "pause",
             "wrong-order", "closed", "nearby-other", "hotbar-change" })
-    void incompleteOrCompetingRepliesNeverClickHideOrClose(String fault) {
+    void incompleteOrCompetingRepliesNeverAuthorizeClickOrClose(String fault) {
         start(false, false);
         open(
             "wrong-id".equals(fault) ? 8 : 7,
@@ -266,10 +271,51 @@ final class VanillaStorageRouteTest {
         assertEquals(1, game.opens);
     }
 
-    private final class Game extends SimulatedClient implements WindowTransport {
+    @Test
+    void expiredOrRevokedOpeningDoesNotSwallowALatePlayerScreen() {
+        start(false, false);
+        now += 5_000_000_000L;
+        assertFalse(ContainerWindowBridge.beforeScreenChange(null, game.screen, null, null, now));
+        assertFalse(game.staged);
+        assertUntouched();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { true, false })
+    void competingUseBeforeTheWindowArrivesLeavesThePlayerInControl(boolean heldItem) {
+        start(false, false);
+        if (heldItem) ContainerWindowBridge
+            .onOutgoingPacket(new C08PacketPlayerBlockPlacement(-1, -1, -1, 255, null, 0, 0, 0), now);
+        else platform.motor.onBlockUseObserved(SimulatedClient.OTHER, game.side.ordinal(), now);
+        assertFalse(ContainerWindowBridge.beforeScreenChange(null, game.screen, null, null, now));
+        assertFalse(game.staged);
+        assertUntouched();
+    }
+
+    private final class Game extends SimulatedClient implements WindowTransport, WindowPresentation<GuiContainer> {
+
+        private final GuiContainer screen = new GuiContainer(chest) {
+
+            @Override
+            protected void drawGuiContainerBackgroundLayer(float partial, int x, int y) {
+                fail("the inventory should remain offscreen");
+            }
+        };
+        private boolean staged;
+
+        @Override
+        public boolean hold(GuiContainer candidate) {
+            staged = candidate == screen && candidate.inventorySlots == chest && !verified;
+            return staged;
+        }
+
+        @Override
+        public GuiContainer inventoryReceiver() {
+            return null;
+        }
 
         private BlockFace side;
-        private boolean sending, hidden;
+        private boolean sending, verified;
         private ChestOpenSequence opening;
         private final BlockPos3 partner;
         private final int sourceSlot;
@@ -322,7 +368,7 @@ final class VanillaStorageRouteTest {
 
         @Override
         public boolean supports(ActionKind kind, TargetRef ref, Map<String, String> params) {
-            return kind == ActionKind.OPEN_CONTAINER ? "CHEST".equals(params.get("storagePort")) : hidden;
+            return kind == ActionKind.OPEN_CONTAINER ? "CHEST".equals(params.get("storagePort")) : verified;
         }
 
         @Override
@@ -368,13 +414,14 @@ final class VanillaStorageRouteTest {
 
         @Override
         public boolean enterSilentMode(int id, TargetRef ref) {
-            hidden = matches(id, ref);
-            return hidden;
+            verified = staged && matches(id, ref);
+            return verified;
         }
 
         @Override
         public void release() {
-            hidden = false;
+            staged = false;
+            verified = false;
             opening = null;
         }
 
