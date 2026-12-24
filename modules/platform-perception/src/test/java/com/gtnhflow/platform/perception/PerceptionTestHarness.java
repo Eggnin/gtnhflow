@@ -85,6 +85,9 @@ final class PerceptionTestHarness {
     static final class FakeWorldProbeAccess implements WorldProbeAccess {
 
         BlockPos3 playerPos = new BlockPos3(0, 64, 0);
+        long heldToken;
+
+        @Override public long heldTerminalToken() { return heldToken; }
         BlockPos3 crosshairPos;
         final Set<String> loadedChunks = new LinkedHashSet<String>();
         final Map<String, PhysicalBlockInfo> blocks = new LinkedHashMap<String, PhysicalBlockInfo>();

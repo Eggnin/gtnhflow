@@ -20,6 +20,7 @@ import com.gtnhflow.platform.motor.MotorPlayerController;
 import com.gtnhflow.platform.motor.MotorWorldTopology;
 import com.gtnhflow.platform.motor.container.WindowLayout;
 import com.gtnhflow.platform.motor.container.WindowTransport;
+import com.gtnhflow.platform.motor.container.BlockTransferTransport;
 import com.gtnhflow.platform.motor.nav.Rotation;
 
 import net.minecraft.client.Minecraft;
@@ -53,7 +54,8 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
         new EnumMap<SimulatedInput, Boolean>(SimulatedInput.class);
 
     private final Function<ItemStack, Optional<ItemKey>> itemIdentity;
-    private final IronChestTransport windows;
+    private final StorageWindowTransport windows;
+    private final NativeBlockTransfers blocks;
 
     public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity) {
         this(itemIdentity, false);
@@ -61,7 +63,15 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
 
     public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity, boolean localWindows) {
         this.itemIdentity = Objects.requireNonNull(itemIdentity, "itemIdentity");
-        windows = localWindows ? new IronChestTransport() : null;
+        blocks = localWindows ? new NativeBlockTransfers(itemIdentity) : null;
+        windows = localWindows ? new StorageWindowTransport(blocks,itemIdentity) : null;
+    }
+
+    @Override public Optional<BlockTransferTransport> blockTransfers() { return Optional.ofNullable(blocks); }
+
+    @Override public boolean supportsProtocolAdapter(String id) {
+        return blocks != null && (blocks.supports(id)
+            || Ae2TerminalProtocolAdapter.ADAPTER_ID.equals(id) && StorageWindowTransport.terminalEnabled());
     }
 
     @Override
@@ -257,7 +267,8 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
         if (p == null || p.openContainer == null) {
             return "";
         }
-        return p.openContainer.getClass().getName();
+        String raw = p.openContainer.getClass().getName();
+        return windows == null ? raw : windows.verifiedType(raw);
     }
 
     @Override
@@ -272,7 +283,8 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
         List<SlotSnapshot> out = new ArrayList<SlotSnapshot>(slots.size());
         for (int i = 0; i < slots.size(); i++) {
             Slot slot = slots.get(i);
-            if (slot == null || slot.inventory == p.inventory) {
+            if (slot == null || slot.inventory == p.inventory || windows != null && windows.machine()
+                && MachineStorageWindow.playerSlot(slot,p.inventory)) {
                 continue;
             }
             if (VisibleWindowSource.TYPE.equals(container.getClass().getName()) && ModularWindowLayout.playerSlot(slot)) {
@@ -286,6 +298,19 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     @Override
     public int playerWindowSlot(int windowId, int inventoryIndex) {
         EntityPlayerSP player = mc().thePlayer;
+        if (windows != null && windows.machine() && player != null && player.openContainer != null
+            && player.openContainer.windowId == windowId) {
+            int number = -1;
+            for (Object obj : player.openContainer.inventorySlots) {
+                if (!(obj instanceof Slot)) return -1;
+                Slot slot = (Slot)obj;
+                if (slot.getSlotIndex() == inventoryIndex && MachineStorageWindow.playerSlot(slot, player.inventory)) {
+                    if (number >= 0) return -1;
+                    number = slot.slotNumber;
+                }
+            }
+            return number;
+        }
         return player == null ? -1 : playerWindowSlot(player.openContainer, player.inventory, windowId, inventoryIndex);
     }
 
@@ -318,6 +343,7 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
 
     @Override
     public Map<Integer, Integer> backingSlots(int windowId, TargetRef target) {
+        if (windows != null && windows.machine() && windows.matches(windowId,target)) return windows.backingSlots();
         EntityPlayerSP player = mc().thePlayer;
         if (player == null || player.openContainer == null || player.openContainer.windowId != windowId
             || !supportsProtocolAdapter(ModularUiProtocolAdapter.ADAPTER_ID)) return Collections.emptyMap();
@@ -378,7 +404,7 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
 
     @Override
     public Optional<DirectStorageSnapshot> readDirectBlockStorage(BlockPos3 position) {
-        return Optional.empty();
+        return blocks == null ? Optional.empty() : blocks.read(position);
     }
 
     private static UnsupportedOperationException unverified() {
@@ -421,13 +447,25 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
     @Override
     public String sendCustomProtocolTransfer(
         String adapterId, int windowId, TargetRef targetRef, Map<String, String> parameters) {
+        if (windows != null && Ae2TerminalProtocolAdapter.ADAPTER_ID.equals(adapterId)
+            && "FILL_CARRIER".equals(parameters.get("operationDirection"))) {
+            windows.fillCarrier(windowId,targetRef,parameters);
+            return "await-server-fill";
+        }
+        if (windows != null && Ae2TerminalProtocolAdapter.ADAPTER_ID.equals(adapterId)
+            && "TAKE_SINGLE".equals(parameters.get("operationDirection"))) {
+            windows.takeOne(windowId,targetRef,
+                com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator.parseItemKey(parameters));
+            return "await-server-hand";
+        }
         throw unverified();
     }
 
     @Override
     public void sendDirectBlockInteraction(
         String adapterId, BlockPos3 position, BlockFace face, Map<String, String> parameters) {
-        throw unverified();
+        if (blocks == null) throw unverified();
+        blocks.send(adapterId, position, face, parameters);
     }
 
     private void attachMovementWrapperIfNeeded() {

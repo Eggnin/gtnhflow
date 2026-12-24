@@ -104,6 +104,18 @@ public final class ContainerWindowBridge {
         });
     }
 
+    public static void afterInventorySlot(S2FPacketSetSlot packet, long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> {
+            int id = packet.func_149175_c();
+            int slot = packet.func_149173_d();
+            return hook -> hook.onInventorySlotApplied(id, slot, now);
+        });
+    }
+
+    public static void afterNativeHand(long now) {
+        MixinHookGateway.activeSlot().dispatchObservation(() -> hook -> hook.onNativeHandApplied(now));
+    }
+
     /**
      * Display is notification-only. S2D stamps the server ID after displayGuiScreen returns and supplies
      * no block coordinates. An unverified player GUI must never be cancelled or replace openContainer here.

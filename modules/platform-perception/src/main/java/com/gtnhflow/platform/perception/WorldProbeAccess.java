@@ -4,6 +4,9 @@ import java.util.Optional;
 
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.perception.CarrierFill;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
 
 /**
@@ -17,6 +20,20 @@ public interface WorldProbeAccess {
 
     /** Release any in-progress client decoding when leaving or switching a session. */
     default void discardInventorySamples() {}
+
+    default Optional<StoragePort> storagePort(DimensionId dimension, BlockPos3 pos, String endpoint) {
+        return Optional.empty();
+    }
+
+    default long heldTerminalToken() { return 0L; }
+    default int cursorStackLimit(com.gtnhflow.api.publicapi.model.ItemKey key) { return 0; }
+    default Optional<CarrierFill> selectedCarrier(FluidKey fluid) { return Optional.empty(); }
+    default Optional<CarrierFill> carrierAt(FluidKey fluid,int slot) {
+        return selectedCarrier(fluid).filter(value -> slot == -1 || slot == value.slot());
+    }
+
+    /** Force a current main-thread copy of already synchronized fields, never a network request. */
+    default void sampleDirectStorage(WorldPerceptionService service, BlockPos3 position) {}
 
     Optional<BlockPos3> playerPosition();
 

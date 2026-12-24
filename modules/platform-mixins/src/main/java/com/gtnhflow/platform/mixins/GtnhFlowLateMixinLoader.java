@@ -37,8 +37,24 @@ public final class GtnhFlowLateMixinLoader implements ILateMixinLoader {
     public List<String> getMixins(Set<String> loadedMods) {
         // UniMixins asks for this list before adding all optional mod jars to LaunchClassLoader.
         // Use the FML metadata already available at CONSTRUCTING, never load a WAILA class here.
-        return selectMixins(loadedMods, FMLLaunchHandler.side() == Side.CLIENT,
-            () -> Loader.instance().getIndexedModList().get(WAILA_MOD_ID).getVersion());
+        boolean client = FMLLaunchHandler.side() == Side.CLIENT;
+        List<String> mixins = new java.util.ArrayList<>(selectMixins(loadedMods, client,
+            () -> Loader.instance().getIndexedModList().get(WAILA_MOD_ID).getVersion()));
+        mixins.addAll(selectTerminal(loadedMods, client,
+            () -> Loader.instance().getIndexedModList().get("appliedenergistics2").getVersion()));
+        return mixins;
+    }
+
+    static List<String> selectTerminal(Set<String> loadedMods, boolean client, Supplier<String> version) {
+        if (client && loadedMods != null && loadedMods.contains("appliedenergistics2")) {
+            try {
+                if ("rv3-beta-1104-GTNH".equals(version.get())) return Collections.singletonList("storage.MixinInventoryAction");
+                else PlatformMixinHookBinding.warn("MIXIN_TERMINAL_VERSION 终端回执协议版本未验证");
+            } catch (RuntimeException | LinkageError unavailable) {
+                PlatformMixinHookBinding.warn("MIXIN_TERMINAL_METADATA 无法核实终端回执协议");
+            }
+        }
+        return Collections.emptyList();
     }
 
     static List<String> selectMixins(Set<String> loadedMods, boolean clientSide, Supplier<String> version) {

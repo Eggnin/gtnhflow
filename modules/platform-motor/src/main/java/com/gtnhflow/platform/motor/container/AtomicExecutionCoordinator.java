@@ -119,6 +119,12 @@ public final class AtomicExecutionCoordinator {
         return windowVerifier.activeSession().filter(ContainerSessionState::isBaselineSynced);
     }
 
+    void amendMappedSlot(ContainerSessionState state, List<SlotSnapshot> contents, long now) {
+        if (now <= clock.monotonicNanos() && pendingOperation == null && verifiedBaseline().orElse(null) == state) {
+            state.updateBaseline(contents,state.playerSlots(),state.cursorSlot(),now,clock.clientTick());
+        }
+    }
+
     public Optional<VerifiedWindow> verifiedWindow(ContainerSessionId window) {
         ContainerSessionState session = windowVerifier.activeSession().orElse(null);
         if (pendingOperation != null || session == null || !session.isOwnedByMotor() || !session.isBaselineSynced()
@@ -148,7 +154,9 @@ public final class AtomicExecutionCoordinator {
             String direction = request.parameters().getOrDefault(MotorParameterKeys.OPERATION_DIRECTION,
                 MotorParameterKeys.DIR_WITHDRAW);
             boolean insert = request.actionKind() == ActionKind.CONTAINER_CLICK
-                ? MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction)
+                ? MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction) || StorageSlotOperation.handled(direction)
+                    && !(MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction)
+                        && playerController.windowTransport().filter(WindowTransport::networkWindow).isPresent())
                 : MotorParameterKeys.DIR_DEPOSIT.equalsIgnoreCase(direction)
                     || MotorParameterKeys.DIR_DIRECT_INSERT.equalsIgnoreCase(direction);
             AccessCapability required = insert ? AccessCapability.INSERT : AccessCapability.EXTRACT;
@@ -180,6 +188,10 @@ public final class AtomicExecutionCoordinator {
         ActionKind kind = request.kind;
         if ((kind == ActionKind.OPEN_CONTAINER || kind == ActionKind.CLOSE_CONTAINER
             || kind == ActionKind.CONTAINER_CLICK) && !supportsWindow(request)) {
+            if (kind == ActionKind.OPEN_CONTAINER && "CHEST".equals(request.parameters.get("storagePort"))) {
+                return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
+                    "无法核实原版窗口对应的箱子坐标，已停止自动开箱", null);
+            }
             return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
                 "尚未验证窗口目标、初始同步与交易号，已禁止自动开窗和点击", null);
         }
@@ -449,9 +461,12 @@ public final class AtomicExecutionCoordinator {
                 "确认后快照不完整，等待完整同步", op.command, session.windowId());
             return null;
         }
-        SlotDeltaVerifier.VerificationResult result = slotDeltaVerifier.verifyContainerClick(
-            op.transferExpectation, op.beforeContainerSlots, container, op.beforePlayerSlots, player,
-            op.beforeCursor, cursor, op.awaitingResyncAfterS32Reject);
+        SlotDeltaVerifier.VerificationResult result = StorageSlotOperation.handled(op.transferExpectation.direction())
+            ? StorageSlotOperation.verify(op.transferExpectation, op.beforeContainerSlots, container, op.beforePlayerSlots,
+                player, op.beforeCursor, cursor, op.awaitingResyncAfterS32Reject, op.internalBefore,
+                playerController.windowTransport().get().internalCount(op.transferExpectation.expectedItem().get()))
+            : slotDeltaVerifier.verifyContainerClick(op.transferExpectation, op.beforeContainerSlots, container,
+                op.beforePlayerSlots, player, op.beforeCursor, cursor, op.awaitingResyncAfterS32Reject);
         if (result.state() == ActionOutcomeState.PENDING) {
             return null;
         }
@@ -515,9 +530,40 @@ public final class AtomicExecutionCoordinator {
             "已核对窗口身份和初始同步", 1L, false, containerSlots, playerSlots, cursorSlot, receivedAtMonotonicNanos);
     }
 
-    /**
-     * Type B custom protocol update callback (AE2 / MUI / NEI) (M02).
-     */
+    /** Native single-item retrieval is not predicted locally. Only the server hand callback
+     * can settle it. The subsequent placement still needs a separate, numbered transaction. */
+    private static boolean nativeHand(Map<String,String> parameters) {
+        String direction = parameters.get(MotorParameterKeys.OPERATION_DIRECTION);
+        return "TAKE_SINGLE".equals(direction) || "FILL_CARRIER".equals(direction);
+    }
+
+    public MotorExecutionReport onNativeHandApplied(long now) {
+        PendingAtomicOperation op = pendingOperation;
+        if (op == null || op.protocolType != ProtocolChannelType.CUSTOM_PACKET_ADAPTER
+            || !nativeHand(op.command.parameters)
+            || !acceptTime(now)) return null;
+        MotorExecutionReport expired = onClientTick(clock.monotonicNanos());
+        if (expired != null) return expired;
+        ContainerSessionState session = windowVerifier.activeSession().orElse(null);
+        boolean filling = "FILL_CARRIER".equals(op.command.parameters.get(MotorParameterKeys.OPERATION_DIRECTION));
+        ItemKey key = parseItemKey(op.command.parameters);
+        SlotSnapshot cursor = playerController.readCursorSlot();
+        List<SlotSnapshot> player = playerController.readPlayerInventorySlots();
+        List<SlotSnapshot> container = playerController.readContainerSlots(op.boundWindowId);
+        if (session == null || !session.sessionId().equals(op.boundContainerSessionId)
+            || !playerController.windowTransport().filter(WindowTransport::networkWindow).isPresent()
+            || !playerController.windowTransport().get().matches(op.boundWindowId, op.command.target)
+            || !matchesStack(cursor,key,filling ? 1 : op.beforeCursor.count() + 1)
+            || !SlotDeltaVerifier.sameSlots(op.beforePlayerSlots,player)
+            || !SlotDeltaVerifier.sameSlots(op.beforeContainerSlots,container)) {
+            return onEmergencyOrTakeover(MotorReasonCodes.CURSOR_MISMATCH);
+        }
+        session.updateBaseline(container, player, cursor, now, clock.clientTick());
+        session.confirmPickup(cursor,-1);
+        return settlePendingWithSnapshots(ActionOutcomeState.CONFIRMED, MotorReasonCodes.CUSTOM_PROTOCOL_CONFIRMED,
+            "终端已确认一件进入临时持物位，尚未入包", filling ? 1000L : 1L, false, container, player, cursor, now);
+    }
+
     public MotorExecutionReport onCustomProtocolUpdate(
         String adapterId,
         int windowId,
@@ -528,6 +574,7 @@ public final class AtomicExecutionCoordinator {
         long receivedAtMonotonicNanos) {
         if (pendingOperation == null
             || pendingOperation.protocolType != ProtocolChannelType.CUSTOM_PACKET_ADAPTER
+            || nativeHand(pendingOperation.command.parameters)
             || !pendingOperation.adapterId.equals(adapterId)) {
             return null;
         }
@@ -611,6 +658,11 @@ public final class AtomicExecutionCoordinator {
         if (expired != null) {
             return expired;
         }
+        return verifyDirect(afterStorage, afterPlayerSlots, receivedAtMonotonicNanos);
+    }
+
+    private MotorExecutionReport verifyDirect(MotorPlayerController.DirectStorageSnapshot afterStorage,
+        List<SlotSnapshot> afterPlayerSlots, long receivedAtMonotonicNanos) {
         if (!acceptTime(receivedAtMonotonicNanos) || afterStorage == null
             || !SlotDeltaVerifier.completeInventory(afterPlayerSlots)
             || !SlotDeltaVerifier.sameLayout(pendingOperation.beforeContainerSlots, afterStorage.itemSlots())) {
@@ -666,9 +718,41 @@ public final class AtomicExecutionCoordinator {
             receivedAtMonotonicNanos);
     }
 
-    /**
-     * Checks pending receipt / resync timeouts on the client main thread.
-     */
+    /** A full player window update also carries slots 9..44, including the hotbar. */
+    public void onInventoryContentsApplied(int id, int count, long now) {
+        PendingAtomicOperation op = pendingOperation;
+        if (id != 0 || count < 45 || op == null || op.protocolType != ProtocolChannelType.DIRECT_BLOCK_INTERACTION
+            || !acceptTime(now)) return;
+        op.appliedSlots.clear();
+        for (SlotSnapshot slot : playerController.readPlayerInventorySlots()) {
+            if (slot.slotIndex() >= 0 && slot.slotIndex() < 36) op.appliedSlots.put(slot.slotIndex(), slot);
+        }
+    }
+
+    /** Record only actual writes into the player's main inventory, never a local prediction. */
+    public void onInventorySlotApplied(int id, int slot, long now) {
+        PendingAtomicOperation op = pendingOperation;
+        if (op == null || id != 0 || op.protocolType != ProtocolChannelType.DIRECT_BLOCK_INTERACTION
+            || slot < 9 || slot > 44 || !acceptTime(now)) return;
+        int index = slot >= 36 ? slot - 36 : slot;
+        for (SlotSnapshot observed : playerController.readPlayerInventorySlots()) {
+            if (observed.slotIndex() == index) op.appliedSlots.put(index, observed);
+        }
+    }
+
+    private MotorExecutionReport pollDirect(PendingAtomicOperation op, long now) {
+        BlockTransferTransport live = playerController.blockTransfers().orElse(null);
+        if (live == null) return null;
+        if (!live.stillCurrent(op.command.target)) return onEmergencyOrTakeover("TARGET_CHANGED");
+        if (op.appliedSlots.isEmpty()) return null;
+        List<SlotSnapshot> after = playerController.readPlayerInventorySlots();
+        for (SlotSnapshot slot : after) {
+            if (!op.beforePlayerSlots.contains(slot) && !slot.equals(op.appliedSlots.get(slot.slotIndex()))) return null;
+        }
+        return verifyDirect(playerController.readDirectBlockStorage(op.command.target.position()).orElse(null), after, now);
+    }
+
+    /** Checks pending receipt / resync timeouts on the client main thread. */
     public MotorExecutionReport onClientTick(long nowMonotonicNanos) {
         if (pendingOperation == null && !windowVerifier.activeSession().isPresent()) {
             return null;
@@ -721,7 +805,8 @@ public final class AtomicExecutionCoordinator {
                 false,
                 nowMonotonicNanos);
         }
-        return null;
+        return pendingOperation.protocolType == ProtocolChannelType.DIRECT_BLOCK_INTERACTION
+            ? pollDirect(pendingOperation, nowMonotonicNanos) : null;
     }
 
     /** An armed open always has a pending operation. A confirmed window can outlive that operation. */
@@ -760,6 +845,7 @@ public final class AtomicExecutionCoordinator {
 
     public void onSessionInvalidated(String reason) {
         windowVerifier.resetForNewWorldSession();
+        playerController.blockTransfers().ifPresent(BlockTransferTransport::reset);
         pendingOperation = null;
         consumedActions.clear();
     }
@@ -799,6 +885,11 @@ public final class AtomicExecutionCoordinator {
                 Collections.singletonMap("openWindowId", String.valueOf(playerController.currentOpenWindowId())));
         }
 
+        if (portable(request)) {
+            return playerController.windowTransport().isPresent()
+                ? new MotorPrecheckResult(true, "", "已核实手持终端", Collections.emptyMap())
+                : rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,"没有已核实的手持终端传输",null);
+        }
         BlockPos3 target = request.target.position();
         MotorWorldTopology topology = playerController.captureTopologySnapshot(target, 2);
         BlockFace preferredFace = parseFace(request.parameters.get(MotorParameterKeys.INTERACT_FACE));
@@ -880,6 +971,13 @@ public final class AtomicExecutionCoordinator {
             || (place && params.containsKey(MotorParameterKeys.SOURCE_SLOT))) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "当前点击模式不能保证指定额外槽号", null);
         }
+        if (StorageSlotOperation.handled(direction)) {
+            ItemKey key = parseItemKey(params);
+            long expected = parseLong(params.get(MotorParameterKeys.EXPECTED_DELTA_UNITS), -1);
+            if (key == null || mode != 0 || !StorageSlotOperation.eligible(playerController,session,direction,
+                slot,button,key,expected)) return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "储物输入输出槽或容器状态不符",null);
+            return precheckWorldBlockAction(request);
+        }
         if (slot < 0 || (!place && !pickup && !withdraw && !half && !putBack)
             || mode != (withdraw ? 1 : 0) || button != (half || putBack ? 1 : 0)) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "无效的槽号、点击方向或点击模式", null);
@@ -950,6 +1048,26 @@ public final class AtomicExecutionCoordinator {
     }
 
     private MotorPrecheckResult precheckAtomicTransfer(AtomicCommand request) {
+        if (nativeHand(request.parameters)) {
+            MotorPrecheckResult checked = precheckWindow(request);
+            if (!checked.feasible()) return checked;
+            ItemKey item = parseItemKey(request.parameters);
+            SlotSnapshot cursor = playerController.readCursorSlot();
+            ContainerSessionState session = windowVerifier.activeSession().get();
+            boolean filling = "FILL_CARRIER".equals(request.parameters.get(MotorParameterKeys.OPERATION_DIRECTION));
+            if (item == null || !(filling ? "1000" : "1").equals(request.parameters.get(MotorParameterKeys.EXPECTED_DELTA_UNITS))
+                || !"ae2_terminal".equals(request.parameters.get(MotorParameterKeys.ADAPTER_ID))
+                || !"CUSTOM_PACKET_ADAPTER".equals(request.parameters.get(MotorParameterKeys.PROTOCOL_TYPE))
+                || !playerController.windowTransport().filter(t -> t.networkWindow()
+                    && (filling ? t.canFill(request.parameters) : t.canTakeOne(item))).isPresent()
+                || !SlotDeltaVerifier.validCursor(cursor) || cursor.count() >= 64
+                || filling && (!session.ownsCursor(cursor) || cursor.count() != 1)
+                || !filling && cursor.count() > 0 && (!session.ownsCursor(cursor) || !cursor.itemKey().filter(item::equals).isPresent())
+                || session.playerSlots().stream().noneMatch(s -> s.presence() == SlotPresence.EMPTY)) {
+                return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,"终端、临时持物或背包空格无法核实",null);
+            }
+            return precheckWorldBlockAction(request);
+        }
         if (isCursorUnsafe(playerController.readCursorSlot())) {
             return rejectPrecheck(MotorReasonCodes.CURSOR_OCCUPIED, "光标非空或未知，禁止切换目标", null);
         }
@@ -964,7 +1082,8 @@ public final class AtomicExecutionCoordinator {
         }
         if (parseItemKey(request.parameters) == null
             || parseLong(request.parameters.get(MotorParameterKeys.EXPECTED_DELTA_UNITS), -1L) <= 0
-            || request.parameters.containsKey(MotorParameterKeys.EXPECTED_FLUID_REGISTRY)
+            || (request.parameters.containsKey(MotorParameterKeys.EXPECTED_FLUID_REGISTRY)
+                && (protocol != ProtocolChannelType.DIRECT_BLOCK_INTERACTION || !playerController.blockTransfers().isPresent()))
             || !SlotDeltaVerifier.completeInventory(playerController.readPlayerInventorySlots())) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "物品、数量或背包基线不完整", null);
         }
@@ -995,14 +1114,28 @@ public final class AtomicExecutionCoordinator {
         }
         Optional<MotorPlayerController.DirectStorageSnapshot> storage =
             playerController.readDirectBlockStorage(request.target.position());
-        if (!storage.isPresent() || storage.get().itemSlots().isEmpty()
+        if (playerController.blockTransfers().isPresent()) {
+            String refusal = playerController.blockTransfers().get().refusal(request.target, request.parameters);
+            if (refusal != null) return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH, refusal, null);
+        }
+        if (!storage.isPresent() || (storage.get().itemSlots().isEmpty() && storage.get().fluidSlots().isEmpty())
             || !SlotDeltaVerifier.sameSlots(storage.get().itemSlots(), storage.get().itemSlots())) {
             return rejectPrecheck(MotorReasonCodes.WINDOW_BASELINE_NOT_SYNCED, "没有可核对的设备基线", null);
         }
         return precheckWorldBlockAction(request);
     }
 
+    private static boolean portable(AtomicCommand request) {
+        return "storage.portable".equals(request.target.resourceKey().namespace())
+            && request.target.endpointId().filter("held"::equals).isPresent();
+    }
+
     private MotorPrecheckResult precheckWorldBlockAction(AtomicCommand request) {
+        if (portable(request) && request.container.isPresent()
+            && playerController.windowTransport().filter(t -> t.networkWindow()
+                && t.matches(request.container.get().windowId(),request.target)).isPresent()) {
+            return new MotorPrecheckResult(true, "", "手持设备已核对", Collections.emptyMap());
+        }
         BlockPos3 target = request.target.position();
         MotorWorldTopology topology = playerController.captureTopologySnapshot(target, 2);
         BlockFace preferredFace = parseFace(request.parameters.get(MotorParameterKeys.INTERACT_FACE));
@@ -1048,13 +1181,13 @@ public final class AtomicExecutionCoordinator {
 
     private MotorExecutionReport dispatchOpenContainer(AtomicCommand command, long now) {
         BlockPos3 target = command.target.position();
-        MotorWorldTopology topology = playerController.captureTopologySnapshot(target, 2);
+        MotorWorldTopology topology = portable(command) ? null : playerController.captureTopologySnapshot(target, 2);
         BlockFace preferredFace = parseFace(command.parameters.get(MotorParameterKeys.INTERACT_FACE));
         double reach = playerController.effectiveReach(command.parameters);
         boolean requireLid = true;
         boolean forceSneak = parseBoolean(command.parameters.get(MotorParameterKeys.FORCE_SNEAK), false);
 
-        ReachabilityAnalyzer.ReachabilityReport reachReport = reachabilityAnalyzer.evaluateDirectInteraction(
+        ReachabilityAnalyzer.ReachabilityReport reachReport = portable(command) ? null : reachabilityAnalyzer.evaluateDirectInteraction(
             topology,
             playerController.playerFeet(),
             playerController.playerEyePosition(),
@@ -1062,7 +1195,7 @@ public final class AtomicExecutionCoordinator {
             preferredFace,
             reach,
             requireLid);
-        if (!reachReport.reachableNow() || !reachReport.selectedFace().isPresent()) {
+        if (reachReport != null && (!reachReport.reachableNow() || !reachReport.selectedFace().isPresent())) {
             return immediateReport(
                 command,
                 ActionOutcomeState.NOT_SENT,
@@ -1116,7 +1249,8 @@ public final class AtomicExecutionCoordinator {
         // Arm only after all game reads succeeded and the corresponding operation exists.
         windowVerifier.armPendingOpen(expectation);
         try {
-            playerController.sendOpenContainerRightClick(target, reachReport.selectedFace().get(), forceSneak);
+            playerController.windowTransport().ifPresent(t -> t.prepareOpen(command.target,command.parameters));
+            playerController.sendOpenContainerRightClick(target, reachReport == null ? null : reachReport.selectedFace().get(), forceSneak);
         } catch (WindowTransport.NotSent refused) {
             windowVerifier.clearPendingOpen();
             return settlePending(ActionOutcomeState.NOT_SENT, "OPEN_CANCELLED", refused.getMessage(),
@@ -1177,7 +1311,8 @@ public final class AtomicExecutionCoordinator {
             MotorParameterKeys.DIR_WITHDRAW);
         int clickSlot = MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction) && targetSlot >= 0
             ? playerController.playerWindowSlot(session.windowId(), targetSlot)
-            : slotIndex;
+            : MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction)
+                ? playerController.playerWindowSlot(session.windowId(),slotIndex) : slotIndex;
         if (clickSlot < 0 || (targetSlot >= 0 && MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction)
             && findSlot(session.containerSlots(), clickSlot) != null)) {
             return immediateReport(command, ActionOutcomeState.NOT_SENT, MotorReasonCodes.INVALID_PARAMETERS,
@@ -1215,6 +1350,9 @@ public final class AtomicExecutionCoordinator {
         session.setInFlightClickActionId(command.actionId);
 
         try {
+            if (MotorParameterKeys.DIR_RETURN_INPUT.equals(direction)) {
+                pendingOperation.internalBefore = playerController.windowTransport().get().internalCount(parseItemKey(command.parameters));
+            }
             short actionNumber = playerController.sendWindowClick(session.windowId(), clickSlot, button, clickMode);
             pendingOperation.actionNumber = actionNumber;
             pendingOperation.hasActionNumber = true;
@@ -1365,7 +1503,7 @@ public final class AtomicExecutionCoordinator {
             }
 
             Optional<MotorPlayerController.DirectStorageSnapshot> beforeStorage = playerController.readDirectBlockStorage(target);
-            if (!beforeStorage.isPresent() || beforeStorage.get().itemSlots().isEmpty()) {
+            if (!beforeStorage.isPresent() || (beforeStorage.get().itemSlots().isEmpty() && beforeStorage.get().fluidSlots().isEmpty())) {
                 return immediateReport(command, ActionOutcomeState.NOT_SENT, MotorReasonCodes.WINDOW_BASELINE_NOT_SYNCED,
                     "发送前设备基线失效", 0L, now);
             }
@@ -1390,6 +1528,8 @@ public final class AtomicExecutionCoordinator {
 
             try {
                 playerController.sendDirectBlockInteraction(adapterId, target, face, command.parameters);
+            } catch (WindowTransport.NotSent ex) {
+                return settlePending(ActionOutcomeState.NOT_SENT, "BLOCK_REFUSED", ex.getMessage(), 0L, false, clock.monotonicNanos());
             } catch (RuntimeException ex) {
                 return settlePending(
                     ActionOutcomeState.UNKNOWN,
@@ -1452,6 +1592,8 @@ public final class AtomicExecutionCoordinator {
                 session.windowId(),
                 command.target,
                 command.parameters);
+        } catch (WindowTransport.NotSent refused) {
+            return settlePending(ActionOutcomeState.NOT_SENT, "NATIVE_REFUSED", refused.getMessage(), 0L, false, clock.monotonicNanos());
         } catch (RuntimeException ex) {
             return settlePending(
                 ActionOutcomeState.UNKNOWN,
@@ -1515,6 +1657,9 @@ public final class AtomicExecutionCoordinator {
             return null;
         }
         pendingOperation = null;
+        if (op.protocolType == ProtocolChannelType.DIRECT_BLOCK_INTERACTION) {
+            playerController.blockTransfers().ifPresent(BlockTransferTransport::reset);
+        }
         if (state == ActionOutcomeState.UNKNOWN) {
             windowVerifier.invalidateActiveSession();
         }
@@ -1525,7 +1670,11 @@ public final class AtomicExecutionCoordinator {
             session.setInFlightClickActionId(null);
             if (state == ActionOutcomeState.CONFIRMED && op.transferExpectation != null
                 && op.transferExpectation.sourceSlot().isPresent() && afterCursor.count() > 0) {
-                session.confirmPickup(afterCursor, op.transferExpectation.sourceSlot().get());
+                int origin = op.transferExpectation.sourceSlot().get();
+                if (MotorParameterKeys.DIR_RETURN_INPUT.equals(op.transferExpectation.direction())) {
+                    origin = playerController.backingSlots(session.windowId(),session.targetRef()).getOrDefault(1,-1);
+                }
+                session.confirmPickup(afterCursor, origin);
             }
         }
 
@@ -1804,6 +1953,8 @@ public final class AtomicExecutionCoordinator {
         final List<SlotSnapshot> beforePlayerSlots;
         final SlotSnapshot beforeCursor;
         final List<FluidSlotSnapshot> beforeFluids;
+        final Map<Integer, SlotSnapshot> appliedSlots = new LinkedHashMap<>();
+        long internalBefore = -1;
         final long receiptDeadlineNanos;
         long lastEvidenceNanos;
         boolean accepted;

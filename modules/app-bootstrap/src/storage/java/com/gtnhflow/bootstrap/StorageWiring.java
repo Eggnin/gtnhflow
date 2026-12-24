@@ -36,6 +36,8 @@ final class StorageWiring {
             ref -> platform.runtime.storageViews()
                 .change(ref, false),
             plugin::submit,
+            plugin::fill,
+            plugin::unit,
             plugin::latest,
             plugin::delivered,
             platform.runtime.taskKernel()::resumeTask,

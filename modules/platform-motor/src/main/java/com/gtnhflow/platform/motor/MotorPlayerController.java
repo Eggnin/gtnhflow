@@ -14,6 +14,7 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.platform.motor.container.WindowLayout;
 import com.gtnhflow.platform.motor.nav.Rotation;
 import com.gtnhflow.platform.motor.container.WindowTransport;
+import com.gtnhflow.platform.motor.container.BlockTransferTransport;
 
 /**
  * Pure Java client-side player & packet dispatch SPI implemented by the MC 1.7.10 adapter in
@@ -120,6 +121,8 @@ public interface MotorPlayerController {
     default Optional<WindowTransport> windowTransport() {
         return Optional.empty();
     }
+
+    default Optional<BlockTransferTransport> blockTransfers() { return Optional.empty(); }
 
     /** Resolves a player inventory index to the actual window slot, never a display position. */
     default int playerWindowSlot(int windowId, int inventoryIndex) {

@@ -21,6 +21,17 @@ import com.gtnewhorizon.gtnhmixins.LateMixin;
 final class MixinLoaderAndConfigTest {
 
     @Test
+    void terminalReceiptRequiresThePinnedClientAndMod() {
+        Set<String> ae = Collections.singleton("appliedenergistics2");
+        Assertions.assertEquals(Collections.singletonList("storage.MixinInventoryAction"),
+            GtnhFlowLateMixinLoader.selectTerminal(ae, true, () -> "rv3-beta-1104-GTNH"));
+        Assertions.assertTrue(GtnhFlowLateMixinLoader.selectTerminal(ae, true, () -> "unknown").isEmpty());
+        Assertions.assertTrue(GtnhFlowLateMixinLoader.selectTerminal(ae, false, () -> { throw new AssertionError(); }).isEmpty());
+        Assertions.assertTrue(GtnhFlowLateMixinLoader.selectTerminal(Collections.emptySet(), true,
+            () -> { throw new AssertionError(); }).isEmpty());
+    }
+
+    @Test
     void earlyLoaderDeclaresClientConfigAndReturnsSafeDefaults() {
         GtnhFlowEarlyMixinLoader loader = new GtnhFlowEarlyMixinLoader();
         Assertions.assertEquals("mixins.gtnhflow.early.json", loader.getMixinConfig());

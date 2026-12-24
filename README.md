@@ -6,9 +6,9 @@
 - **业务插件（`modules/feature-*`）**：平级独立插件，彼此零依赖；1 号插件为自动合成（`feature-crafting`）。
 - **唯一装配点（`modules/app-bootstrap`）**：负责生命周期接线、依赖注入与插件注册；零插件也能正常启动、急停与诊断。
 
-> **当前进度**　感知层已内置 [OmniOcular 的 GT 预计产出提示](docs/omniocular.md)，通过 WAILA 显示。游戏内没有独立的 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 仍暂停全部任务，当前没有游戏内恢复入口。详见[客户端交互现状](docs/in-game-ui.md)。
+> **当前进度**　感知层已内置 [OmniOcular 的 GT 预计产出提示](docs/omniocular.md)，通过 WAILA 显示。游戏内没有独立的 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 暂停全部任务，取物任务可用本地命令恢复。详见[客户端交互现状](docs/in-game-ui.md)。
 
-> [按量取物插件](docs/storage.md)已离线验证 IronChest 同箱多槽及拆堆，默认关闭，尚未实机验收。原版箱缺少可靠的窗口目标证据。[自动合成插件](docs/crafting.md)已按构建开关注册，单方块固体投料、运行和收货已通过离线联调，实机传输与下单入口尚未开放。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
+> [按量取物插件](docs/storage.md)默认装配。`/flowtake` 可从已授权的箱体、抽屉、桶、盖板、AE2 有线或手持终端按量取物，也可用空容器取液。原版箱窗口缺少坐标时只读。已离线联调，尚未实机验收。[自动合成插件](docs/crafting.md)已按构建开关注册，单方块固体投料、运行和收货已通过离线联调，实机传输与下单入口尚未开放。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
 
 ## 本地检查
 
@@ -16,8 +16,8 @@
 
 ```powershell
 .\gradlew.bat verifyModuleBoundaries check
-.\gradlew.bat -PgtnhflowEnableStoragePlugin=true verifyModuleBoundaries check
-.\gradlew.bat -PgtnhflowEnableCraftingPlugin=false verifyModuleBoundaries check
+.\gradlew.bat -PgtnhflowEnableStoragePlugin=false verifyModuleBoundaries check
+.\gradlew.bat -PgtnhflowEnableCraftingPlugin=false -PgtnhflowEnableStoragePlugin=false verifyModuleBoundaries check
 ```
 
 各 Gradle 子项目将 JUnit 报告写入各自的 `build/reports/tests/test/`。以上命令不部署游戏，也不代表已通过实机验收。

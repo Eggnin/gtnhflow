@@ -77,7 +77,9 @@ final class MixinTargetContractTest {
         assertPacketTarget(mappings, "onWindowItems", S30PacketWindowItems.class, "func_147241_a", "HEAD");
         assertPacketTarget(mappings, "onSetSlot", S2FPacketSetSlot.class, "func_147266_a", "HEAD");
         assertAppliedTarget(mappings, "afterWindowItems", S30PacketWindowItems.class, "func_147241_a",
-            "func_75131_a", 1, 2);
+            "func_75131_a", -1, 2);
+        assertAppliedTarget(mappings, "afterInventorySlot", S2FPacketSetSlot.class, "func_147266_a",
+            "func_75141_a", -1, 2);
         assertAppliedTarget(mappings, "afterSetSlot", S2FPacketSetSlot.class, "func_147266_a",
             "func_70437_b", -1, 1);
         assertPacketTarget(mappings, "onConfirmTransaction", S32PacketConfirmTransaction.class, "func_147239_a", "RETURN");
@@ -207,6 +209,33 @@ final class MixinTargetContractTest {
         } finally {
             binding.unbindAll();
         }
+    }
+
+    @Test
+    void terminalPacketAppliesBothEmptyAndOccupiedHandsOnTheClient() throws Exception {
+        ClassNode packet = new ClassNode();
+        try (InputStream bytes = getClass().getResourceAsStream("/appeng/core/sync/packets/PacketInventoryAction.class")) {
+            Assertions.assertNotNull(bytes);
+            new ClassReader(bytes).accept(packet, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        }
+        Assertions.assertTrue(packet.fields.stream().anyMatch(f -> "action".equals(f.name)
+            && "Lappeng/helpers/InventoryAction;".equals(f.desc) && (f.access & Opcodes.ACC_FINAL) != 0));
+        MethodNode client = packet.methods.stream().filter(m -> "clientPacketData".equals(m.name))
+            .findFirst().orElseThrow(AssertionError::new);
+        int writes = 0;
+        boolean updateHand = false;
+        for (AbstractInsnNode instruction : client.instructions) {
+            if (instruction instanceof FieldInsnNode) {
+                FieldInsnNode field = (FieldInsnNode) instruction;
+                updateHand |= "appeng/helpers/InventoryAction".equals(field.owner) && "UPDATE_HAND".equals(field.name);
+            } else if (instruction instanceof MethodInsnNode) {
+                MethodInsnNode call = (MethodInsnNode) instruction;
+                if ("net/minecraft/entity/player/InventoryPlayer".equals(call.owner)
+                    && "setItemStack".equals(call.name)) writes++;
+            }
+        }
+        Assertions.assertTrue(updateHand);
+        Assertions.assertEquals(2, writes);
     }
 
     private static Method hudHandler() throws Exception {

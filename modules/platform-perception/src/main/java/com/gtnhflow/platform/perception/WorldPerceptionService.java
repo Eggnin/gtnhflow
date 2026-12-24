@@ -30,6 +30,10 @@ import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.model.SnapshotStamp;
+import com.gtnhflow.api.publicapi.perception.CarrierFill;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SlotPresence;
@@ -73,6 +77,8 @@ public final class WorldPerceptionService
     private final java.util.Set<String> reportedAdapters = new java.util.HashSet<String>();
     private long eventSequence;
     private ContainerSessionId syncedWindow;
+    private final HeldStorage held = new HeldStorage();
+    private ContainerInventorySnapshot auxiliaryWindow;
     private OptionalInt emptyDestination = OptionalInt.empty();
     private java.util.function.Predicate<TargetRef> temporaryView = ref -> false;
     private java.util.function.Predicate<TargetRef> temporaryWithdrawal = ref -> false;
@@ -128,12 +134,19 @@ public final class WorldPerceptionService
 
     /** The command host supplies the player gesture. Check policy before the runtime records it. */
     public boolean mayGrantLocalWithdrawal(TargetRef ref) {
-        if (ref == null || ref.endpointId().isPresent() || !"container.local_chest".equals(ref.resourceKey().namespace())
-            || !evidenceStore.isCurrent(ref) || !isAdapterAvailable("iron_chest_window")) return false;
+        if (ref == null || activeSpatialPolicy.isParseDegradedFailClosed()) return false;
+        StoragePort port = storagePort(ref).orElse(null);
+        if (port == null) return false;
+        if (port.kind() == StoragePort.Kind.LOCAL_CHEST && !isAdapterAvailable("iron_chest_window")) return false;
         for (AccessCapability capability : new AccessCapability[] {
             AccessCapability.VIEW, AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.INSERT }) {
-            SpatialAccessDecision decision = spatialAccessEvaluator.evaluate(activeSpatialPolicy, ref, capability);
-            if (!decision.allowed() && !"DEFAULT_DENY".equals(decision.reasonCode())) return false;
+            if (capability == AccessCapability.INSERT && port.kind() != StoragePort.Kind.LOCAL_CHEST
+                && port.kind() != StoragePort.Kind.COVER && port.kind() != StoragePort.Kind.CHEST
+                && port.kind() != StoragePort.Kind.TANK_WINDOW && port.kind() != StoragePort.Kind.OUTPUT) continue;
+            SpatialAccessDecision decision = port.kind() == StoragePort.Kind.HANDHELD
+                ? spatialAccessEvaluator.evaluateHeld(activeSpatialPolicy, ref.dimensionId(), playerPosition().orElse(null), capability)
+                : spatialAccessEvaluator.evaluate(activeSpatialPolicy, ref, capability, cell -> true);
+            if (!decision.allowed()) return false;
         }
         return true;
     }
@@ -201,7 +214,51 @@ public final class WorldPerceptionService
 
     @Override
     public Optional<TargetRef> resolveTarget(DimensionId dimensionId, BlockPos3 position, String endpointId) {
+        if ("held".equals(endpointId)) return heldStorageTarget().filter(t ->
+            t.dimensionId().equals(dimensionId) && t.position().equals(position));
         return evidenceStore.resolveTarget(dimensionId, position, endpointId);
+    }
+
+    @Override public Optional<CarrierFill> selectedCarrier(FluidKey fluid) {
+        return currentSessionId() == null ? Optional.empty() : worldAccess.selectedCarrier(fluid);
+    }
+
+    @Override public Optional<CarrierFill> carrierAt(FluidKey fluid, int slot) {
+        return currentSessionId() == null ? Optional.empty() : worldAccess.carrierAt(fluid,slot);
+    }
+
+    @Override public Optional<TargetRef> heldStorageTarget() {
+        return held.resolve(worldAccess, currentSessionId(), currentDimensionId());
+    }
+
+    private boolean current(TargetRef target) {
+        return HeldStorage.isHeld(target) ? heldStorageTarget().filter(target::equals).isPresent()
+            : evidenceStore.isCurrent(target);
+    }
+
+    @Override public Optional<StoragePort> storagePort(TargetRef target) {
+        if (target == null || !current(target)) return Optional.empty();
+        if (HeldStorage.isHeld(target)) return Optional.of(new StoragePort(StoragePort.Kind.HANDHELD, null));
+        if (!target.endpointId().isPresent()) {
+            switch (target.resourceKey().namespace()) {
+                case "container.chest": case "container.trapped_chest":
+                case "container.double_chest": case "container.double_trapped_chest":
+                    return Optional.of(new StoragePort(StoragePort.Kind.CHEST, null));
+                case "container.local_chest":
+                    return Optional.of(new StoragePort(StoragePort.Kind.LOCAL_CHEST, null));
+                default: break;
+            }
+        }
+        return worldAccess.storagePort(target.dimensionId(), target.position(), target.endpointId().orElse(null));
+    }
+
+    public Optional<ContainerInventorySnapshot> sampleDirectStorage(BlockPos3 position) {
+        if (currentSessionId() == null) return Optional.empty();
+        TargetRef target = resolveTarget(currentDimensionId(), position, null).filter(this::canView).orElse(null);
+        if (target == null) return Optional.empty();
+        worldAccess.sampleDirectStorage(this, position);
+        return latestInventory(target, TelemetrySource.CLIENT_WORLD)
+            .filter(snapshot -> snapshot.stamp().telemetrySource() == TelemetrySource.CLIENT_WORLD);
     }
 
     @Override
@@ -211,6 +268,7 @@ public final class WorldPerceptionService
 
     @Override
     public Optional<TargetTelemetrySnapshot> latestTelemetry(TargetRef targetRef) {
+        if (HeldStorage.isHeld(targetRef)) return Optional.empty();
         return evidenceStore.latestTelemetry(targetRef);
     }
 
@@ -218,14 +276,22 @@ public final class WorldPerceptionService
     public Optional<ContainerInventorySnapshot> latestInventory(
         TargetRef targetRef,
         TelemetrySource minimumTrustSource) {
+        if (minimumTrustSource == TelemetrySource.CONTAINER_SYNC && auxiliaryWindow != null
+            && auxiliaryWindow.targetRef().equals(targetRef) && current(targetRef) && canView(targetRef)) {
+            return Optional.of(auxiliaryWindow);
+        }
+        if (HeldStorage.isHeld(targetRef)) {
+            return canView(targetRef) && EvidenceTierStore.meetsMinimumInventoryTrust(TelemetrySource.CLIENT_WORLD,
+                minimumTrustSource) ? held.display() : Optional.empty();
+        }
         return canView(targetRef) ? evidenceStore.latestInventory(targetRef, minimumTrustSource)
             .filter(snapshot -> canView(snapshot.targetRef())) : Optional.empty();
     }
 
     /** Reject ungranted coordinates before resolving and tracking a live tile. */
     public boolean maySampleInventory(DimensionId dimension, BlockPos3 pos, String endpoint) {
-        if (endpoint == null && hasViewPosition.test(pos)) {
-            return resolveTarget(dimension, pos, null).filter(this::canView).isPresent();
+        if (hasViewPosition.test(pos)) {
+            return resolveTarget(dimension, pos, endpoint).filter(this::canView).isPresent();
         }
         for (SpatialAccessRule rule : activeSpatialPolicy.rules()) {
             if (rule.effect() == SpatialAccessRule.RuleEffect.ALLOW && rule.matches(dimension, pos, endpoint)
@@ -242,7 +308,16 @@ public final class WorldPerceptionService
 
     @Override
     public List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId) {
-        return evidenceStore.knownInventories(dimensionId, this::canView);
+        return withPortable(evidenceStore.knownInventories(dimensionId, this::canView), dimensionId);
+    }
+
+    private List<ContainerInventorySnapshot> withPortable(List<ContainerInventorySnapshot> base, DimensionId dim) {
+        ContainerInventorySnapshot mobile = held.display().filter(s -> dim.equals(s.targetRef().dimensionId())
+            && canView(s.targetRef())).orElse(null);
+        if (mobile == null) return base;
+        List<ContainerInventorySnapshot> result = new ArrayList<>(base);
+        result.add(mobile);
+        return Collections.unmodifiableList(result);
     }
 
     /**
@@ -263,7 +338,9 @@ public final class WorldPerceptionService
                 && evaluateSpatialAccess(target, AccessCapability.EXTRACT).allowed());
         long now = clock.monotonicNanos();
         List<StorageWithdrawalRequest> matches = new ArrayList<>();
-        for (ContainerInventorySnapshot source : inventories) {
+        for (ContainerInventorySnapshot source : withPortable(inventories, dimension)) {
+            if (!evaluateSpatialAccess(source.targetRef(), AccessCapability.EXTRACT).allowed()
+                || !evaluateSpatialAccess(source.targetRef(), AccessCapability.OPEN).allowed()) continue;
             StorageWithdrawalRequest request = new StorageWithdrawalRequest(source.targetRef(), source.stamp(), item, quantity);
             if (!request.matchesSelection(source, now, maxAgeMs)) continue;
             if (source.slotOrderTrusted()) {
@@ -303,18 +380,27 @@ public final class WorldPerceptionService
         if (!targetRef.sessionId().equals(currentSessionId()) || !targetRef.dimensionId().equals(currentDimensionId())) {
             return new SpatialAccessDecision(capability, false, "SESSION_STALE", "session");
         }
-        SpatialAccessDecision decision = spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability, cell ->
-            hasViewPosition.test(cell) && resolveTarget(targetRef.dimensionId(), cell, null)
-                .filter(live -> !cell.equals(targetRef.position()) || live.equals(targetRef))
-                .filter(temporaryView).isPresent());
-        if ("DEFAULT_DENY".equals(decision.reasonCode()) && !targetRef.endpointId().isPresent()
-            && "container.local_chest".equals(targetRef.resourceKey().namespace())
-            && (capability == AccessCapability.OPEN || capability == AccessCapability.EXTRACT
-                || capability == AccessCapability.INSERT)
-            && temporaryWithdrawal.test(targetRef) && evidenceStore.isCurrent(targetRef) && canView(targetRef)) {
-            return new SpatialAccessDecision(capability, true, "AUTHORIZED", "session-withdrawal");
+        if (HeldStorage.isHeld(targetRef)) {
+            boolean allowed = !activeSpatialPolicy.isParseDegradedFailClosed() && current(targetRef)
+                && temporaryWithdrawal.test(targetRef) && (capability == AccessCapability.VIEW
+                    || capability == AccessCapability.OPEN || capability == AccessCapability.EXTRACT);
+            return allowed ? spatialAccessEvaluator.evaluateHeld(activeSpatialPolicy, currentDimensionId(),
+                playerPosition().orElse(null), capability)
+                : new SpatialAccessDecision(capability, false, "DEFAULT_DENY", "held");
         }
-        return decision;
+        return spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability, cell -> {
+            if (!hasViewPosition.test(cell)) return false;
+            TargetRef live = resolveTarget(targetRef.dimensionId(), cell, targetRef.endpointId().orElse(null)).orElse(null);
+            if (live == null || (cell.equals(targetRef.position()) && !live.equals(targetRef))) return false;
+            if (capability == AccessCapability.VIEW) return temporaryView.test(live);
+            if (capability == AccessCapability.INTERACT || !temporaryWithdrawal.test(live)) return false;
+            StoragePort port = storagePort(live).orElse(null);
+            if (port == null || !canView(live)) return false;
+            return capability == AccessCapability.OPEN || capability == AccessCapability.EXTRACT
+                || capability == AccessCapability.INSERT && (port.kind() == StoragePort.Kind.LOCAL_CHEST
+                    || port.kind() == StoragePort.Kind.CHEST || port.kind() == StoragePort.Kind.COVER
+                    || port.kind() == StoragePort.Kind.TANK_WINDOW || port.kind() == StoragePort.Kind.OUTPUT);
+        });
     }
 
     @Override
@@ -365,6 +451,7 @@ public final class WorldPerceptionService
             return;
         }
         reportedAdapters.clear();
+        held.clear();
         notifyWindowInvalidated();
         // A SessionId carries no world profile. Wait for the new profile's explicit binding.
         activeSpatialPolicy = SpatialAccessPolicy.empty();
@@ -464,7 +551,8 @@ public final class WorldPerceptionService
     /** Recheck the selected instance and VIEW after decoding an already visible client window. */
     public Optional<ContainerInventorySnapshot> ingestVisibleInventory(
         TargetRef target, List<SlotSnapshot> items, List<FluidSlotSnapshot> fluids) {
-        if (!evidenceStore.isCurrent(target) || !canView(target)) return Optional.empty();
+        if (!current(target) || !canView(target)) return Optional.empty();
+        if (HeldStorage.isHeld(target)) return held.update(target, stamp(TelemetrySource.CLIENT_WORLD), items, fluids);
         return ingestClientWorldInventory(target.dimensionId(), target.position(),
             target.endpointId().orElse(null), items, fluids);
     }
@@ -486,7 +574,7 @@ public final class WorldPerceptionService
     public void ingestVerifiedWindow(ContainerSessionId window, List<SlotSnapshot> contents,
         List<SlotSnapshot> backpack) {
         notifyWindowInvalidated();
-        if (backpack.size() != 36 || !canView(window.targetRef()) || !evidenceStore.isCurrent(window.targetRef())) return;
+        if (backpack.size() != 36 || !canView(window.targetRef()) || !current(window.targetRef())) return;
         boolean[] empty = new boolean[36];
         boolean[] seen = new boolean[36];
         for (SlotSnapshot slot : backpack) {
@@ -495,11 +583,17 @@ public final class WorldPerceptionService
             seen[index] = true;
             empty[index] = slot.presence() == SlotPresence.EMPTY;
         }
-        if (!ingestAuthoritativeContainerSync(window.targetRef(), contents, Collections.emptyList()).isPresent()) return;
-        // Retire the pre-open estimate. The copied post-transaction values may remain as display
-        // evidence after close, but their former physical slot numbers may never authorize a click.
-        ingestClientWorldInventory(window.targetRef().dimensionId(), window.targetRef().position(),
-            window.targetRef().endpointId().orElse(null), contents, Collections.emptyList());
+        StoragePort.Kind kind = storagePort(window.targetRef()).map(StoragePort::kind).orElse(null);
+        if (kind == StoragePort.Kind.TERMINAL || kind == StoragePort.Kind.HANDHELD
+            || kind == StoragePort.Kind.OUTPUT || kind == StoragePort.Kind.TANK_WINDOW) {
+            // Physical machine slots and the contents of a network or bulk store are different records.
+            auxiliaryWindow = new ContainerInventorySnapshot(window.targetRef(), stamp(TelemetrySource.CONTAINER_SYNC),
+                true, contents, Collections.emptyList());
+        } else {
+            if (!ingestAuthoritativeContainerSync(window.targetRef(), contents, Collections.emptyList()).isPresent()) return;
+            ingestClientWorldInventory(window.targetRef().dimensionId(), window.targetRef().position(),
+                window.targetRef().endpointId().orElse(null), contents, Collections.emptyList());
+        }
         syncedWindow = window;
         for (int i = 0; i < 36; i++) {
             int index = (i + 9) % 36;
@@ -513,11 +607,22 @@ public final class WorldPerceptionService
     @Override
     public OptionalInt emptyBackpackSlot(ContainerSessionId window) {
         return syncedWindow != null && syncedWindow.equals(window) && canView(window.targetRef())
-            && evidenceStore.isCurrent(window.targetRef()) ? emptyDestination : OptionalInt.empty();
+            && current(window.targetRef()) ? emptyDestination : OptionalInt.empty();
+    }
+
+    @Override public int cursorStackLimit(ContainerSessionId window, ItemKey item) {
+        return syncedWindow != null && syncedWindow.equals(window) && canView(window.targetRef())
+            && current(window.targetRef()) ? worldAccess.cursorStackLimit(item) : 0;
+    }
+
+    private SnapshotStamp stamp(TelemetrySource source) {
+        return new SnapshotStamp(currentSessionId(), currentDimensionId(), source, clock.monotonicNanos(),
+            clock.clientTick(), evidenceStore.nextSnapshotVersion());
     }
 
     /** Call on the client thread on close, replacement or loss of window ownership. */
     public void notifyWindowInvalidated() {
+        auxiliaryWindow = null;
         syncedWindow = null;
         emptyDestination = OptionalInt.empty();
         evidenceStore.invalidateContainerSync();
@@ -532,11 +637,15 @@ public final class WorldPerceptionService
         DimensionId dimensionId,
         TelemetrySource minimumTrustSource,
         long maxFreshnessMs) {
-        return evidenceStore.summarizeConservativeStock(
+        ConservativeStockSummary base = evidenceStore.summarizeConservativeStock(
             dimensionId,
             minimumTrustSource,
             maxFreshnessMs,
             clock.monotonicNanos(), this::canView);
+        return held.display().filter(s -> dimensionId.equals(s.targetRef().dimensionId()) && canView(s.targetRef())
+            && EvidenceTierStore.meetsMinimumInventoryTrust(s.stamp().telemetrySource(), minimumTrustSource)
+            && (maxFreshnessMs <= 0 || s.stamp().freshnessMs(clock.monotonicNanos()) <= maxFreshnessMs))
+            .map(s -> HeldStorage.include(base, s)).orElse(base);
     }
 
     public void notifyBlockChanged(DimensionId dimensionId, BlockPos3 position) {

@@ -49,7 +49,7 @@ public final class SessionStorageViews {
 
     /** Trusted player input only. This control is never passed to plugin contexts. */
     public boolean allowWithdrawal(TargetRef target) {
-        if (!eligible(target) || !"container.local_chest".equals(target.resourceKey().namespace())) return false;
+        if (!eligible(target)) return false;
         change(target, true);
         transfers.add(target);
         record(target, "SESSION_WITHDRAWAL_GRANTED", DiagSeverity.INFO);
@@ -78,7 +78,8 @@ public final class SessionStorageViews {
     }
 
     private boolean eligible(TargetRef ref) {
-        return ref != null && !ref.endpointId().isPresent()
+        return ref != null && (!ref.endpointId().isPresent() || ref.endpointId().get().matches("gt_cover_side_[0-5]")
+                || "held".equals(ref.endpointId().get()) && "storage.portable".equals(ref.resourceKey().namespace()))
             && !ref.sessionId().equals(invalidated) && sessions.isSessionActive(ref.sessionId())
             && ref.dimensionId().equals(sessions.currentDimensionId().orElse(null))
             && ref.dimensionId().equals(ref.resourceKey().dimensionId());

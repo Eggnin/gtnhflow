@@ -14,6 +14,7 @@ import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
 
 import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
@@ -59,6 +60,10 @@ public final class Gt5uPerceptionAdapter {
 
     public boolean isAvailable() {
         return status().available();
+    }
+
+    Optional<StoragePort> storagePort(TileEntity tile) {
+        return bridge.read(live -> Optional.ofNullable(live.storagePort(tile)), Optional.empty());
     }
 
     long machineToken(TileEntity te) {
@@ -126,6 +131,16 @@ public final class Gt5uPerceptionAdapter {
     }
 
     private static final class LiveGt5uBridge {
+
+        StoragePort storagePort(TileEntity tile) {
+            if (!(tile instanceof IGregTechTileEntity)) return null;
+            IMetaTileEntity machine = ((IGregTechTileEntity) tile).getMetaTileEntity();
+            if (machine instanceof MTEDigitalChestBase) return new StoragePort(StoragePort.Kind.OUTPUT, null);
+            if (machine instanceof MTEDigitalTankBase || machine instanceof MTETieredTank) {
+                return new StoragePort(StoragePort.Kind.TANK_WINDOW, null);
+            }
+            return null;
+        }
 
         private final ComponentIdentities identities = new ComponentIdentities();
 

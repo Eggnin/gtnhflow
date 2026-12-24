@@ -1,6 +1,5 @@
 package com.gtnhflow.bootstrap;
 
-import java.util.Collections;
 import java.util.function.LongSupplier;
 
 import org.lwjgl.input.Keyboard;
@@ -25,6 +24,9 @@ import com.gtnhflow.platform.mixins.PlatformMixinHookBinding;
 import com.gtnhflow.platform.motor.MotorClock;
 import com.gtnhflow.platform.motor.MotorPlayerController;
 import com.gtnhflow.platform.motor.PlatformMotorService;
+import com.gtnhflow.platform.motor.adapter.Ae2TerminalProtocolAdapter;
+import com.gtnhflow.platform.motor.adapter.DirectBlockStorageAdapter;
+import com.gtnhflow.platform.motor.container.ProtocolAdapter;
 import com.gtnhflow.platform.perception.PerceptionClock;
 import com.gtnhflow.platform.perception.PerceptionConfig;
 import com.gtnhflow.platform.perception.WorldPerceptionService;
@@ -55,8 +57,18 @@ final class ClientPlatform {
         hooks = new PlatformMixinHookBinding(diagnostics::record);
         perception = new WorldPerceptionService(PerceptionConfig.defaults(), clock, world, new PolicySource(), capture);
         // These callbacks are invoked only after construction. Only the kernel can issue permits.
-        // No extra protocol adapter is enabled without its own verified receipt path.
-        motor = new PlatformMotorService(clock, player, capture, this::renewLease, Collections.emptyList());
+        java.util.List<ProtocolAdapter> protocols = new java.util.ArrayList<>();
+        if (player.windowTransport()
+            .isPresent()) protocols.add(new Ae2TerminalProtocolAdapter(true));
+        player.blockTransfers()
+            .ifPresent(transport -> {
+                transport.bind(perception::sampleDirectStorage, perception::storagePort, perception::selectedCarrier);
+                protocols.add(new DirectBlockStorageAdapter(DirectBlockStorageAdapter.ADAPTER_STORAGE_DRAWERS, true));
+                protocols.add(new DirectBlockStorageAdapter(DirectBlockStorageAdapter.ADAPTER_AIMED_DRAWER, true));
+                protocols.add(new DirectBlockStorageAdapter(DirectBlockStorageAdapter.ADAPTER_JABBA_BARREL, true));
+                protocols.add(new DirectBlockStorageAdapter(DirectBlockStorageAdapter.ADAPTER_TANK, true));
+            });
+        motor = new PlatformMotorService(clock, player, capture, this::renewLease, protocols);
         motor.bindWindowPublisher(perception::ingestVerifiedWindow);
         ui = new UiHost(diagnostics, clock::clientTick, clock::monotonicNanos);
         runtime = new PlatformRuntime(
@@ -158,6 +170,17 @@ final class ClientPlatform {
     }
 
     private final class WindowEvents implements ContainerWindowHook {
+
+        @Override
+        public void onNativeHandApplied(long now) {
+            motor.onNativeHandApplied(now);
+            invalidateUnboundWindow();
+        }
+
+        @Override
+        public void onInventorySlotApplied(int id, int slot, long now) {
+            motor.onInventorySlotApplied(id, slot, now);
+        }
 
         @Override
         public void onWindowContentsApplied(int id, int count, long now) {

@@ -73,9 +73,8 @@ public final class SpatialAccessEvaluator {
                 cell,
                 endpointId,
                 capability);
-            if (capability == AccessCapability.VIEW && endpointId == null
-                && "DEFAULT_DENY".equals(cellDecision.reasonCode()) && temporaryView.test(cell)) {
-                grantingSources.add("session-view");
+            if ("DEFAULT_DENY".equals(cellDecision.reasonCode()) && temporaryView.test(cell)) {
+                grantingSources.add(capability == AccessCapability.VIEW ? "session-view" : "session-withdrawal");
                 continue;
             }
             if (!cellDecision.allowed()) {
@@ -96,6 +95,16 @@ public final class SpatialAccessEvaluator {
             true,
             "AUTHORIZED",
             joinDistinct(grantingSources));
+    }
+
+    SpatialAccessDecision evaluateHeld(SpatialAccessPolicy policy, DimensionId dim, BlockPos3 position,
+        AccessCapability capability) {
+        if (position == null || policy == null || policy.isParseDegradedFailClosed()) {
+            return new SpatialAccessDecision(capability, false, "POLICY_OR_POSITION_UNKNOWN", "held");
+        }
+        SpatialAccessDecision decision = evaluateSingleBlock(policy, dim, position, "held", capability);
+        return "DEFAULT_DENY".equals(decision.reasonCode())
+            ? new SpatialAccessDecision(capability, true, "AUTHORIZED", "held") : decision;
     }
 
     private SpatialAccessDecision evaluateSingleBlock(

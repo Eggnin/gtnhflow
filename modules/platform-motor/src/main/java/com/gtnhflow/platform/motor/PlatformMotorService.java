@@ -181,7 +181,8 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public void onClientTick(long nowMonotonicNanos) {
         requireClientThread();
-        applied.tick();
+        MotorExecutionReport sync = applied.tick(nowMonotonicNanos);
+        if (sync != null) deliverAtomicReport(sync);
         ControlLeaseReport leaseReport = leaseController.onClientTick(nowMonotonicNanos);
         if (leaseReport != null) {
             deliverLeaseReport(leaseReport);
@@ -274,7 +275,20 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     public void onWindowContentsApplied(int id, int count, long now) {
         requireClientThread();
         observations.contentsApplied(id, count, now);
+        atomicCoordinator.onInventoryContentsApplied(id, count, now);
         deliverApplied(applied.contentsApplied(id, count, now));
+    }
+
+    @Override
+    public void onInventorySlotApplied(int id, int slot, long now) {
+        requireClientThread();
+        atomicCoordinator.onInventorySlotApplied(id, slot, now);
+        applied.physicalSlotApplied(id,slot,now);
+    }
+
+    @Override public void onNativeHandApplied(long now) {
+        requireClientThread();
+        deliverApplied(atomicCoordinator.onNativeHandApplied(now));
     }
 
     @Override

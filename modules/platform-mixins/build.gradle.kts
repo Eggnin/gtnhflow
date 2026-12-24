@@ -107,6 +107,7 @@ dependencies {
     testImplementation(rfgMcClasspath)
     testImplementation("io.github.legacymoddingmc:unimixins:$unimixinsVersion:dev") { isTransitive = false }
     testImplementation("com.github.GTNewHorizons:waila:$wailaVersion:dev") { isTransitive = false }
+    testRuntimeOnly("com.github.GTNewHorizons:Applied-Energistics-2-Unofficial:$ae2Version:dev") { isTransitive = false }
     // Test the annotation processor outputs used by the merged artifact without running reobfJar.
     testRuntimeOnly(files(mixinGeneratedDir).builtBy(tasks.named("compileJava")))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

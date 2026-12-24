@@ -28,6 +28,12 @@ public final class MotorParameterKeys {
 
     public static final String EXPECTED_FLUID_REGISTRY = "expectedFluidRegistry";
     public static final String EXPECTED_FLUID_DELTA_MB = "expectedFluidDeltaMb";
+    public static final String CARRIER_SLOT = "carrierSlot";
+    public static final String CARRIER_COUNT = "carrierCount";
+    public static final String EMPTY_REGISTRY = "emptyRegistry";
+    public static final String EMPTY_META = "emptyMeta";
+    public static final String EMPTY_TAG_HASH = "emptyTagHash";
+    public static final String EMPTY_TAG_PAYLOAD = "emptyTagPayload";
 
     public static final String INTERACT_FACE = "interactFace";
     public static final String FORCE_SNEAK = "forceSneak";
@@ -46,6 +52,9 @@ public final class MotorParameterKeys {
     public static final String DIR_PICKUP_TO_CURSOR = "PICKUP_TO_CURSOR";
     public static final String DIR_PICKUP_HALF = "PICKUP_HALF";
     public static final String DIR_RETURN_ONE = "RETURN_ONE_TO_SOURCE";
+    public static final String DIR_RETURN_INPUT = "RETURN_ONE_TO_INPUT";
+    public static final String DIR_PICKUP_CARRIER = "PICKUP_CARRIER";
+    public static final String DIR_INSERT_CARRIER = "INSERT_CARRIER";
     public static final String DIR_PLACE_FROM_CURSOR = "PLACE_FROM_CURSOR";
     public static final String DIR_SHIFT_TRANSFER = "SHIFT_TRANSFER";
     public static final String DIR_DIRECT_EXTRACT = "DIRECT_EXTRACT";

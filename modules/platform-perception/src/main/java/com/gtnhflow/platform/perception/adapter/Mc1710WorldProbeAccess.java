@@ -23,6 +23,10 @@ import net.minecraft.world.chunk.Chunk;
 
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.BlockFace;
+import com.gtnhflow.api.publicapi.model.FluidKey;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
+import com.gtnhflow.api.publicapi.perception.CarrierFill;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
@@ -52,6 +56,8 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     private final Ae2PerceptionAdapter ae2Adapter;
     private final Ae2TerminalInventoryAdapter terminalInventory = new Ae2TerminalInventoryAdapter();
     private final IronChestWindowAdapter chestWindow = new IronChestWindowAdapter();
+    private final HandheldStorage handheld = new HandheldStorage();
+    private final FunctionalDrawerAdapter functional = new FunctionalDrawerAdapter();
     private final StandaloneTankAdapter tanks;
 
     private final Map<String, Supplier<PerceptionAdapterStatus>> adapterStatuses = new LinkedHashMap<>();
@@ -74,6 +80,9 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         registerStatus(ae2Adapter::status);
         registerStatus(terminalInventory::status);
         registerStatus(chestWindow::status);
+        registerStatus(handheld::wirelessStatus);
+        registerStatus(handheld::cellStatus);
+        registerStatus(functional::status);
         tanks = new StandaloneTankAdapter(this::registerStatus);
     }
 
@@ -279,6 +288,64 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
     @Override
     public void discardInventorySamples() {
         terminalInventory.discard();
+        handheld.token(null);
+    }
+
+    @Override
+    public long heldTerminalToken() {
+        Minecraft client = currentClient();
+        return handheld.token(client == null || client.thePlayer == null ? null : client.thePlayer.inventory);
+    }
+
+    @Override public int cursorStackLimit(com.gtnhflow.api.publicapi.model.ItemKey key) {
+        Minecraft client = currentClient();
+        if (client == null || client.thePlayer == null) return 0;
+        net.minecraft.item.ItemStack stack = client.thePlayer.inventory.getItemStack();
+        return itemKeyAdapter.fromItemStack(stack).filter(key::equals).isPresent()
+            ? Math.min(64, stack.getMaxStackSize()) : 0;
+    }
+
+    @Override
+    public Optional<CarrierFill> selectedCarrier(FluidKey fluid) {
+        return carrierAt(fluid,-1);
+    }
+
+    @Override public Optional<CarrierFill> carrierAt(FluidKey fluid,int slot) {
+        Minecraft client = currentClient();
+        if (client == null || client.thePlayer == null || client.thePlayer.capabilities.isCreativeMode) {
+            return Optional.empty();
+        }
+        return handheld.conversion(client.thePlayer.inventory, fluid, itemKeyAdapter,slot);
+    }
+
+    @Override
+    public Optional<StoragePort> storagePort(DimensionId dim, BlockPos3 pos, String endpoint) {
+        WorldClient world = matchingClientWorld(dim);
+        if (!loaded(world, pos.x(), pos.z())) return Optional.empty();
+        TileEntity tile = world.getTileEntity(pos.x(), pos.y(), pos.z());
+        if (tile == null || tile.isInvalid()) return Optional.empty();
+        if (endpoint != null) {
+            if (!gt5uAdapter.coverIdentities(tile).containsKey(endpoint)) return Optional.empty();
+            int side = endpoint.charAt(endpoint.length() - 1) - '0';
+            return Optional.of(new StoragePort(StoragePort.Kind.COVER, BlockFace.values()[side]));
+        }
+        if (ae2Adapter.isTerminalHost(tile)) {
+            return Optional.of(new StoragePort(StoragePort.Kind.TERMINAL, ae2Adapter.terminalSide(tile).orElse(null)));
+        }
+        if (tanks.supports(tile)) return Optional.of(new StoragePort(StoragePort.Kind.TANK, null));
+        Optional<StoragePort> drawer = functional.port(tile);
+        if (drawer.isPresent()) return drawer;
+        Optional<StoragePort> gt = gt5uAdapter.storagePort(tile);
+        return gt.isPresent() ? gt : storageDrawersAndJabbaAdapter.port(tile);
+    }
+
+    @Override
+    public void sampleDirectStorage(WorldPerceptionService service, BlockPos3 position) {
+        DimensionId dim = service.currentDimensionId();
+        WorldClient world = matchingClientWorld(dim);
+        if (!loaded(world, position.x(), position.z())) return;
+        TileEntity tile = world.getTileEntity(position.x(), position.y(), position.z());
+        if (tile != null && !tile.isInvalid()) sampleTile(service, dim, position, tile);
     }
 
     /**
@@ -295,6 +362,8 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
             return;
         }
 
+        // Observe slot changes even while the player's terminal GUI is closed.
+        heldTerminalToken();
         terminalInventory.sample(currentClient(), perceptionService, ae2Adapter, itemKeyAdapter);
         chestWindow.sample(currentClient(), perceptionService, itemKeyAdapter);
 
@@ -351,40 +420,45 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
             if (!isChunkLoaded(dim, pos.x(), pos.z()) || world.getTileEntity(pos.x(), pos.y(), pos.z()) != te) {
                 continue;
             }
-            // An endpoint may be granted even when the base tile is denied by default.
-            Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(
-                te, side -> perceptionService.maySampleInventory(dim, pos, Gt5uPerceptionAdapter.coverEndpoint(side)));
-            coverChests.forEach((side, slots) -> perceptionService.ingestClientWorldInventory(
-                dim, pos, Gt5uPerceptionAdapter.coverEndpoint(side), slots, java.util.Collections.emptyList()));
-            if (!perceptionService.maySampleInventory(dim, pos, null)) {
-                continue;
-            }
+            sampleTile(perceptionService, dim, pos, te);
+        }
+    }
 
-            if (tanks.supports(te)) {
-                perceptionService.ingestClientWorldInventory(dim, pos, null, java.util.Collections.emptyList(),
-                    java.util.Collections.singletonList(tanks.read(te, itemKeyAdapter)));
-                continue;
-            }
-            Optional<Gt5uPerceptionAdapter.DirectStorageRead> gtDirect = gt5uAdapter.readDirectStorage(te);
-            if (gtDirect.isPresent()) {
-                perceptionService.ingestClientWorldInventory(
-                    dim,
-                    pos,
-                    null,
-                    gtDirect.get().itemSlots(),
-                    gtDirect.get().fluidSlots());
-                continue;
-            }
+    private void sampleTile(WorldPerceptionService perceptionService, DimensionId dim, BlockPos3 pos, TileEntity te) {
+        // An endpoint may be granted even when the base tile is denied by default.
+        Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(
+            te, side -> perceptionService.maySampleInventory(dim, pos, Gt5uPerceptionAdapter.coverEndpoint(side)));
+        coverChests.forEach((side, slots) -> perceptionService.ingestClientWorldInventory(
+            dim, pos, Gt5uPerceptionAdapter.coverEndpoint(side), slots, java.util.Collections.emptyList()));
+        if (!perceptionService.maySampleInventory(dim, pos, null)) {
+            return;
+        }
 
-            Optional<List<SlotSnapshot>> drawerOrBarrel = storageDrawersAndJabbaAdapter.readDirectSlots(te);
-            if (drawerOrBarrel.isPresent()) {
-                perceptionService.ingestClientWorldInventory(
-                    dim,
-                    pos,
-                    null,
-                    drawerOrBarrel.get(),
-                    java.util.Collections.<FluidSlotSnapshot>emptyList());
-            }
+        if (tanks.supports(te)) {
+            perceptionService.ingestClientWorldInventory(dim, pos, null, java.util.Collections.emptyList(),
+                java.util.Collections.singletonList(tanks.read(te, itemKeyAdapter)));
+            return;
+        }
+        Optional<Gt5uPerceptionAdapter.DirectStorageRead> gtDirect = gt5uAdapter.readDirectStorage(te);
+        if (!gtDirect.isPresent()) gtDirect = functional.read(te,itemKeyAdapter);
+        if (gtDirect.isPresent()) {
+            perceptionService.ingestClientWorldInventory(
+                dim,
+                pos,
+                null,
+                gtDirect.get().itemSlots(),
+                gtDirect.get().fluidSlots());
+            return;
+        }
+
+        Optional<List<SlotSnapshot>> drawerOrBarrel = storageDrawersAndJabbaAdapter.readDirectSlots(te);
+        if (drawerOrBarrel.isPresent()) {
+            perceptionService.ingestClientWorldInventory(
+                dim,
+                pos,
+                null,
+                drawerOrBarrel.get(),
+                java.util.Collections.<FluidSlotSnapshot>emptyList());
         }
     }
 
@@ -404,7 +478,7 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         if (gtCategory.isPresent()) {
             return gtCategory.get();
         }
-        if (tanks.supports(te) || storageDrawersAndJabbaAdapter.isDirectStorageTile(te)) {
+        if (tanks.supports(te) || storageDrawersAndJabbaAdapter.isDirectStorageTile(te) || functional.port(te).isPresent()) {
             return PhysicalBlockInfo.ContainerCategory.DIRECT_STORAGE;
         }
         if (isIronChest(te)) {

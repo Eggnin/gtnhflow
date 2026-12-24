@@ -30,9 +30,11 @@ import net.minecraft.tileentity.TileEntity;
 public final class DirectBlockStorageAdapter implements ProtocolAdapter {
 
     public static final String ADAPTER_STORAGE_DRAWERS = "storage_drawers";
+    public static final String ADAPTER_AIMED_DRAWER = "aimed_drawer";
     public static final String ADAPTER_JABBA_BARREL = "jabba_barrel";
     public static final String ADAPTER_GT_CHEST = "gt_storage_chest";
     public static final String ADAPTER_GT_TANK = "gt_storage_tank";
+    public static final String ADAPTER_TANK = "standalone_tank";
 
     private final String adapterId;
     private final boolean available;
@@ -64,6 +66,8 @@ public final class DirectBlockStorageAdapter implements ProtocolAdapter {
     @Override
     public boolean isPathVerified(Map<String, String> parameters) {
         String direction = parameters.get(MotorParameterKeys.OPERATION_DIRECTION);
+        if (ADAPTER_TANK.equals(adapterId)) return available && MotorParameterKeys.DIR_DIRECT_EXTRACT.equals(direction)
+            && FluidTransferVerifier.parse(parameters) != null;
         return available && (!ADAPTER_GT_TANK.equals(adapterId)
             && (MotorParameterKeys.DIR_DIRECT_EXTRACT.equalsIgnoreCase(direction)
                 || MotorParameterKeys.DIR_DIRECT_INSERT.equalsIgnoreCase(direction)));
@@ -96,7 +100,7 @@ public final class DirectBlockStorageAdapter implements ProtocolAdapter {
 
     @Override
     public Optional<ProtocolEvaluation> evaluateUpdate(ProtocolEvidence evidence) {
-        // No mapping from a hand-held item change to an exact fluid delta is verified.
+        if (ADAPTER_TANK.equals(adapterId)) return FluidTransferVerifier.evaluate(evidence);
         if (ADAPTER_GT_TANK.equals(adapterId) || evidence.parameters().containsKey(MotorParameterKeys.EXPECTED_FLUID_REGISTRY)) {
             return Optional.empty();
         }

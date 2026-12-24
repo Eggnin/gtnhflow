@@ -18,6 +18,7 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.platform.perception.WorldPerceptionService;
 
 import appeng.api.implementations.tiles.IMEChest;
+import appeng.helpers.WirelessTerminalGuiObject;
 import appeng.api.storage.data.IAEFluidStack;
 import appeng.api.storage.data.IAEItemStack;
 import appeng.api.storage.data.IItemList;
@@ -80,9 +81,8 @@ final class Ae2TerminalInventoryAdapter {
                 return;
             }
             ContainerMEMonitorable monitor = (ContainerMEMonitorable) window;
-            TileEntity tile = attachedTile(monitor.getTarget());
-            TargetRef target = visible.authorizedTarget(client, service, window, tile);
-            if (target == null || !hosts.isTerminalHost(tile)) {
+            TargetRef target = resolveWindow(client, service, hosts, monitor);
+            if (target == null) {
                 stock.reset();
                 return;
             }
@@ -98,6 +98,20 @@ final class Ae2TerminalInventoryAdapter {
                 return;
             }
             readStock(repo, keys, publish);
+        }
+
+        private TargetRef resolveWindow(Minecraft client, WorldPerceptionService service,
+            Ae2PerceptionAdapter hosts, ContainerMEMonitorable monitor) {
+            if (monitor.getTarget() instanceof WirelessTerminalGuiObject) {
+                WirelessTerminalGuiObject terminal = (WirelessTerminalGuiObject)monitor.getTarget();
+                if (terminal.getInventorySlot() != client.thePlayer.inventory.currentItem
+                    || !HandheldStorage.sameLink(terminal.getItemStack(), client.thePlayer.getHeldItem())) return null;
+                return service.heldStorageTarget().filter(ref -> visible.matches(monitor, monitor.windowId, ref)
+                    && service.evaluateSpatialAccess(ref, com.gtnhflow.api.publicapi.action.AccessCapability.VIEW).allowed())
+                    .orElse(null);
+            }
+            TileEntity tile = attachedTile(monitor.getTarget());
+            return hosts.isTerminalHost(tile) ? visible.authorizedTarget(client, service, monitor, tile) : null;
         }
 
         private static TileEntity attachedTile(Object target) {

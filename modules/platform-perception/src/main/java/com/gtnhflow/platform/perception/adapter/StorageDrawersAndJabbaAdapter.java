@@ -10,6 +10,8 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 
 import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.BlockFace;
+import com.gtnhflow.api.publicapi.perception.StoragePort;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 
 import com.jaquadro.minecraft.storagedrawers.api.storage.IDrawer;
@@ -53,6 +55,13 @@ public final class StorageDrawersAndJabbaAdapter {
             || jabba.read(live -> live.isBarrel(te), false);
     }
 
+    Optional<StoragePort> port(TileEntity te) {
+        StoragePort drawer = drawers.read(live -> live.port(te), null);
+        if (drawer != null) return Optional.of(drawer);
+        return jabba.read(live -> live.isBarrel(te)
+            ? Optional.of(new StoragePort(StoragePort.Kind.BARREL, null)) : Optional.empty(), Optional.empty());
+    }
+
     public Optional<List<SlotSnapshot>> readDirectSlots(TileEntity te) {
         Optional<List<SlotSnapshot>> slots = drawers.read(
             live -> live.isIndividualDrawer(te) ? Optional.of(live.readDrawerSlots(te, keyAdapter)) : Optional.empty(),
@@ -63,6 +72,12 @@ public final class StorageDrawersAndJabbaAdapter {
     }
 
     private static final class LiveDrawersBridge {
+
+        StoragePort port(TileEntity tile) {
+            if (!isIndividualDrawer(tile)) return null;
+            int side = ((TileEntityDrawers) tile).getDirection();
+            return side < 0 || side > 5 ? null : new StoragePort(StoragePort.Kind.DRAWER, BlockFace.values()[side]);
+        }
 
         private LiveDrawersBridge() {
             TileEntityDrawers.class.getName();

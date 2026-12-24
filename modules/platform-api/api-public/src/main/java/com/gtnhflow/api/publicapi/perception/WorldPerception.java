@@ -13,6 +13,7 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 
 /**
@@ -39,6 +40,18 @@ public interface WorldPerception {
 
     List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId);
 
+    default Optional<StoragePort> storagePort(TargetRef target) { return Optional.empty(); }
+
+    /** A held device is a personal endpoint, never the block under the crosshair. */
+    default Optional<TargetRef> heldStorageTarget() { return Optional.empty(); }
+
+    default Optional<CarrierFill> selectedCarrier(FluidKey fluid) { return Optional.empty(); }
+
+    /** A player-selected hotbar slot. Never scan for or move an unrelated stack. */
+    default Optional<CarrierFill> carrierAt(FluidKey fluid, int slot) {
+        return selectedCarrier(fluid).filter(value -> slot == -1 || value.slot() == slot);
+    }
+
     /** Alternatives for one exact amount. No slot, reservation or permission is granted. */
     default List<StorageWithdrawalRequest> windowWithdrawalCandidates(ItemKey item, long quantity, long maxAgeMs) {
         return Collections.emptyList();
@@ -48,6 +61,8 @@ public interface WorldPerception {
     default OptionalInt emptyBackpackSlot(ContainerSessionId window) {
         return OptionalInt.empty();
     }
+
+    default int cursorStackLimit(ContainerSessionId window, ItemKey item) { return 0; }
 
     /**
      * Summarizes cached evidence meeting the source and freshness requirements. Implementations

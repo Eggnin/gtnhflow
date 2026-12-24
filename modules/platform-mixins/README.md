@@ -13,3 +13,5 @@
 - 另在 S30 写入活动容器后、S2F 写入临时持物后转发即时通知。动作端独立核验真实窗口和物品，不能把单独通知当作完整同步。玩家另行使用方块或点击窗口可使未完成的自动操作失去归属。
 - WAILA 仅在客户端匹配已核验版本时加载。只对 `Message0x02TENBTData` 的单次 `setNBTData` 写入应用即时决定，字段归属和证据判定由感知模块负责。版本变更须复核发送端字段和回包写入点。
 - 运行 `gradlew.bat --offline :platform-mixins:test` 检查钩子、依赖字节码及生成的 refmap 和 SRG。再运行 `gradlew.bat --offline :app-bootstrap:test --tests "*ArchitectureBoundaryB01Test"` 检查模块边界。整合包中的实际加载、其他注入的影响和 HUD 显示仍需实机验证。
+
+仓储只转发实际槽位和窗口写入完成事件。终端持物回包仅在匹配版本的客户端转发，是否属于当前任务由动作端核验。

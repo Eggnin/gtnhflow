@@ -16,7 +16,7 @@
 | [platform-ui](../modules/platform-ui/README.md) | 四大插座宿主、独立主题 Token、布局容器、基础控件，未决限制解除入口待接入 | 硬编码具体插件页、持有执行端口 | [platform-core.md](../specs/platform-core.md) |
 | [platform-mixins](../modules/platform-mixins/README.md) | 必要注入点的参数提取与受限钩子即时转发 | 缓存策略、业务逻辑、插件引用 | [platform-core.md](../specs/platform-core.md) |
 | [feature-crafting](../modules/feature-crafting/README.md) | 1 号插件：白名单内自动合成规划、预留、子引擎、专属适配与 UI 页面 | 直接操作游戏、调用平台实现、跨插件 | [feature-crafting.md](../specs/feature-crafting.md) |
-| [feature-storage](../modules/feature-storage/README.md) | 将玩家选择的物品和数量转为独立的移动、开箱、按量转移和关箱请求 | 修改授权、操作游戏、持有受限端口或调用其他插件 | [feature-storage.md](../specs/feature-storage.md) |
+| [feature-storage](../modules/feature-storage/README.md) | 按玩家指定的来源、物品数量或流体量请求移动、瞄准、开窗、分步转移及关窗 | 修改授权、操作游戏、持有受限端口或调用其他插件 | [feature-storage.md](../specs/feature-storage.md) |
 | [app-bootstrap](../modules/app-bootstrap/README.md) | `@Mod("gtnhflow")` 入口、DI 构造接线、钩子绑定与插件注册 | 业务逻辑、调度决策、渲染 | [platform-core.md](../specs/platform-core.md) |
 
 ---

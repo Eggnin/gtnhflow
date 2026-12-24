@@ -65,25 +65,29 @@ public final class ResourceLockManager {
     /** Resolve all aliases before acquiring any lock. A second resolution at G07 must agree. */
     Map<ResourceKey, ResourceKey> resolveBindings(ActionRequest request, WorldPerception perception) {
         TargetRef target = request.targetRef();
-        ResourceKey physical = perception.canonicalResourceKey(target.dimensionId(), target.position())
-            .orElse(target.resourceKey());
+        ResourceKey physical = "storage.portable".equals(target.resourceKey().namespace())
+            && perception.heldStorageTarget().filter(target::equals).isPresent()
+            ? target.resourceKey() : perception.canonicalResourceKey(target.dimensionId(), target.position())
+                .orElse(target.resourceKey());
         Map<ResourceKey, ResourceKey> bindings = new LinkedHashMap<>();
         for (ResourceKey key : request.requiredResources()) {
             bindings.put(key, canonicalize(key.equals(target.resourceKey()) ? physical : key));
         }
         if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             String direction = request.parameters().get("operationDirection");
-            if ("PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)
+            if ("FILL_CARRIER".equals(direction) || "PICKUP_CARRIER".equals(direction)
+                || "INSERT_CARRIER".equals(direction) || "RETURN_ONE_TO_INPUT".equals(direction)
+                || "TAKE_SINGLE".equals(direction) || "PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)
                 || "PICKUP_HALF".equalsIgnoreCase(direction) || "RETURN_ONE_TO_SOURCE".equalsIgnoreCase(direction)) {
                 bindings.put(PLAYER_CURSOR, canonicalize(PLAYER_CURSOR));
             }
-            if ("PLACE_FROM_CURSOR".equalsIgnoreCase(direction)) {
-                String raw = request.parameters().get("targetSlot");
+            if ("PLACE_FROM_CURSOR".equalsIgnoreCase(direction) || "PICKUP_CARRIER".equals(direction)) {
+                String raw = request.parameters().get("PICKUP_CARRIER".equals(direction) ? "sourceSlot" : "targetSlot");
                 if (raw != null) {
                     int slot = Integer.parseInt(raw.trim());
                     if (slot >= 0 && slot < 36) bindPlayerSlot(bindings, slot);
                 }
-            } else if (quickTransfer(request)) {
+            } else if (quickTransfer(request) || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
                 // The destination of a quick transfer is chosen by the container.
                 for (int i = 0; i < 36; i++) bindPlayerSlot(bindings, i);
             }
@@ -119,7 +123,8 @@ public final class ResourceLockManager {
                 effects.add(target);
                 break;
             case CONTAINER_CLICK:
-                if ("PLACE_FROM_CURSOR".equalsIgnoreCase(request.parameters().get("operationDirection"))) {
+                if ("PLACE_FROM_CURSOR".equalsIgnoreCase(request.parameters().get("operationDirection"))
+                    || "PICKUP_CARRIER".equals(request.parameters().get("operationDirection"))) {
                     // The open container is locked for identity only; this click targets a player slot.
                     bindings.forEach((key, physical) -> {
                         if (!key.equals(request.targetRef().resourceKey())) effects.add(physical);

@@ -44,6 +44,10 @@ public final class Ae2PerceptionAdapter {
         return terminalToken(te) != 0L;
     }
 
+    public Optional<com.gtnhflow.api.publicapi.model.BlockFace> terminalSide(TileEntity tile) {
+        return bridge.read(live -> live.side(tile), Optional.empty());
+    }
+
     long terminalToken(TileEntity tile) {
         return tile == null || tile.isInvalid() ? 0L : bridge.read(live -> live.terminalToken(tile), 0L);
     }
@@ -97,6 +101,17 @@ public final class Ae2PerceptionAdapter {
                 }
             }
             return token;
+        }
+
+        private Optional<com.gtnhflow.api.publicapi.model.BlockFace> side(TileEntity tile) {
+            if (tile instanceof TileCableBus && terminalToken(tile) != 0L) {
+                for (ForgeDirection side : ForgeDirection.VALID_DIRECTIONS) {
+                    if (((TileCableBus)tile).getPart(side) instanceof AbstractPartTerminal) {
+                        return Optional.of(com.gtnhflow.api.publicapi.model.BlockFace.values()[side.ordinal()]);
+                    }
+                }
+            }
+            return Optional.empty();
         }
 
         private boolean detectAdjacentStorageBus(World world, BlockPos3 pos) {

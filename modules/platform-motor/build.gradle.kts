@@ -53,6 +53,7 @@ dependencies {
     compileOnly("com.github.GTNewHorizons:AE2FluidCraft-Rework:$ae2fcVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:StorageDrawers:$storageDrawersVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:Jabba:$jabbaVersion:dev") { isTransitive = false }
+    compileOnly("com.github.GTNewHorizons:EnderIO:2.10.55:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:ModularUI:$modularUiVersion:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:ModularUI2:$modularUi2Version:dev") { isTransitive = false }
     compileOnly("com.github.GTNewHorizons:NotEnoughItems:$neiVersion:dev") { isTransitive = false }

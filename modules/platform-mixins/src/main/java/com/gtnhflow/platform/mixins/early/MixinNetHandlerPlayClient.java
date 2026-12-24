@@ -48,7 +48,6 @@ public abstract class MixinNetHandlerPlayClient {
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/inventory/Container;putStacksInSlots([Lnet/minecraft/item/ItemStack;)V",
-            ordinal = 1,
             shift = At.Shift.AFTER),
         require = 0)
     private void gtnhflow$afterWindowItems(S30PacketWindowItems packet, CallbackInfo ci) {
@@ -72,6 +71,17 @@ public abstract class MixinNetHandlerPlayClient {
         require = 0)
     private void gtnhflow$afterSetSlot(S2FPacketSetSlot packet, CallbackInfo ci) {
         ContainerWindowBridge.afterSetSlot(packet, System.nanoTime());
+    }
+
+    @Inject(
+        method = "handleSetSlot(Lnet/minecraft/network/play/server/S2FPacketSetSlot;)V",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/inventory/Container;putStackInSlot(ILnet/minecraft/item/ItemStack;)V",
+            shift = At.Shift.AFTER),
+        require = 0)
+    private void gtnhflow$afterInventorySlot(S2FPacketSetSlot packet, CallbackInfo ci) {
+        ContainerWindowBridge.afterInventorySlot(packet, System.nanoTime());
     }
 
     @Inject(

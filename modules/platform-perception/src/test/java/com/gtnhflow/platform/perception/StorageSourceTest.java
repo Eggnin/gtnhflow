@@ -70,6 +70,31 @@ final class StorageSourceTest {
     }
 
     @Test
+    void personalAccessFollowsThePlayerAndNeverAddsAnotherViewOfOneNetwork() {
+        world.playerPos = A;
+        world.heldToken = 7;
+        TargetRef mobile = service.heldStorageTarget().get();
+        policy(SpatialAccessRule.allowBlock("wired", OVERWORLD, A, null, TRANSFER),
+            SpatialAccessRule.denyBlock("restricted", OVERWORLD, B, null, EnumSet.of(AccessCapability.EXTRACT)));
+        assertFalse(service.evaluateSpatialAccess(mobile, AccessCapability.EXTRACT).allowed());
+        assertTrue(service.mayGrantLocalWithdrawal(mobile));
+        service.bindWithdrawalAccess(mobile::equals);
+        TargetRef wired = put(A, ContainerCategory.AE2_TERMINAL, 11, "grid");
+        display(wired, 8);
+        display(mobile, 8);
+        ConservativeStockSummary stock = service.summarizeConservativeStock(OVERWORLD, TelemetrySource.CLIENT_WORLD, 100);
+        assertEquals(8, stock.safeItemCount(ITEM));
+        assertEquals(8, stock.safeFluidAmountMb(WATER));
+        assertEquals(2, service.windowWithdrawalCandidates(ITEM, 8, 100).size());
+        world.playerPos = B;
+        assertFalse(service.mayGrantLocalWithdrawal(mobile));
+        assertFalse(service.evaluateSpatialAccess(mobile, AccessCapability.EXTRACT).allowed());
+        assertEquals(1, service.windowWithdrawalCandidates(ITEM, 8, 100).size());
+        world.playerPos = null;
+        assertFalse(service.evaluateSpatialAccess(mobile, AccessCapability.VIEW).allowed());
+    }
+
+    @Test
     void temporaryTerminalAccessIsInstanceScopedAndCannotGrantWithdrawalOrTrustDisplaySlots() {
         Set<TargetRef> grants = new HashSet<>();
         service.bindStorageViews(grants::contains, (ref, allow) -> {

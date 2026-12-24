@@ -488,6 +488,13 @@ public final class ContinuousLeaseController {
         }
         MotorPlayerController.Vec3d eye = playerController.playerEyePosition();
         Rotation desired = lookAtTargetFace(eye, session.targetPos, session.preferredFace);
+        if (session.lease.stopConditions().containsKey("aimAtInventorySlot")) {
+            MotorPlayerController.Vec3d point = playerController.blockTransfers().flatMap(
+                transport -> transport.aim(session.lease.targetRef(),session.lease.stopConditions())).orElse(null);
+            if (point == null) return terminateLease(session,ControlLeaseState.BLOCKED,
+                MotorReasonCodes.NAV_PATH_BLOCKED,"无法确认抽屉格子的可见命中点",now);
+            desired = Rotation.lookAt(eye.x(),eye.y(),eye.z(),point.x(),point.y(),point.z());
+        }
         playerController.applySmoothLook(desired, MAX_TURN_DEGREES_PER_TICK);
         if (playerController.playerRotation().isCloseTo(desired, LOOK_TOLERANCE_DEGREES)) {
             return terminateLease(

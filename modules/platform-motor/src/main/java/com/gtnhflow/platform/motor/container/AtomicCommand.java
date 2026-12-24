@@ -75,19 +75,23 @@ final class AtomicCommand {
             if (!container.isPresent()) return false;
             String direction = parameters.getOrDefault(MotorParameterKeys.OPERATION_DIRECTION,
                 MotorParameterKeys.DIR_WITHDRAW);
-            if (MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction)
+            if (MotorParameterKeys.DIR_INSERT_CARRIER.equals(direction) || MotorParameterKeys.DIR_RETURN_INPUT.equals(direction)
+                || MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction)
                 || MotorParameterKeys.DIR_PICKUP_HALF.equalsIgnoreCase(direction)
                 || MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction)) {
                 return targetAffected && coversPlayerKey(CURSOR);
             }
-            if (MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction)) {
+            boolean carrier = MotorParameterKeys.DIR_PICKUP_CARRIER.equals(direction);
+            if (MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction) || carrier) {
                 // The open window is an exclusion lock only. The actual destination is in the backpack.
-                int slot = parseInt(parameters.get(MotorParameterKeys.TARGET_SLOT), -1);
+                int slot = parseInt(parameters.get(carrier ? MotorParameterKeys.SOURCE_SLOT : MotorParameterKeys.TARGET_SLOT), -1);
                 return !targetAffected && coversPlayerKey(CURSOR) && slot >= 0 && slot < 36
                     && coversPlayerSlot(slot);
             }
         }
         if (kind == ActionKind.ATOMIC_TRANSFER) {
+            if (("TAKE_SINGLE".equals(parameters.get(MotorParameterKeys.OPERATION_DIRECTION))
+                || "FILL_CARRIER".equals(parameters.get(MotorParameterKeys.OPERATION_DIRECTION))) && !coversPlayerKey(CURSOR)) return false;
             ProtocolChannelType protocol = ProtocolChannelType.parseOrDefault(
                 parameters.get(MotorParameterKeys.PROTOCOL_TYPE), ProtocolChannelType.CUSTOM_PACKET_ADAPTER);
             if ((protocol == ProtocolChannelType.CUSTOM_PACKET_ADAPTER) != container.isPresent()) return false;

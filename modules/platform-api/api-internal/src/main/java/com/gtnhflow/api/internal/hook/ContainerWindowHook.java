@@ -21,6 +21,11 @@ public interface ContainerWindowHook {
 
     default void onCursorApplied(boolean empty, long now) {}
 
+    /** Fired only after vanilla actually wrote the player inventory on the client thread. */
+    default void onInventorySlotApplied(int windowId, int slotIndex, long now) {}
+
+    default void onNativeHandApplied(long now) {}
+
     default void onBlockUseObserved(BlockPos3 position, int face, long monotonicNanos) {}
 
     default void onWindowIdObserved(int windowId, int windowType, int containerSlots, long monotonicNanos) {}

@@ -6,6 +6,7 @@ import java.util.Optional;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 
 /** Optional main-thread transport for windows whose server id is assigned after GUI creation. */
 public interface WindowTransport {
@@ -24,6 +25,22 @@ public interface WindowTransport {
     Optional<ContainerWindowEvent> identify(int windowId, int slotCount, long now);
 
     boolean matches(int windowId, TargetRef target);
+
+    default boolean networkWindow() { return false; }
+    default boolean machineWindow() { return false; }
+    default long internalCount(ItemKey key) { return -1; }
+
+    default boolean canTakeOne(ItemKey item) { return false; }
+
+    default boolean canFill(Map<String,String> params) { return false; }
+
+    default boolean selectedCarrier(int index, ItemKey key) { return false; }
+
+    default boolean awaitingInventory() { return false; }
+
+    default String verifiedType(String raw) { return raw; }
+
+    default void prepareOpen(TargetRef target, Map<String, String> parameters) {}
 
     /** Hide only an owned window with a complete verified baseline, before the next task tick. */
     boolean enterSilentMode(int windowId, TargetRef target);

@@ -15,3 +15,5 @@
 4. 拓扑快照仅在 `minBound` 到 `maxBound` 内有效。若 `degradedPartial()` 为真，后续 tick 使用相同中心和半径继续采样，禁止将范围外坐标推断为空气。
 
 本模块不包含 Forge 事件注册和游戏启动接线。可在仓库根目录运行 `./gradlew.bat verifyModuleBoundaries :platform-perception:test` 做独立验证，实机 P01–P03 仍需完成装配后复测。
+
+仓储按实际端口、当前授权和实例读取客户端数据。无线终端、网络库存及机器本体与窗口物理槽分开处理。空容器转换只在副本上检查。详见[仓储说明](../../docs/storage.md)。

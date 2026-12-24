@@ -56,7 +56,8 @@ public final class Ae2TerminalProtocolAdapter implements ProtocolAdapter {
     @Override
     public boolean isPathVerified(Map<String, String> parameters) {
         String direction = parameters.get(MotorParameterKeys.OPERATION_DIRECTION);
-        return available && (MotorParameterKeys.DIR_WITHDRAW.equalsIgnoreCase(direction)
+        return available && ("TAKE_SINGLE".equals(direction) || "FILL_CARRIER".equals(direction)
+            || MotorParameterKeys.DIR_WITHDRAW.equalsIgnoreCase(direction)
             || MotorParameterKeys.DIR_DEPOSIT.equalsIgnoreCase(direction));
     }
 
