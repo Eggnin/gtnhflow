@@ -3,7 +3,7 @@
 > **任何 AI 代理或开发者在评审、设计、开发或修 Bug 前，必须按以下顺序阅读：**
 
 1. **[docs/ARCHITECTURE_RULES.md](docs/ARCHITECTURE_RULES.md)** —— 底层架构宪法（锁定；未经项目所有者本次明确书面授权，严禁修改、删除、弱化或绕过其中任何条款，历史授权不延续）。
-2. **[docs/MODULE_MAP.md](docs/MODULE_MAP.md)** —— 9 个模块的责任归属、跨模块交接与协作约定。
+2. **[docs/MODULE_MAP.md](docs/MODULE_MAP.md)** —— 各模块的责任归属、跨模块交接与协作约定。
 3. **[docs/CHANGELOG.md](docs/CHANGELOG.md)** —— 最近更新记录（任何实质改动结束前，必须按模板在顶部追加记录）。
 4. **本次涉及的主规格与对应模块边界卡**：
    - 契约 / 门禁 / 运行时 / 编译边界：[specs/platform-core.md](specs/platform-core.md)
@@ -11,6 +11,7 @@
    - 寻路 / 物理交互 / 容器回执：[specs/platform-motor.md](specs/platform-motor.md)
    - 黑匣子日志 / 快照 / 本地保存：[specs/platform-diagnostics.md](specs/platform-diagnostics.md)
    - 1 号插件（自动合成白名单与规划）：[specs/feature-crafting.md](specs/feature-crafting.md)
+   - 按量取物插件：[specs/feature-storage.md](specs/feature-storage.md)
    - 改动任意模块前，必读该目录下 `modules/<module>/README.md`。
 
 ## 同步与交付规范

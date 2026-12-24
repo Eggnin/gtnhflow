@@ -55,8 +55,11 @@ public final class ClientEvents {
         Runtime.getRuntime()
             .addShutdownHook(new Thread(diagnostics::close, "GTNHFlow-Diagnostics-Shutdown"));
         Mc1710WorldProbeAccess world = new Mc1710WorldProbeAccess(clock);
-        Mc1710MotorPlayerController player = new Mc1710MotorPlayerController(world.itemKeyAdapter()::fromItemStack);
+        Mc1710MotorPlayerController player = new Mc1710MotorPlayerController(
+            world.itemKeyAdapter()::fromItemStack,
+            StorageWiring.ENABLED);
         ClientPlatform platform = new ClientPlatform(clock, world, player, diagnostics);
+        StorageWiring.install(platform, world, clock);
         ClientEvents events = new ClientEvents(client, platform);
         FMLCommonHandler.instance()
             .bus()

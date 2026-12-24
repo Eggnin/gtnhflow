@@ -3,13 +3,16 @@ package com.gtnhflow.api.publicapi.perception;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 
 /**
@@ -35,6 +38,16 @@ public interface WorldPerception {
     Optional<ContainerInventorySnapshot> latestInventory(TargetRef targetRef, TelemetrySource minimumTrustSource);
 
     List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId);
+
+    /** Alternatives for one exact amount. No slot, reservation or permission is granted. */
+    default List<StorageWithdrawalRequest> windowWithdrawalCandidates(ItemKey item, long quantity, long maxAgeMs) {
+        return Collections.emptyList();
+    }
+
+    /** A destination from this exact confirmed window, never a display or container index. */
+    default OptionalInt emptyBackpackSlot(ContainerSessionId window) {
+        return OptionalInt.empty();
+    }
 
     /**
      * Summarizes cached evidence meeting the source and freshness requirements. Implementations

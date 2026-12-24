@@ -76,7 +76,31 @@ final class MixinTargetContractTest {
         assertPacketTarget(mappings, "onOpenWindow", S2DPacketOpenWindow.class, "func_147265_a", "RETURN");
         assertPacketTarget(mappings, "onWindowItems", S30PacketWindowItems.class, "func_147241_a", "HEAD");
         assertPacketTarget(mappings, "onSetSlot", S2FPacketSetSlot.class, "func_147266_a", "HEAD");
+        assertAppliedTarget(mappings, "afterWindowItems", S30PacketWindowItems.class, "func_147241_a",
+            "func_75131_a", 1, 2);
+        assertAppliedTarget(mappings, "afterSetSlot", S2FPacketSetSlot.class, "func_147266_a",
+            "func_70437_b", -1, 1);
         assertPacketTarget(mappings, "onConfirmTransaction", S32PacketConfirmTransaction.class, "func_147239_a", "RETURN");
+    }
+
+    private static void assertAppliedTarget(JsonObject mappings, String callback, Class<?> packet,
+        String srg, String targetSrg, int ordinal, int calls) throws Exception {
+        assertPacketTarget(mappings, callback, packet, srg, "INVOKE");
+        Inject inject = MixinNetHandlerPlayClient.class.getDeclaredMethod("gtnhflow$" + callback,
+            packet, CallbackInfo.class).getAnnotation(Inject.class);
+        At at = inject.at()[0];
+        Assertions.assertEquals(At.Shift.AFTER, at.shift());
+        Assertions.assertEquals(ordinal, at.ordinal());
+        String mixin = Type.getInternalName(MixinNetHandlerPlayClient.class);
+        Assertions.assertTrue(mappings.getAsJsonObject(mixin).get(at.target()).getAsString().contains(";" + targetSrg + "("));
+        int count = 0;
+        for (AbstractInsnNode instruction : target(NetHandlerPlayClient.class, inject.method()[0]).instructions) {
+            if (instruction instanceof MethodInsnNode) {
+                MethodInsnNode call = (MethodInsnNode) instruction;
+                if (at.target().equals("L" + call.owner + ";" + call.name + call.desc)) count++;
+            }
+        }
+        Assertions.assertEquals(calls, count);
     }
 
     private static void assertPacketTarget(JsonObject mappings, String callback, Class<?> packet, String srg,

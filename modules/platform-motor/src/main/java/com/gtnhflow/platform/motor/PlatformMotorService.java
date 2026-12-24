@@ -36,6 +36,7 @@ import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
 import com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator;
+import com.gtnhflow.platform.motor.container.AppliedWindowSync;
 import com.gtnhflow.platform.motor.container.ProtocolAdapter;
 import com.gtnhflow.platform.motor.nav.ContinuousLeaseController;
 import com.gtnhflow.platform.motor.nav.ReachabilityAnalyzer;
@@ -57,6 +58,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     private final AtomicExecutionCoordinator atomicCoordinator;
     private final ReachabilityAnalyzer reachabilityAnalyzer;
     private final WindowObserver observations;
+    private final AppliedWindowSync applied;
 
     private MotorReportListener reportListener;
     private SessionId activeSessionId;
@@ -84,6 +86,12 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
             reachabilityAnalyzer,
             diagnosticsSink,
             protocolAdapters);
+        applied = new AppliedWindowSync(playerController, atomicCoordinator);
+    }
+
+    public void bindWindowPublisher(AppliedWindowSync.Publisher publisher) {
+        requireClientThread();
+        applied.bind(Objects.requireNonNull(publisher));
     }
 
     public ReachabilityAnalyzer reachabilityAnalyzer() {
@@ -129,7 +137,11 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
                 MotorReasonCodes.LEASE_ACTIVE, "已有连续控制租约", 0L, null, Collections.emptyList(),
                 Collections.emptyList(), Collections.emptySet(), false, clock.monotonicNanos());
         }
-        return atomicCoordinator.executeAtomic(permit);
+        try {
+            return atomicCoordinator.executeAtomic(permit);
+        } finally {
+            applied.releaseIfIdle();
+        }
     }
 
     @Override
@@ -168,11 +180,13 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public void onClientTick(long nowMonotonicNanos) {
         requireClientThread();
+        applied.tick();
         ControlLeaseReport leaseReport = leaseController.onClientTick(nowMonotonicNanos);
         if (leaseReport != null) {
             deliverLeaseReport(leaseReport);
         }
         MotorExecutionReport atomicReport = atomicCoordinator.onClientTick(nowMonotonicNanos);
+        applied.releaseIfIdle();
         if (atomicReport != null) {
             deliverAtomicReport(atomicReport);
         }
@@ -184,6 +198,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         if (activeSessionId == null || !activeSessionId.equals(sessionId)) return;
         // Drop all matching state before callbacks, which may synchronously re-enter the motor.
         MotorExecutionReport interrupted = atomicCoordinator.revokeTask(sessionId, taskId, generation, reason);
+        applied.releaseIfIdle();
         leaseController.revokeTask(sessionId, taskId, generation, reason);
         if (interrupted != null) deliverAtomicReport(interrupted);
     }
@@ -199,6 +214,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         } finally {
             // A failed input adapter must not leave a late window eligible for silent binding.
             MotorExecutionReport atomicReport = atomicCoordinator.onEmergencyOrTakeover(reason);
+            applied.reset();
             if (atomicReport != null) {
                 deliverAtomicReport(atomicReport);
             }
@@ -218,6 +234,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public void onBlockUseObserved(BlockPos3 position, int face, long time) {
         requireClientThread();
+        deliverApplied(applied.competingAction());
         observations.blockUse(position, face, time);
     }
 
@@ -242,7 +259,25 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     @Override
     public void onWindowClickObserved(int windowId, int slotIndex, int button, int mode, short actionNumber, long time) {
         requireClientThread();
+        deliverApplied(applied.competingAction());
         observations.click(windowId, slotIndex, button, mode, actionNumber, time);
+    }
+
+    @Override
+    public void onWindowContentsApplied(int id, int count, long now) {
+        requireClientThread();
+        deliverApplied(applied.contentsApplied(id, count, now));
+    }
+
+    @Override
+    public void onCursorApplied(boolean empty, long now) {
+        requireClientThread();
+        deliverApplied(applied.cursorApplied(empty, now));
+    }
+
+    private void deliverApplied(MotorExecutionReport report) {
+        applied.releaseIfIdle();
+        if (report != null) deliverAtomicReport(report);
     }
 
     @Override
@@ -250,8 +285,10 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         requireClientThread();
         // A player opening the inventory takes the controls, not ownership of a navigation task.
         leaseController.yieldForPlayerInput();
+        if (applied.deferDisplay(event)) return ContainerHookDecision.PASS_THROUGH;
         List<MotorExecutionReport> reports = new ArrayList<MotorExecutionReport>(1);
         ContainerHookDecision decision = atomicCoordinator.onWindowOpen(event, reports);
+        applied.releaseIfIdle();
         for (MotorExecutionReport report : reports) {
             deliverAtomicReport(report);
         }
@@ -265,6 +302,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
             observations.close(windowId, closedAtMonotonicNanos);
         } finally {
             MotorExecutionReport report = atomicCoordinator.onWindowClosed(windowId, closedAtMonotonicNanos);
+            applied.releaseIfIdle();
             if (report != null) {
                 deliverAtomicReport(report);
             }
@@ -358,6 +396,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         this.activeSessionId = Objects.requireNonNull(sessionId, "sessionId");
         this.activeDimensionId = Objects.requireNonNull(dimensionId, "dimensionId");
         observations.reset(sessionId, dimensionId);
+        applied.discardSession();
         atomicCoordinator.onSessionInvalidated("NEW_SESSION_STARTED");
         leaseController.onSessionInvalidated("NEW_SESSION_STARTED");
     }
@@ -371,6 +410,7 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
         this.activeSessionId = null;
         this.activeDimensionId = null;
         observations.reset(null, null);
+        applied.discardSession();
         String effective = reason == null ? MotorReasonCodes.SESSION_STALE : reason;
         atomicCoordinator.onSessionInvalidated(effective);
         leaseController.onSessionInvalidated(effective);
@@ -385,6 +425,8 @@ public final class PlatformMotorService implements MotorService, MotorTaskRevoca
     }
 
     private void deliverAtomicReport(MotorExecutionReport report) {
+        applied.releaseIfIdle();
+        applied.publishConfirmed(report);
         MotorReportListener listener = this.reportListener;
         if (listener != null) {
             listener.onAtomicExecutionReport(report);

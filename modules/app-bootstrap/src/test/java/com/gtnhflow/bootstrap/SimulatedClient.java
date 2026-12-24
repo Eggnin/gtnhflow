@@ -29,7 +29,7 @@ import com.gtnhflow.platform.perception.PhysicalBlockInfo;
 import com.gtnhflow.platform.perception.WorldProbeAccess;
 
 /** Vanilla chest layout and shift-click prediction. World, item identity and server events are simulated. */
-final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
+class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
 
     static final BlockPos3 CHEST = new BlockPos3(2, 64, 0);
     static final BlockPos3 OTHER = new BlockPos3(0, 64, 2);

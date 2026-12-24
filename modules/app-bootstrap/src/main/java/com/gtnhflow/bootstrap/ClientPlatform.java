@@ -57,6 +57,7 @@ final class ClientPlatform {
         // These callbacks are invoked only after construction. Only the kernel can issue permits.
         // No extra protocol adapter is enabled without its own verified receipt path.
         motor = new PlatformMotorService(clock, player, capture, this::renewLease, Collections.emptyList());
+        motor.bindWindowPublisher(perception::ingestVerifiedWindow);
         ui = new UiHost(diagnostics, clock::clientTick, clock::monotonicNanos);
         runtime = new PlatformRuntime(
             clock,
@@ -74,6 +75,7 @@ final class ClientPlatform {
             runtime.storageViews()::contains,
             runtime.storageViews()::change,
             runtime.storageViews()::hasPosition);
+        perception.bindWithdrawalAccess(runtime.storageViews()::withdrawalAllowed);
         runtime.sessionManager()
             .addListener(motor);
         // The probe port already receives world starts. The listener also handles a final disconnect.
@@ -156,6 +158,18 @@ final class ClientPlatform {
     }
 
     private final class WindowEvents implements ContainerWindowHook {
+
+        @Override
+        public void onWindowContentsApplied(int id, int count, long now) {
+            motor.onWindowContentsApplied(id, count, now);
+            invalidateUnboundWindow();
+        }
+
+        @Override
+        public void onCursorApplied(boolean empty, long now) {
+            motor.onCursorApplied(empty, now);
+            invalidateUnboundWindow();
+        }
 
         @Override
         public void onBlockUseObserved(BlockPos3 position, int face, long now) {

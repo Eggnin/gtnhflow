@@ -101,6 +101,20 @@ public final class AtomicExecutionCoordinator {
         return windowVerifier.activeSession().map(ContainerSessionState::sessionId);
     }
 
+    boolean awaitingOpen() {
+        return pendingOperation != null && pendingOperation.command.kind == ActionKind.OPEN_CONTAINER
+            && windowVerifier.pendingOpen().isPresent();
+    }
+
+    boolean awaitingClickResync() {
+        return pendingOperation != null && pendingOperation.command.kind == ActionKind.CONTAINER_CLICK
+            && (pendingOperation.awaitingResyncAfterS32Reject || pendingOperation.accepted);
+    }
+
+    Optional<ContainerSessionState> verifiedBaseline() {
+        return windowVerifier.activeSession().filter(ContainerSessionState::isBaselineSynced);
+    }
+
     /**
      * Evaluates G06 feasibility for atomic actions.
      */
@@ -109,9 +123,10 @@ public final class AtomicExecutionCoordinator {
         if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             String direction = request.parameters().getOrDefault(MotorParameterKeys.OPERATION_DIRECTION,
                 MotorParameterKeys.DIR_WITHDRAW);
-            boolean insert = request.actionKind() == ActionKind.ATOMIC_TRANSFER
-                && (MotorParameterKeys.DIR_DEPOSIT.equalsIgnoreCase(direction)
-                    || MotorParameterKeys.DIR_DIRECT_INSERT.equalsIgnoreCase(direction));
+            boolean insert = request.actionKind() == ActionKind.CONTAINER_CLICK
+                ? MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction)
+                : MotorParameterKeys.DIR_DEPOSIT.equalsIgnoreCase(direction)
+                    || MotorParameterKeys.DIR_DIRECT_INSERT.equalsIgnoreCase(direction);
             AccessCapability required = insert ? AccessCapability.INSERT : AccessCapability.EXTRACT;
             if (request.requiredCapability() != required) {
                 return rejectPrecheck("ACCESS_DENIED", "取放方向与授权不符，需 " + required,
@@ -140,7 +155,7 @@ public final class AtomicExecutionCoordinator {
         }
         ActionKind kind = request.kind;
         if ((kind == ActionKind.OPEN_CONTAINER || kind == ActionKind.CLOSE_CONTAINER
-            || kind == ActionKind.CONTAINER_CLICK) && !playerController.supportsVerifiedWindowProtocol()) {
+            || kind == ActionKind.CONTAINER_CLICK) && !supportsWindow(request)) {
             return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH,
                 "尚未验证窗口目标、初始同步与交易号，已禁止自动开窗和点击", null);
         }
@@ -638,6 +653,7 @@ public final class AtomicExecutionCoordinator {
         }
         ContainerSessionState session = windowVerifier.activeSession().orElse(null);
         if (session != null && (session.windowId() != playerController.currentOpenWindowId()
+            || playerController.windowTransport().filter(t -> !t.matches(session.windowId(), session.targetRef())).isPresent()
             || !FourFactorWindowVerifier.matchesContainerType(session.containerTypeName(),
                 playerController.currentOpenContainerType()))) {
             return onEmergencyOrTakeover(MotorReasonCodes.WINDOW_CHANGED);
@@ -707,6 +723,7 @@ public final class AtomicExecutionCoordinator {
      */
     public MotorExecutionReport onEmergencyOrTakeover(String reason) {
         // Never touch cursor items, never reverse-click, never send close window!
+        windowVerifier.clearPendingOpen();
         windowVerifier.invalidateActiveSession();
         if (pendingOperation == null) {
             return null;
@@ -723,6 +740,11 @@ public final class AtomicExecutionCoordinator {
     }
 
     // --- G06 Prechecks ---
+
+    private boolean supportsWindow(AtomicCommand request) {
+        return playerController.windowTransport().map(t -> t.supports(request.kind, request.target, request.parameters))
+            .orElseGet(playerController::supportsVerifiedWindowProtocol);
+    }
 
     private MotorPrecheckResult precheckOpenContainer(AtomicCommand request) {
         SlotSnapshot cursor = playerController.readCursorSlot();
@@ -804,13 +826,16 @@ public final class AtomicExecutionCoordinator {
             params.get(MotorParameterKeys.PROTOCOL_TYPE), ProtocolChannelType.VANILLA_CONTAINER_S32);
         ContainerSessionState session = windowVerifier.activeSession().get();
         if (protocol != ProtocolChannelType.VANILLA_CONTAINER_S32
-            || !FourFactorWindowVerifier.matchesContainerType("ContainerChest", session.containerTypeName())) {
+            || (!playerController.windowTransport().isPresent()
+                && !FourFactorWindowVerifier.matchesContainerType("ContainerChest", session.containerTypeName()))) {
             return rejectPrecheck(MotorReasonCodes.UNVERIFIED_PROTOCOL_PATH, "此容器没有已验证的标准点击协议", null);
         }
 
         String direction = params.getOrDefault(MotorParameterKeys.OPERATION_DIRECTION, MotorParameterKeys.DIR_WITHDRAW);
         boolean place = MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction);
         boolean pickup = MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction);
+        boolean half = MotorParameterKeys.DIR_PICKUP_HALF.equalsIgnoreCase(direction);
+        boolean putBack = MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction);
         boolean withdraw = MotorParameterKeys.DIR_WITHDRAW.equalsIgnoreCase(direction)
             || MotorParameterKeys.DIR_SHIFT_TRANSFER.equalsIgnoreCase(direction);
         int mode = parseInt(params.getOrDefault(MotorParameterKeys.CLICK_MODE, "0"), -1);
@@ -819,11 +844,12 @@ public final class AtomicExecutionCoordinator {
         if (mode == 4 || slot == -999) {
             return rejectPrecheck(MotorReasonCodes.FORBIDDEN_DROP_ACTION, "禁止丢弃或点击窗口外部", null);
         }
-        if ((withdraw && params.containsKey(MotorParameterKeys.TARGET_SLOT))
+        if ((!place && params.containsKey(MotorParameterKeys.TARGET_SLOT))
             || (place && params.containsKey(MotorParameterKeys.SOURCE_SLOT))) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "当前点击模式不能保证指定额外槽号", null);
         }
-        if (slot < 0 || (!place && !pickup && !withdraw) || mode != (withdraw ? 1 : 0) || button != 0) {
+        if (slot < 0 || (!place && !pickup && !withdraw && !half && !putBack)
+            || mode != (withdraw ? 1 : 0) || button != (half || putBack ? 1 : 0)) {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "无效的槽号、点击方向或点击模式", null);
         }
         ItemKey item = parseItemKey(params);
@@ -832,7 +858,14 @@ public final class AtomicExecutionCoordinator {
             return rejectPrecheck(MotorReasonCodes.INVALID_PARAMETERS, "缺少精确物品身份或数量", null);
         }
         SlotSnapshot cursor = playerController.readCursorSlot();
-        if (place) {
+        if (putBack) {
+            SlotSnapshot source = findSlot(session.containerSlots(), slot);
+            if (!session.canReturnTo(slot, cursor) || units != 1 || cursor.count() <= 1 || cursor.count() > 64
+                || !cursor.itemKey().filter(item::equals).isPresent() || source == null
+                || !item.equals(source.itemKey().orElse(item)) || source.count() > 64 - cursor.count()) {
+                return rejectPrecheck(MotorReasonCodes.CURSOR_MISMATCH, "只能将已核实的持物逐件放回原槽", null);
+            }
+        } else if (place) {
             if (!session.ownsCursor(cursor) || !matchesStack(cursor, item, units)) {
                 return rejectPrecheck(MotorReasonCodes.CURSOR_MISMATCH, "光标与上一次已确认拾取不符", null);
             }
@@ -846,10 +879,12 @@ public final class AtomicExecutionCoordinator {
             if (isCursorUnsafe(cursor) || isCursorUnsafe(session.cursorSlot())) {
                 return rejectPrecheck(MotorReasonCodes.CURSOR_OCCUPIED, "光标非空或状态未知", null);
             }
-            if (!matchesStack(findSlot(session.containerSlots(), slot), item, units)) {
+            SlotSnapshot source = findSlot(session.containerSlots(), slot);
+            if (half ? source == null || source.count() > 64 || !source.itemKey().filter(item::equals).isPresent()
+                || units != (source.count() + 1) / 2 : !matchesStack(source, item, units)) {
                 return rejectPrecheck(MotorReasonCodes.SOURCE_MUTATION_CONFLICT, "来源槽物品或整堆数量与请求不符", null);
             }
-            // Stage 2 permits a full-stack withdrawal only when a free destination is known.
+            // Do not acquire a stack when there is no available backpack destination.
             if (session.playerSlots().stream().noneMatch(s -> s.presence() == SlotPresence.EMPTY)) {
                 return rejectPrecheck(MotorReasonCodes.INVENTORY_FULL, "背包没有已确认的空槽", null);
             }
@@ -1043,6 +1078,10 @@ public final class AtomicExecutionCoordinator {
         windowVerifier.armPendingOpen(expectation);
         try {
             playerController.sendOpenContainerRightClick(target, reachReport.selectedFace().get(), forceSneak);
+        } catch (WindowTransport.NotSent refused) {
+            windowVerifier.clearPendingOpen();
+            return settlePending(ActionOutcomeState.NOT_SENT, "OPEN_CANCELLED", refused.getMessage(),
+                0L, false, clock.monotonicNanos());
         } catch (RuntimeException ex) {
             windowVerifier.clearPendingOpen();
             return settlePending(
@@ -1140,6 +1179,9 @@ public final class AtomicExecutionCoordinator {
             short actionNumber = playerController.sendWindowClick(session.windowId(), clickSlot, button, clickMode);
             pendingOperation.actionNumber = actionNumber;
             pendingOperation.hasActionNumber = true;
+        } catch (WindowTransport.NotSent refused) {
+            return settlePending(ActionOutcomeState.NOT_SENT, "SLOT_REFUSED", refused.getMessage(),
+                0L, false, clock.monotonicNanos());
         } catch (RuntimeException ex) {
             return settlePending(
                 ActionOutcomeState.UNKNOWN,
@@ -1443,8 +1485,8 @@ public final class AtomicExecutionCoordinator {
             ContainerSessionState session = windowVerifier.activeSession().get();
             session.setInFlightClickActionId(null);
             if (state == ActionOutcomeState.CONFIRMED && op.transferExpectation != null
-                && MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(op.transferExpectation.direction())) {
-                session.confirmPickup(afterCursor);
+                && op.transferExpectation.sourceSlot().isPresent() && afterCursor.count() > 0) {
+                session.confirmPickup(afterCursor, op.transferExpectation.sourceSlot().get());
             }
         }
 

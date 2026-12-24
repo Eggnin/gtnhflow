@@ -44,6 +44,8 @@ public final class MotorParameterKeys {
     public static final String DIR_WITHDRAW = "WITHDRAW";
     public static final String DIR_DEPOSIT = "DEPOSIT";
     public static final String DIR_PICKUP_TO_CURSOR = "PICKUP_TO_CURSOR";
+    public static final String DIR_PICKUP_HALF = "PICKUP_HALF";
+    public static final String DIR_RETURN_ONE = "RETURN_ONE_TO_SOURCE";
     public static final String DIR_PLACE_FROM_CURSOR = "PLACE_FROM_CURSOR";
     public static final String DIR_SHIFT_TRANSFER = "SHIFT_TRANSFER";
     public static final String DIR_DIRECT_EXTRACT = "DIRECT_EXTRACT";

@@ -18,6 +18,7 @@ import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.platform.motor.MotorPlayerController;
 import com.gtnhflow.platform.motor.MotorWorldTopology;
+import com.gtnhflow.platform.motor.container.WindowTransport;
 import com.gtnhflow.platform.motor.nav.Rotation;
 
 import net.minecraft.client.Minecraft;
@@ -33,8 +34,8 @@ import net.minecraft.util.Vec3;
  * Live Minecraft 1.7.10 implementation of {@link MotorPlayerController}
  * (specs/platform-motor.md §1–§3).
  *
- * <p>Movement inputs are layered over the player’s controls. Window and transfer transports
- * remain disabled until their target identity and receipts have been verified in game.
+ * <p>Movement inputs are layered over the player's controls. Only a separately installed,
+ * target-specific transport may handle windows. Other protocols remain disabled.
  */
 public final class Mc1710MotorPlayerController implements MotorPlayerController {
 
@@ -45,9 +46,20 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
         new EnumMap<SimulatedInput, Boolean>(SimulatedInput.class);
 
     private final Function<ItemStack, Optional<ItemKey>> itemIdentity;
+    private final IronChestTransport windows;
 
     public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity) {
+        this(itemIdentity, false);
+    }
+
+    public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity, boolean localWindows) {
         this.itemIdentity = Objects.requireNonNull(itemIdentity, "itemIdentity");
+        windows = localWindows ? new IronChestTransport() : null;
+    }
+
+    @Override
+    public Optional<WindowTransport> windowTransport() {
+        return Optional.ofNullable(windows);
     }
 
     private static Minecraft mc() {
@@ -354,17 +366,20 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
 
     @Override
     public void sendOpenContainerRightClick(BlockPos3 position, BlockFace face, boolean forceSneak) {
-        throw unverified();
+        if (windows == null || forceSneak) throw unverified();
+        windows.open(position, face);
     }
 
     @Override
     public short sendWindowClick(int windowId, int slotIndex, int button, int mode) {
-        throw unverified();
+        if (windows == null) throw unverified();
+        return windows.click(windowId, slotIndex, button, mode);
     }
 
     @Override
     public void sendCloseWindow(int windowId) {
-        throw unverified();
+        if (windows == null) throw unverified();
+        windows.close(windowId);
     }
 
     @Override

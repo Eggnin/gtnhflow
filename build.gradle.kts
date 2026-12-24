@@ -7,6 +7,7 @@ tasks.register("verifyModuleBoundaries") {
     description = "Verifies physical Gradle module dependency isolation, pure-Java purity, compileOnly containment, bundle consistency, and cycle-freedom (B01/B02)."
 
     val gtnhflowEnableCraftingPlugin = providers.gradleProperty("gtnhflowEnableCraftingPlugin").get().toBoolean()
+    val storageEnabled = providers.gradleProperty("gtnhflowEnableStoragePlugin").get().toBoolean()
 
     val expectedProjectDeps: Map<String, Set<String>> = mapOf(
         ":platform-api-public" to emptySet(),
@@ -18,6 +19,7 @@ tasks.register("verifyModuleBoundaries") {
         ":platform-ui" to setOf(":platform-api-public"),
         ":platform-mixins" to setOf(":platform-api-public", ":platform-api-internal"),
         ":feature-crafting" to setOf(":platform-api-public"),
+        ":feature-storage" to setOf(":platform-api-public"),
     )
 
     val expectedBootstrapDeps: Set<String> = buildSet {
@@ -32,6 +34,7 @@ tasks.register("verifyModuleBoundaries") {
         if (gtnhflowEnableCraftingPlugin) {
             add(":feature-crafting")
         }
+        if (storageEnabled) add(":feature-storage")
     }
 
     val projectDepConfigs = setOf(
@@ -45,6 +48,7 @@ tasks.register("verifyModuleBoundaries") {
     )
 
     val pureZeroExternalModules = setOf(
+        ":feature-storage",
         ":platform-api-public",
         ":platform-api-internal",
         ":platform-runtime",

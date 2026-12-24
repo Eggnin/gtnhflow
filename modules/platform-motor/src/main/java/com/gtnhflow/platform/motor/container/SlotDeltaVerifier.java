@@ -149,6 +149,8 @@ public final class SlotDeltaVerifier {
         Map<Integer, SlotSnapshot> player = index(afterPlayer);
         String direction = expectation.direction();
         boolean pickup = MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction);
+        boolean half = MotorParameterKeys.DIR_PICKUP_HALF.equalsIgnoreCase(direction);
+        boolean putBack = MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction);
         boolean place = MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction);
         boolean withdraw = MotorParameterKeys.DIR_WITHDRAW.equalsIgnoreCase(direction)
             || MotorParameterKeys.DIR_SHIFT_TRANSFER.equalsIgnoreCase(direction);
@@ -157,7 +159,7 @@ public final class SlotDeltaVerifier {
         Integer src = place ? null : expectation.sourceSlot;
         Integer dst = pickup ? null : expectation.targetSlot;
 
-        if (item == null || units <= 0 || !(withdraw || pickup || place)
+        if (item == null || units <= 0 || !(withdraw || pickup || place || half || putBack)
             || (place ? dst == null : src == null)) {
             return conflict(MotorReasonCodes.INVALID_PARAMETERS, "缺少可核对的方向、物品、数量或槽号");
         }
@@ -165,6 +167,10 @@ public final class SlotDeltaVerifier {
             || !source.keySet().equals(container.keySet()) || !inventory.keySet().equals(player.keySet())
             || !validCursor(beforeCursor) || !validCursor(afterCursor)) {
             return conflict(MotorReasonCodes.S32_RESYNC_CONFLICT, "窗口、背包或光标快照不完整");
+        }
+        if (half || putBack) {
+            return verifySplit(half, src, item, units, source, container, inventory.equals(player),
+                beforeCursor, afterCursor, afterS32Rejection);
         }
         if ((!place && !SlotSnapshot.occupied(src, item, units).equals(source.get(src)))
             || (dst != null && !SlotSnapshot.empty(dst).equals(inventory.get(dst)))
@@ -211,6 +217,37 @@ public final class SlotDeltaVerifier {
         return conflict(afterS32Rejection ? MotorReasonCodes.S32_RESYNC_CONFLICT : code,
             "预期 " + units + " × " + item + "，实测源槽 " + container.get(src)
                 + "，背包变化 " + gained + "，光标 " + afterCursor);
+    }
+
+    /** A right-click changes only the owned cursor and its original chest slot. */
+    private static VerificationResult verifySplit(boolean pickup, int slot, ItemKey item, long units,
+        Map<Integer, SlotSnapshot> before, Map<Integer, SlotSnapshot> after, boolean sameBag,
+        SlotSnapshot cursor, SlotSnapshot result, boolean resync) {
+        SlotSnapshot source = before.get(slot);
+        if (source == null || !sameBag || !item.equals(source.itemKey().orElse(item))
+            || !item.equals(cursor.itemKey().orElse(item)) || source.count() > 64 || cursor.count() > 64
+            || (pickup ? cursor.count() != 0 || units != (source.count() + 1) / 2
+                : units != 1 || cursor.count() <= 1 || source.count() + cursor.count() > 64)) {
+            return conflict(MotorReasonCodes.SOURCE_MUTATION_CONFLICT, "拆堆前值或背包变化不符");
+        }
+        if (resync && before.equals(after) && cursor.equals(result)) {
+            return new VerificationResult(ActionOutcomeState.REJECTED, 0, MotorReasonCodes.S32_REJECTED_NO_EFFECT,
+                "重同步已确认拆堆未生效", false, null);
+        }
+        long delta = pickup ? units : -1;
+        long left = source.count() - delta;
+        SlotSnapshot expected = left == 0 ? SlotSnapshot.empty(slot) : SlotSnapshot.occupied(slot, item, left);
+        if (!expected.equals(after.get(slot))
+            || !SlotSnapshot.occupied(0, item, cursor.count() + delta).equals(result)) {
+            return conflict(MotorReasonCodes.S32_RESYNC_CONFLICT, "拆堆时原槽与临时持物的增减不符");
+        }
+        List<String> unrelated = new ArrayList<>();
+        before.forEach((index, prior) -> {
+            if (index != slot && !prior.equals(after.get(index))) unrelated.add("slot[" + index + "] changed");
+        });
+        return new VerificationResult(ActionOutcomeState.CONFIRMED, units,
+            resync ? MotorReasonCodes.S32_RESYNC_CONFIRMED : MotorReasonCodes.S32_CONFIRMED,
+            "已核对拆堆原槽与临时持物", !unrelated.isEmpty(), unrelated);
     }
 
     private static VerificationResult conflict(String reason, String message) {

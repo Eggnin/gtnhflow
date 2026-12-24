@@ -39,7 +39,7 @@ public final class GtnhFlowMod {
         if (event.getSide()
             .isClient()) {
             ClientEvents.install();
-            LOG.info("GTNH Flow {} client lifecycle installed with no registered plugins.", Tags.VERSION);
+            LOG.info("GTNH Flow {} client lifecycle installed.", Tags.VERSION);
         }
     }
 }

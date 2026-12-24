@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import com.gtnhflow.api.internal.hook.TelemetryHookDecision;
 import com.gtnhflow.api.internal.hook.TelemetryPacketHook;
@@ -22,6 +23,7 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
@@ -30,6 +32,7 @@ import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.model.SlotPresence;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
@@ -69,7 +72,14 @@ public final class WorldPerceptionService
     private SpatialAccessPolicy activeSpatialPolicy = SpatialAccessPolicy.empty();
     private final java.util.Set<String> reportedAdapters = new java.util.HashSet<String>();
     private long eventSequence;
+    private ContainerSessionId syncedWindow;
+    private OptionalInt emptyDestination = OptionalInt.empty();
     private java.util.function.Predicate<TargetRef> temporaryView = ref -> false;
+    private java.util.function.Predicate<TargetRef> temporaryWithdrawal = ref -> false;
+
+    public void bindWithdrawalAccess(java.util.function.Predicate<TargetRef> allowed) {
+        temporaryWithdrawal = Objects.requireNonNull(allowed);
+    }
     private java.util.function.Predicate<BlockPos3> hasViewPosition = pos -> false;
     private java.util.function.BiConsumer<TargetRef, Boolean> changeView;
 
@@ -114,6 +124,18 @@ public final class WorldPerceptionService
             return canView(ref) ? "本次已允许查看，请打开此终端以读取库存估算" : "未能授权此终端";
         }
         return canView(ref) ? "本次已允许查看，等待客户端同步" : "已授权此半箱，请另选另一半授权";
+    }
+
+    /** The command host supplies the player gesture. Check policy before the runtime records it. */
+    public boolean mayGrantLocalWithdrawal(TargetRef ref) {
+        if (ref == null || ref.endpointId().isPresent() || !"container.local_chest".equals(ref.resourceKey().namespace())
+            || !evidenceStore.isCurrent(ref) || !isAdapterAvailable("iron_chest_window")) return false;
+        for (AccessCapability capability : new AccessCapability[] {
+            AccessCapability.VIEW, AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.INSERT }) {
+            SpatialAccessDecision decision = spatialAccessEvaluator.evaluate(activeSpatialPolicy, ref, capability);
+            if (!decision.allowed() && !"DEFAULT_DENY".equals(decision.reasonCode())) return false;
+        }
+        return true;
     }
 
     public WorldPerceptionService(
@@ -228,6 +250,7 @@ public final class WorldPerceptionService
      * alternative, never a batch. Filter access before merging physical aliases so a view-only
      * entrance cannot hide a usable one. The caller still needs a supported protocol and G01-G07.
      */
+    @Override
     public List<StorageWithdrawalRequest> windowWithdrawalCandidates(ItemKey item, long quantity, long maxAgeMs) {
         Objects.requireNonNull(item, "item");
         if (quantity <= 0 || maxAgeMs <= 0) {
@@ -243,7 +266,11 @@ public final class WorldPerceptionService
         for (ContainerInventorySnapshot source : inventories) {
             StorageWithdrawalRequest request = new StorageWithdrawalRequest(source.targetRef(), source.stamp(), item, quantity);
             if (!request.matchesSelection(source, now, maxAgeMs)) continue;
-            if (source.slotOrderTrusted() && !request.uniqueWholeStackSlot(source, now, maxAgeMs).isPresent()) continue;
+            if (source.slotOrderTrusted()) {
+                if (source.itemSlots().stream().anyMatch(slot -> !slot.isKnown())) continue;
+                if (!"container.local_chest".equals(source.targetRef().resourceKey().namespace())
+                    && !request.uniqueWholeStackSlot(source, now, maxAgeMs).isPresent()) continue;
+            }
             matches.add(request);
         }
         return Collections.unmodifiableList(matches);
@@ -276,10 +303,18 @@ public final class WorldPerceptionService
         if (!targetRef.sessionId().equals(currentSessionId()) || !targetRef.dimensionId().equals(currentDimensionId())) {
             return new SpatialAccessDecision(capability, false, "SESSION_STALE", "session");
         }
-        return spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability, cell ->
+        SpatialAccessDecision decision = spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability, cell ->
             hasViewPosition.test(cell) && resolveTarget(targetRef.dimensionId(), cell, null)
                 .filter(live -> !cell.equals(targetRef.position()) || live.equals(targetRef))
                 .filter(temporaryView).isPresent());
+        if ("DEFAULT_DENY".equals(decision.reasonCode()) && !targetRef.endpointId().isPresent()
+            && "container.local_chest".equals(targetRef.resourceKey().namespace())
+            && (capability == AccessCapability.OPEN || capability == AccessCapability.EXTRACT
+                || capability == AccessCapability.INSERT)
+            && temporaryWithdrawal.test(targetRef) && evidenceStore.isCurrent(targetRef) && canView(targetRef)) {
+            return new SpatialAccessDecision(capability, true, "AUTHORIZED", "session-withdrawal");
+        }
+        return decision;
     }
 
     @Override
@@ -330,6 +365,7 @@ public final class WorldPerceptionService
             return;
         }
         reportedAdapters.clear();
+        notifyWindowInvalidated();
         // A SessionId carries no world profile. Wait for the new profile's explicit binding.
         activeSpatialPolicy = SpatialAccessPolicy.empty();
         if (newSessionId != null && newDimensionId != null) {
@@ -437,6 +473,8 @@ public final class WorldPerceptionService
         TargetRef targetRef,
         List<SlotSnapshot> itemSlots,
         List<FluidSlotSnapshot> fluidSlots) {
+        syncedWindow = null;
+        emptyDestination = OptionalInt.empty();
         return evidenceStore.recordAuthoritativeContainerSync(
             targetRef,
             itemSlots,
@@ -444,8 +482,44 @@ public final class WorldPerceptionService
             clock.monotonicNanos());
     }
 
+    /** Delivered only by the verified motor path. Never expose the player's full inventory. */
+    public void ingestVerifiedWindow(ContainerSessionId window, List<SlotSnapshot> contents,
+        List<SlotSnapshot> backpack) {
+        notifyWindowInvalidated();
+        if (backpack.size() != 36 || !canView(window.targetRef()) || !evidenceStore.isCurrent(window.targetRef())) return;
+        boolean[] empty = new boolean[36];
+        boolean[] seen = new boolean[36];
+        for (SlotSnapshot slot : backpack) {
+            int index = slot.slotIndex();
+            if (index >= 36 || seen[index] || !slot.isKnown() || slot.presence() == SlotPresence.ZERO_QUANTITY) return;
+            seen[index] = true;
+            empty[index] = slot.presence() == SlotPresence.EMPTY;
+        }
+        if (!ingestAuthoritativeContainerSync(window.targetRef(), contents, Collections.emptyList()).isPresent()) return;
+        // Retire the pre-open estimate. The copied post-transaction values may remain as display
+        // evidence after close, but their former physical slot numbers may never authorize a click.
+        ingestClientWorldInventory(window.targetRef().dimensionId(), window.targetRef().position(),
+            window.targetRef().endpointId().orElse(null), contents, Collections.emptyList());
+        syncedWindow = window;
+        for (int i = 0; i < 36; i++) {
+            int index = (i + 9) % 36;
+            if (empty[index]) {
+                emptyDestination = OptionalInt.of(index);
+                break;
+            }
+        }
+    }
+
+    @Override
+    public OptionalInt emptyBackpackSlot(ContainerSessionId window) {
+        return syncedWindow != null && syncedWindow.equals(window) && canView(window.targetRef())
+            && evidenceStore.isCurrent(window.targetRef()) ? emptyDestination : OptionalInt.empty();
+    }
+
     /** Call on the client thread on close, replacement or loss of window ownership. */
     public void notifyWindowInvalidated() {
+        syncedWindow = null;
+        emptyDestination = OptionalInt.empty();
         evidenceStore.invalidateContainerSync();
     }
 

@@ -14,7 +14,7 @@ import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 
-/** Main-thread, session-only VIEW grants. Persistent access policy remains independent. */
+/** Main-thread, session-only grants. A view grant never implies withdrawal permission. */
 public final class SessionStorageViews {
 
     private final SessionManager sessions;
@@ -22,6 +22,7 @@ public final class SessionStorageViews {
     private final RuntimeIdGenerator ids;
     private final DiagnosticsSink diagnostics;
     private final Map<BlockPos3, Set<TargetRef>> grants = new HashMap<>();
+    private final Set<TargetRef> transfers = new HashSet<>();
     private SessionId invalidated;
 
     SessionStorageViews(SessionManager sessions, RuntimeClock clock, RuntimeIdGenerator ids, DiagnosticsSink diagnostics) {
@@ -33,6 +34,7 @@ public final class SessionStorageViews {
             // The manager may still expose the old identity during later teardown callbacks.
             invalidated = previous;
             grants.clear();
+            transfers.clear();
         });
     }
 
@@ -45,6 +47,19 @@ public final class SessionStorageViews {
         return eligible(ref) && grants.getOrDefault(ref.position(), Collections.emptySet()).contains(ref);
     }
 
+    /** Trusted player input only. This control is never passed to plugin contexts. */
+    public boolean allowWithdrawal(TargetRef target) {
+        if (!eligible(target) || !"container.local_chest".equals(target.resourceKey().namespace())) return false;
+        change(target, true);
+        transfers.add(target);
+        record(target, "SESSION_WITHDRAWAL_GRANTED", DiagSeverity.INFO);
+        return true;
+    }
+
+    public boolean withdrawalAllowed(TargetRef ref) {
+        return contains(ref) && transfers.contains(ref);
+    }
+
     public void change(TargetRef ref, boolean allow) {
         if (!eligible(ref)) {
             record(ref, "SESSION_VIEW_INVALID_TARGET", DiagSeverity.WARN);
@@ -53,6 +68,7 @@ public final class SessionStorageViews {
         if (allow) {
             grants.computeIfAbsent(ref.position(), pos -> new HashSet<>()).add(ref);
         } else {
+            if (transfers.remove(ref)) record(ref, "SESSION_WITHDRAWAL_REVOKED", DiagSeverity.INFO);
             Set<TargetRef> atPosition = grants.get(ref.position());
             if (atPosition != null && atPosition.remove(ref) && atPosition.isEmpty()) {
                 grants.remove(ref.position());

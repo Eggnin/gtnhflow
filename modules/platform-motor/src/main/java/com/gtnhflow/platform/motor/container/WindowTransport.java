@@ -1,0 +1,40 @@
+package com.gtnhflow.platform.motor.container;
+
+import java.util.Map;
+import java.util.Optional;
+
+import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.id.TargetRef;
+
+/** Optional main-thread transport for windows whose server id is assigned after GUI creation. */
+public interface WindowTransport {
+
+    /** May be thrown only before entering the vanilla send routine. */
+    final class NotSent extends RuntimeException {
+        public NotSent(String message) { super(message); }
+    }
+
+    boolean supports(ActionKind kind, TargetRef target, Map<String, String> parameters);
+
+    /** A display notification is only a candidate. It never authorizes suppression or a click. */
+    boolean observeDisplay(ContainerWindowEvent event);
+
+    /** Resolve the actual live inventory after vanilla has applied a full update. */
+    Optional<ContainerWindowEvent> identify(int windowId, int slotCount, long now);
+
+    boolean matches(int windowId, TargetRef target);
+
+    /** Hide only an owned window with a complete verified baseline, before the next task tick. */
+    boolean enterSilentMode(int windowId, TargetRef target);
+
+    /** Relinquish the exact owned window without closing it, clicking or clearing the cursor. */
+    void release();
+
+    default void tick() {}
+
+    default void discardSession() { release(); }
+
+    /** A competing player request cannot be treated as our own server response. */
+    boolean sending();
+}

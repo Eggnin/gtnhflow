@@ -40,6 +40,7 @@ include(
     ":platform-ui",
     ":platform-mixins",
     ":feature-crafting",
+    ":feature-storage",
     ":app-bootstrap",
 )
 
@@ -52,4 +53,5 @@ project(":platform-diagnostics").projectDir = file("modules/platform-diagnostics
 project(":platform-ui").projectDir = file("modules/platform-ui")
 project(":platform-mixins").projectDir = file("modules/platform-mixins")
 project(":feature-crafting").projectDir = file("modules/feature-crafting")
+project(":feature-storage").projectDir = file("modules/feature-storage")
 project(":app-bootstrap").projectDir = file("modules/app-bootstrap")

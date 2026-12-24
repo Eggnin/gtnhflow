@@ -51,5 +51,5 @@
 
 - **插件**　运行 `gradlew.bat --offline --no-parallel --no-configuration-cache :feature-crafting:test verifyModuleBoundaries`。以 `CraftingPlannerTest` 检查 F01、F02 和 F03 计算，以 `MachineBindingTest`、`MachineCycleTest` 检查 F04 和单批回执，以 `CraftingPluginTest` 检查备料意图和来源复核，以 `WorktableFillTest` 检查 F06。NEI 收藏与书签、档案偏好、界面、实际生产与工作台填格协议仍待接入。
 - **装配**　当前启用构建开关只把模块加入依赖。对照 `Stage2PlatformIntegrationTest` 的模拟客户端，在独立装配测试中注册插件，给单箱授予查看、开窗与提取权限。用展示缓存提供 64 件，预览每件耗 2 个原料、目标 32 件的配方。未注册白名单时应在 G02 拒绝。绑定 `plugin::rejectionReason` 后重新规划，开窗后把整堆同步到第 17 格。匹配回执后应仅转移一次并关窗，背包第 8 格实收 64 件，活动锁归零。正式装配仍须等待白名单确认与实机准入。
-- **仓储**　没有绑定窗口时，客户端每 tick 清除窗口同步。用展示缓存选定目标后必须重新取得真实槽位。`windowWithdrawalCandidates` 目前仅宿主可见，插件通过公共接口复核来源和权限，后续若需复用该查询须先由公共契约模块评估。详见[仓储说明](storage.md)。
+- **仓储**　没有绑定窗口时，客户端每 tick 清除窗口同步。用展示缓存选定目标后必须重新取得真实槽位。`windowWithdrawalCandidates` 已通过公共只读接口提供。按量取物插件的拆堆路径不改变本插件的备料范围。详见[仓储说明](storage.md)。
 - **动作与感知**　按[阶段 2 验收条件](ACCEPTANCE.md)复现原版开窗归属问题。未证明窗口与目标、轮次和同步的关系前保持关闭。工作台需额外提供窗口绑定的九格、结果槽、全部背包槽与光标证据。任何真实交互都须逐次经过门禁，不能用模拟窗口结论放行。

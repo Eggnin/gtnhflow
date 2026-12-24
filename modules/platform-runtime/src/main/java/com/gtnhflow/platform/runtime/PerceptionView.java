@@ -2,19 +2,23 @@ package com.gtnhflow.platform.runtime;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.function.BooleanSupplier;
 
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.ConservativeStockSummary;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
 import com.gtnhflow.api.publicapi.perception.SpatialAccessDecision;
+import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
 
@@ -83,6 +87,16 @@ final class PerceptionView implements WorldPerception {
     @Override
     public List<ContainerInventorySnapshot> knownInventories(DimensionId dim) {
         return checked().knownInventories(dim);
+    }
+
+    @Override
+    public List<StorageWithdrawalRequest> windowWithdrawalCandidates(ItemKey item, long quantity, long maxAgeMs) {
+        return checked().windowWithdrawalCandidates(item, quantity, maxAgeMs);
+    }
+
+    @Override
+    public OptionalInt emptyBackpackSlot(ContainerSessionId window) {
+        return checked().emptyBackpackSlot(window);
     }
 
     @Override

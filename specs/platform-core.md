@@ -127,7 +127,7 @@
    - `platform-api-public`（零项目内依赖，零 MC/第三方依赖）
    - `platform-api-internal`（仅依赖 `platform-api-public`）
    - 6 个底座实现模块（`platform-diagnostics`、`platform-ui` 仅依赖 `api-public`；`platform-runtime`、`platform-perception`、`platform-motor`、`platform-mixins` 依赖 `api-public` + `api-internal`，彼此实现互不可见）
-   - `feature-crafting`（仅依赖 `api-public`，看不见任何 `api-internal` 与平台实现）
+   - `feature-crafting` 与 `feature-storage`（各自仅依赖 `api-public`，看不见任何 `api-internal`、平台实现与其他插件）
    - `app-bootstrap`（唯一可见全部启用模块的装配点）
 2. **自动化字节码架构测试（JUnit 阶段 100% 强制校验）**：
    - 在 `test` 任务中通过字节码依赖扫描校验更细粒度的禁边：插件 `core/` 不引用 `ui/` 或 `adapter/` 实现、第三方模组类名不逃出 `adapter/` 与 `platform-mixins`、不存在静态全局服务定位器、依赖图绝对无环，并配齐反例验证（`B01`）。

@@ -20,6 +20,7 @@ public final class ContainerSessionState {
     private final ContainerSessionId sessionId;
     private final TaskGeneration generation;
     private SlotSnapshot confirmedPickup;
+    private int pickupOrigin = -1;
     private long lastEvidenceNanos;
     private final String containerTypeName;
     private final TargetRef targetRef;
@@ -55,8 +56,13 @@ public final class ContainerSessionState {
         return generation;
     }
 
-    void confirmPickup(SlotSnapshot cursor) {
+    void confirmPickup(SlotSnapshot cursor, int origin) {
         confirmedPickup = cursor;
+        pickupOrigin = origin;
+    }
+
+    boolean canReturnTo(int origin, SlotSnapshot cursor) {
+        return pickupOrigin == origin && ownsCursor(cursor);
     }
 
     boolean ownsCursor(SlotSnapshot cursor) {

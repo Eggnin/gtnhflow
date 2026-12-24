@@ -73,7 +73,8 @@ public final class ResourceLockManager {
         }
         if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             String direction = request.parameters().get("operationDirection");
-            if ("PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)) {
+            if ("PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)
+                || "PICKUP_HALF".equalsIgnoreCase(direction) || "RETURN_ONE_TO_SOURCE".equalsIgnoreCase(direction)) {
                 bindings.put(PLAYER_CURSOR, canonicalize(PLAYER_CURSOR));
             }
             if ("PLACE_FROM_CURSOR".equalsIgnoreCase(direction)) {

@@ -75,7 +75,9 @@ final class AtomicCommand {
             if (!container.isPresent()) return false;
             String direction = parameters.getOrDefault(MotorParameterKeys.OPERATION_DIRECTION,
                 MotorParameterKeys.DIR_WITHDRAW);
-            if (MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction)) {
+            if (MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction)
+                || MotorParameterKeys.DIR_PICKUP_HALF.equalsIgnoreCase(direction)
+                || MotorParameterKeys.DIR_RETURN_ONE.equalsIgnoreCase(direction)) {
                 return targetAffected && coversPlayerKey(CURSOR);
             }
             if (MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction)) {

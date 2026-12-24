@@ -15,6 +15,12 @@ public interface ContainerWindowHook {
 
     void onTransactionConfirmed(int windowId, short actionNumber, boolean accepted, long receivedAtMonotonicNanos);
 
+    /** Main-thread post-application signals. The receiver must independently verify the live
+     * container, target, round, full mapping and cursor. Neither signal grants ownership. */
+    default void onWindowContentsApplied(int windowId, int slotCount, long now) {}
+
+    default void onCursorApplied(boolean empty, long now) {}
+
     default void onBlockUseObserved(BlockPos3 position, int face, long monotonicNanos) {}
 
     default void onWindowIdObserved(int windowId, int windowType, int containerSlots, long monotonicNanos) {}

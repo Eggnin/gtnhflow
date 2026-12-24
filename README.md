@@ -8,7 +8,7 @@
 
 > **当前进度**　游戏内没有 GTNH Flow 页面、HUD、面板快捷键或打开命令。[UI 底座](docs/ui-upstream/README.md)保留四类插槽、主题、布局、控件和拖放适配。Esc 仍暂停全部任务，当前没有游戏内恢复入口。详见[客户端交互现状](docs/in-game-ui.md)。
 
-> [自动合成插件](docs/crafting.md)已有离线配方规划、整堆备料任务和填格核对逻辑。客户端尚未注册插件，真实单箱取物仍缺少可靠的窗口身份依据，自动操作继续关闭。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
+> [按量取物插件](docs/storage.md)已离线验证 IronChest 同箱多槽及拆堆，默认关闭，尚未实机验收。原版箱缺少可靠的窗口目标证据。[自动合成插件](docs/crafting.md)已有离线配方规划、整堆备料任务和填格核对逻辑，正式客户端尚未注册。[离线交互原型](docs/ui-prototype/README.md)仍使用模拟数据。详见[验收清单](docs/ACCEPTANCE.md)。
 
 ## 本地检查
 
@@ -16,6 +16,7 @@
 
 ```powershell
 .\gradlew.bat verifyModuleBoundaries check
+.\gradlew.bat -PgtnhflowEnableStoragePlugin=true verifyModuleBoundaries check
 .\gradlew.bat -PgtnhflowEnableCraftingPlugin=false verifyModuleBoundaries check
 ```
 
@@ -26,7 +27,8 @@
 | 想了解或核对的问题 | 唯一权威文档 |
 | --- | --- |
 | 不可违背的底层架构红线 | [docs/ARCHITECTURE_RULES.md](docs/ARCHITECTURE_RULES.md) |
-| 9 个模块职责与跨模块交接 | [docs/MODULE_MAP.md](docs/MODULE_MAP.md) |
+| 模块职责与跨模块交接 | [docs/MODULE_MAP.md](docs/MODULE_MAP.md) |
+| 仓储支持范围与按量取物 | [docs/storage.md](docs/storage.md) · [specs/feature-storage.md](specs/feature-storage.md) |
 | 共享契约、统一门禁、运行时、编译隔离 | [specs/platform-core.md](specs/platform-core.md) |
 | 世界感知、WAILA 归属、缓存与空间权限 | [specs/platform-perception.md](specs/platform-perception.md) |
 | 寻路连续租约、原子动作与 1.7.10 回执 | [specs/platform-motor.md](specs/platform-motor.md) |
