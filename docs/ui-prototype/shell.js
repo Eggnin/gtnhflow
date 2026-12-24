@@ -75,14 +75,11 @@ function mountPrototype(root, kit, plugins, createFrame) {
     current = active?.key
     document.documentElement.dataset.theme = theme
     root.querySelector('header').innerHTML = `
-      <div class="rack">
+      <div class="rack" ${pages.length?'':'hidden'}>
         <nav aria-label="工作区">${pages.map(e=>`
           <button aria-label="${e.label}" title="${e.label}" class="side-button ${current===e.key?'active':''}" data-act="nav:${e.key}"
             ${e.drop?`data-item-drop="${e.drop}" data-owner="${e.owner}"`:''}>${glyph(e.icon)}${e.badge?.(e.vm)||''}</button>
         `).join('')}</nav>
-        ${tool('log','黑匣子 · 本地日志','open:logs:dir')}
-        ${tool('gear','设置','open:settings')}
-        ${tool('width','铺满','layout:fill','<span hidden></span>')}
       </div>
       <div class="tools">
         ${tool('stop',stopped?'复位急停':'急停 (F8)',stopped?'open:resume':'stop')}
@@ -100,7 +97,11 @@ function mountPrototype(root, kit, plugins, createFrame) {
       `<b class="wordmark">GTNH Flow</b>
       <span class="row ${fault||stopped?'bad':'good'}"><i class="pip"></i>${stopped?'已急停':fault?'诊断异常':'就绪'}</span>
       <span class="grow"></span>${blocks('hud')}
-      <i class="sep"></i><button data-act="open:logs" class="${fault?'bad':''}" aria-label="黑匣子状态">${icon('disk')}<span class="label">黑匣子${fault?'异常':'正常'}</span></button>`
+      <div class="utilities" role="group" aria-label="平台工具">
+        <button data-act="open:logs:dir" class="${fault?'bad':''}" title="黑匣子 · 本地日志" aria-label="黑匣子 · 本地日志">${icon('log')}<span class="label">${fault?'写入异常':'黑匣子'}</span></button>
+        <button data-act="open:settings" title="设置" aria-label="设置">${icon('gear')}</button>
+        <button data-act="layout:fill" aria-keyshortcuts="O">${icon('width')}<span hidden></span></button>
+      </div>`
     const dialog = modal && (modal.owner
       ? registry.get(modal.owner)?.dialog(views.find(v=>v.id===modal.owner).vm, modal.name)
       : platformDialog(modal.name,entries('settings')))

@@ -50,6 +50,10 @@ footer .sep { height: 14px; margin: 0 4px }
 footer .bar { width: 90px; height: 4px }
 footer .row { gap: 8px }
 footer .icon { width: 15px; height: 15px }
+.utilities { display:flex; align-items:center; gap:4px; margin-left:5px }
+.utilities button { min-width:25px; height:23px; padding:0 5px; gap:4px; background:var(--tile); border:1px solid var(--edge);
+  box-shadow:inset 1px 1px #ffffff70,inset -1px -1px #0003; font-size:12px }
+.utilities button:hover {background:var(--high);border-color:var(--accent)}
 #alert:not(:empty) { display: flex; justify-content: center; padding: 7px; color: var(--bad); background: color-mix(in srgb,var(--bad) 10%,var(--shell)); border-bottom: 1px solid currentColor; font-size: 13px }
 #alert button { white-space: normal; text-align: left }
 #layer:empty { display: none }

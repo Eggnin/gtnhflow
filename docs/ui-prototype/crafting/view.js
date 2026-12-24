@@ -8,6 +8,8 @@ function craftingPlugin(art, modelFactory, schematic) {
     const warehouse = warehouseView(kit,art)
     const management = managementView(kit,art,schematic)
     const supply = supplyView(kit,art)
+    const explorer = recipeExplorer(kit,art,supply,createSampleTree(kit.freeze))
+    let large=true
     const time = s => (s>=60?Math.floor(s/60)+' 分 ':'')+(s%60?s%60+' 秒': '')
     const energy = eu => eu>=1000 ? +(eu/1000).toFixed(2)+' kEU' : eu+' EU'
     const label = o => '#0'+o.id
@@ -97,7 +99,9 @@ function craftingPlugin(art, modelFactory, schematic) {
     }
     function afterDraw(main,v) {
       observer?.disconnect()
+      explorer.detach()
       if (main.querySelector('.supply')) supply.bind(main)
+      if (main.querySelector('.explorer')) return explorer.bind(main)
       const selected=main.querySelector('.device-entry.selected')
       if (selected) {
         const list=selected.parentElement
@@ -141,6 +145,7 @@ function craftingPlugin(art, modelFactory, schematic) {
     }
 
     function terminal(v) {
+      if (large) return explorer.draw(v)
       return `<div class="terminal ${v.compact?'focus-mode':''}">
         ${v.compact?'':supply.draw(v)}
         <section class="blueprint">
@@ -156,6 +161,7 @@ function craftingPlugin(art, modelFactory, schematic) {
           ${v.table?'':`<div class="canvas-foot spread">
             <div class="legend row"><span><i class="pip good"></i>库存充足</span><span><i class="pip bad"></i>缺料</span>
               <span><i class="pip accent"></i>合成目标</span></div>
+            <button class="sample-return" data-act=":sample:open">复杂示例</button>
             <div class="zoom row">
               <div class="row">${square('minus','缩小',':zoom:out','ghost')}
               <button class="zoom-value mono" data-act=":zoom:reset" title="重置缩放">100%</button>${square('plus','放大',':zoom:in','ghost')}</div>
@@ -307,14 +313,15 @@ function craftingPlugin(art, modelFactory, schematic) {
           }
         }
       },
-      suspend(reason) {model.suspend(); if (reason==='停用') observer?.disconnect()},
+      suspend(reason) {model.suspend(); if (reason==='停用') { observer?.disconnect(); explorer.detach() }},
       command(parts,flags) {
         const [op,key,arg] = parts
+        if (op==='sample') {large=key==='open';return {page:'terminal'}}
         if (op==='page') return {page:key}
         if (op==='open') return {open:parts.slice(1).join(':')}
         if (op==='zoom') {scale(key);return {local:true}}
         const result=model.command(parts,flags)
-        if (result?.page==='terminal') scale('reset')
+        if (result?.page==='terminal') {large=false;scale('reset')}
         if (op==='inspect' && result?.page) warehouse.reset()
         if (op==='store') {warehouse.reset(key);return {page:'warehouse'}}
         if (arg==='cancel') return {...result,close:true}
