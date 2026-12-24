@@ -35,6 +35,7 @@ import com.gtnhflow.api.publicapi.gate.GateId;
 import com.gtnhflow.api.publicapi.gate.GateReason;
 import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
@@ -676,6 +677,99 @@ final class GatePipelineAcceptanceTest {
         Assertions.assertTrue(
             h.diagnostics.activeReservations.isEmpty(),
             "Unused diagnostics reservation must be released after gate rejection");
+    }
+
+    @Test
+    void uiStopsLeaseAndReentrantProbeWakeupButPreservesQueuedTasks() {
+        RuntimeTestHarness h = new RuntimeTestHarness();
+        TargetRef move = h.registerTarget(new BlockPos3(1, 64, 1), 1L,
+            new ResourceKey("target", RuntimeTestHarness.OVERWORLD, "move"));
+        TargetRef target = h.registerTarget(new BlockPos3(2, 64, 1), 1L,
+            new ResourceKey("target", RuntimeTestHarness.OVERWORLD, "refresh"));
+        TaskId moving = new TaskId("moving");
+        h.runtime.taskKernel().submitTask(oneShotTask(moving, Collections.emptyList(), view ->
+            Optional.of(RuntimeTestHarness.atomicRequest(
+                "move", moving, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                ActionKind.MOVE_TO_TARGET, move, AccessCapability.VIEW, null,
+                EvidenceRequirement.NONE, null, null, 0L))));
+        TaskId waiting = submitRefresh(h, target);
+        h.runtime.onClientTick();
+        Assertions.assertEquals(1, h.motor.startedLeases.size());
+        ActionPermit probe = h.probePort.dispatchedProbes.get(0);
+        TargetTelemetrySnapshot fresh = h.freshTelemetry(target, EvidenceValue.known(false),
+            EvidenceValue.known(true), EvidenceValue.known(0), null);
+        h.perception.putTelemetry(fresh);
+        ProbeCompletionEvent reply = new ProbeCompletionEvent(probe.actionId(), h.activeSession, target,
+            ProbeCompletionState.COMPLETED_FRESH, "OK", "", fresh, h.clock.monotonicNanos());
+        h.motor.onReleaseHook = () -> h.probePort.listener.onProbeCompleted(reply);
+
+        TaskId queued = new TaskId("queued");
+        h.runtime.taskKernel().submitTask(oneShotTask(queued, Collections.emptyList(), view ->
+            Optional.of(RuntimeTestHarness.atomicRequest(
+                "queued-open", queued, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                ActionKind.OPEN_CONTAINER, target, AccessCapability.OPEN, null,
+                EvidenceRequirement.NONE, null, null, 0L))));
+        h.runtime.onClientTick(false);
+        h.probePort.listener.onProbeCompleted(reply);
+        h.runtime.onClientTick(false);
+        Assertions.assertEquals(3, h.probePort.tickCount);
+        Assertions.assertTrue(h.motor.releasedInputReasons.contains("UI_DISPATCH_PAUSED"));
+        Assertions.assertEquals(0, h.runtime.runtimePermitIssuer().activeLeaseCount());
+        Assertions.assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
+        Assertions.assertTrue(h.diagnostics.activeReservations.isEmpty());
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(moving).get().state());
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(waiting).get().state());
+        Assertions.assertEquals(TaskState.QUEUED, h.runtime.taskKernel().taskSnapshot(queued).get().state());
+        Assertions.assertTrue(h.motor.executedPermits.isEmpty());
+        h.runtime.onClientTick();
+        Assertions.assertEquals(1, h.motor.executedPermits.size());
+        Assertions.assertEquals("queued-open", h.motor.executedPermits.get(0).actionId().value());
+        Assertions.assertEquals(1, h.motor.startedLeases.size());
+    }
+
+    @Test
+    void uiPausesBothRefreshModesWithoutDiscardingTimeoutsOrIssuingNewProbes() {
+        for (boolean passive : new boolean[] { false, true }) {
+            for (boolean expired : new boolean[] { false, true }) {
+                RuntimeTestHarness h = new RuntimeTestHarness();
+                TargetRef target = h.registerTarget(new BlockPos3(1, 64, 1), 1L,
+                    new ResourceKey("target", RuntimeTestHarness.OVERWORLD, "refresh"));
+                h.probePort.quotaDecision = new ProbeQuotaDecision(true, true, passive, "OK", "", null);
+                TaskId waiting = submitRefresh(h, target);
+                h.runtime.onClientTick(false);
+                Assertions.assertTrue(h.probePort.dispatchedProbes.isEmpty());
+                h.runtime.onClientTick(true);
+                Assertions.assertEquals(TaskState.WAITING, h.runtime.taskKernel().taskSnapshot(waiting).get().state());
+                if (expired) h.clock.advanceMs(4000L);
+                TargetTelemetrySnapshot fresh = h.freshTelemetry(target, EvidenceValue.known(false),
+                    EvidenceValue.known(true), EvidenceValue.known(0), null);
+                h.perception.putTelemetry(fresh);
+                h.runtime.onClientTick(false);
+                if (!passive) {
+                    h.probePort.listener.onProbeCompleted(new ProbeCompletionEvent(
+                        h.probePort.dispatchedProbes.get(0).actionId(), h.activeSession, target,
+                        ProbeCompletionState.COMPLETED_FRESH, "OK", "", fresh, h.clock.monotonicNanos()));
+                }
+                h.runtime.onClientTick();
+                TaskSnapshot result = h.runtime.taskKernel().taskSnapshot(waiting).get();
+                Assertions.assertEquals(expired ? TaskState.FAILED : TaskState.PAUSED, result.state());
+                if (expired) Assertions.assertEquals("PROBE_TIMEOUT", result.terminalReasonCode().get());
+                Assertions.assertEquals(passive ? 0 : 1, h.probePort.dispatchedProbes.size());
+                Assertions.assertTrue(h.motor.executedPermits.isEmpty());
+                Assertions.assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
+                Assertions.assertTrue(h.diagnostics.activeReservations.isEmpty());
+            }
+        }
+    }
+
+    private static TaskId submitRefresh(RuntimeTestHarness h, TargetRef target) {
+        TaskId task = new TaskId("refresh");
+        EvidenceRequirement required = new EvidenceRequirement(Collections.singleton("allowedToWork"), 2000L, null, true);
+        h.runtime.taskKernel().submitTask(oneShotTask(task, Collections.emptyList(), view ->
+            Optional.of(RuntimeTestHarness.atomicRequest(
+                "needs-refresh", task, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                ActionKind.OPEN_CONTAINER, target, AccessCapability.OPEN, null, required, null, null, 0L))));
+        return task;
     }
 
     private static GateCheck allowRule(final String pluginId, final String ruleId) {

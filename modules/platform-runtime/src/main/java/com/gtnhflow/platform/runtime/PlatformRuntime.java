@@ -179,6 +179,11 @@ public final class PlatformRuntime {
     }
 
     public void onClientTick() {
-        taskKernel.onClientTick();
+        onClientTick(true);
+    }
+
+    /** Keep processing receipts and timeouts while the client UI inhibits automation. */
+    public void onClientTick(boolean allowDispatch) {
+        taskKernel.onClientTick(allowDispatch);
     }
 }

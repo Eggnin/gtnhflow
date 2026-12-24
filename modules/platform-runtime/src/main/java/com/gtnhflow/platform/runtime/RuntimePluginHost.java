@@ -82,7 +82,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         this.configService = Objects.requireNonNull(configService, "configService");
         this.i18nService = Objects.requireNonNull(i18nService, "i18nService");
         this.uiSlotRegistry = Objects.requireNonNull(uiSlotRegistry, "uiSlotRegistry");
-        this.uiKit = Objects.requireNonNull(uiKit, "uiKit");
+        this.uiKit = PluginUiSlots.publicKit(Objects.requireNonNull(uiKit, "uiKit"));
         this.actionSupportPolicy = Objects.requireNonNull(actionSupportPolicy, "actionSupportPolicy");
     }
 
@@ -107,7 +107,9 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             diagnosticsSink,
             configService,
             i18nService,
-            uiSlotRegistry,
+            new PluginUiSlots(pluginId, () -> view.active, uiSlotRegistry,
+                (code, ex) -> recordEvent(code, "插件界面操作失败 " + ex.getClass().getSimpleName(),
+                    pluginId, DiagCategory.UI_ACTION, DiagSeverity.WARN)),
             uiKit);
 
         try {
@@ -179,6 +181,11 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
     }
 
     private void recordLifecycleEvent(String reasonCode, String message, String pluginId) {
+        recordEvent(reasonCode, message, pluginId, DiagCategory.TASK_LIFECYCLE, DiagSeverity.INFO);
+    }
+
+    private void recordEvent(
+        String reasonCode, String message, String pluginId, DiagCategory category, DiagSeverity severity) {
         try {
             long seq = idGenerator.nextEventSequence();
             Map<String, String> details = new LinkedHashMap<String, String>();
@@ -186,8 +193,8 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             diagnosticsSink.record(DiagnosticsEvent.builder(
                 idGenerator.nextEventId(seq),
                 "platform-runtime",
-                DiagCategory.TASK_LIFECYCLE,
-                DiagSeverity.INFO)
+                category,
+                severity)
                 .sequenceNumber(seq)
                 .epochMillis(clock.epochMillis())
                 .monotonicNanos(clock.monotonicNanos())

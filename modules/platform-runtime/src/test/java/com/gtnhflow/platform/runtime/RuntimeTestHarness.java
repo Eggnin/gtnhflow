@@ -477,6 +477,7 @@ final class RuntimeTestHarness {
         MotorReportListener listener;
         MotorPrecheckResult nextPrecheck = new MotorPrecheckResult(true, "OK", "", null);
         Runnable onPrecheckHook;
+        Runnable onReleaseHook;
         ActionOutcomeState immediateAtomicState = ActionOutcomeState.CONFIRMED;
         ControlLeaseState immediateLeaseState = ControlLeaseState.ACTIVE;
         ContainerSessionId activeWindow;
@@ -546,6 +547,11 @@ final class RuntimeTestHarness {
         @Override
         public void releaseAllSimulatedInputs(String reason) {
             releasedInputReasons.add(reason);
+            if (onReleaseHook != null) {
+                Runnable hook = onReleaseHook;
+                onReleaseHook = null;
+                hook.run();
+            }
         }
 
         @Override
@@ -560,6 +566,7 @@ final class RuntimeTestHarness {
         ProbeQuotaDecision quotaDecision = new ProbeQuotaDecision(true, true, false, "OK", "", null);
         ActionOutcomeState dispatchState = ActionOutcomeState.PENDING;
         Runnable onDispatchHook;
+        int tickCount;
 
         final List<ActionPermit> dispatchedProbes = new ArrayList<ActionPermit>();
         final List<SessionId> invalidatedForSessions = new ArrayList<SessionId>();
@@ -592,7 +599,7 @@ final class RuntimeTestHarness {
 
         @Override
         public void onClientTick(long nowMonotonicNanos) {
-            // Driven explicitly by tests.
+            tickCount++;
         }
 
         @Override

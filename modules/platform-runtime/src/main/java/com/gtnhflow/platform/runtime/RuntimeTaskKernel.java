@@ -107,6 +107,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     private boolean emergencyStopped;
     private boolean playerTakeoverActive;
+    private boolean dispatchAllowed = true;
 
     private final GatePipeline.RuntimeGateContext gateContext = new KernelGateContext();
 
@@ -506,7 +507,19 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
      * timeouts, passive refresh wakeups, and dispatches runnable tasks through G01-G07.
      */
     public void onClientTick() {
+        onClientTick(true);
+    }
+
+    public void onClientTick(boolean allowDispatch) {
+        dispatchAllowed = allowDispatch;
         long now = clock.monotonicNanos();
+
+        // Stop input before motor ticks. Revocation can synchronously deliver reports.
+        if (!allowDispatch && !activeLeases.isEmpty()) {
+            for (ActiveLeaseAttempt lease : new ArrayList<>(activeLeases.values())) {
+                pauseTask(lease.task.taskId, "UI_DISPATCH_PAUSED");
+            }
+        }
 
         // 1. Expire overdue continuous control leases and stop simulated inputs immediately (A02).
         // PermitIssuer notifies onLeaseRevoked synchronously to release locks, reservations, and task state.
@@ -514,6 +527,11 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
         // 2. Check active probe timeouts (A05).
         checkPendingProbeTimeouts(now);
+        if (!allowDispatch && !pendingProbes.isEmpty()) {
+            for (PendingProbeAttempt probe : new ArrayList<>(pendingProbes.values())) {
+                pauseTask(probe.task.taskId, "UI_DISPATCH_PAUSED");
+            }
+        }
 
         // 3. Check passive crosshair telemetry waits (A03/A05).
         checkPassiveWaits(now);
@@ -521,6 +539,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         // 4. Advance MotorService and ActiveProbePort ticks.
         motorService.onClientTick(now);
         activeProbePort.onClientTick(now);
+
+        if (!allowDispatch) {
+            return;
+        }
 
         // 5. Schedule runnable tasks (QUEUED or idle RUNNING).
         List<ManagedTask> snapshot = new ArrayList<ManagedTask>(tasks.values());
@@ -1083,6 +1105,11 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     }
 
     private void wakeAndRecheckFromG01(ManagedTask task, ActionRequest originalRequest, long now) {
+        // Probe callbacks can arrive during revocation, outside the runnable-task loop.
+        if (!dispatchAllowed) {
+            pauseTask(task.taskId, "UI_DISPATCH_PAUSED");
+            return;
+        }
         task.state = TaskState.RUNNING;
         task.updatedAtMonotonicNanos = now;
 
@@ -1159,6 +1186,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             if (now >= waiter.timeoutAtNanos) {
                 pendingPassiveWaits.remove(task.taskId);
                 failRefreshTimeout(task, waiter.originalRequest, waiter.timeoutAtNanos);
+                continue;
+            }
+            if (!dispatchAllowed) {
+                pauseTask(task.taskId, "UI_DISPATCH_PAUSED");
                 continue;
             }
             TargetTelemetrySnapshot telemetry = perception.latestTelemetry(waiter.originalRequest.targetRef()).orElse(null);
