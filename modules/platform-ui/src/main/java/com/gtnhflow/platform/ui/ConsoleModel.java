@@ -33,6 +33,7 @@ public final class ConsoleModel {
     public final List<ConsoleSlots.Entry> entries;
     public final int index;
     public final int detailPage;
+    final int slicePage;
     public final int dx;
     public final int dy;
     public final int dz;
@@ -44,6 +45,8 @@ public final class ConsoleModel {
     public final String message;
     public final UiThemeTokens theme;
     public final boolean hudEnabled;
+    final PanelPreferences layout;
+    final boolean links;
 
     ConsoleModel(State state) {
         page = state.page;
@@ -58,6 +61,7 @@ public final class ConsoleModel {
         entries = copy(state.entries);
         index = state.index;
         detailPage = state.detailPage;
+        slicePage = state.slicePage;
         dx = state.dx;
         dy = state.dy;
         dz = state.dz;
@@ -69,6 +73,8 @@ public final class ConsoleModel {
         message = state.message;
         theme = state.theme;
         hudEnabled = state.hudEnabled;
+        layout = state.layout;
+        links = state.links;
     }
 
     private static <T> List<T> copy(List<T> values) {
@@ -89,6 +95,7 @@ public final class ConsoleModel {
         List<ConsoleSlots.Entry> entries = Collections.emptyList();
         int index;
         int detailPage;
+        int slicePage;
         int dx;
         int dy;
         int dz;
@@ -98,7 +105,9 @@ public final class ConsoleModel {
         long slotsVersion;
         long screenVersion;
         String message = "";
-        UiThemeTokens theme = ConsoleThemes.byId("industrial");
+        UiThemeTokens theme = ConsoleThemes.byId("alloy");
+        PanelPreferences layout = PanelPreferences.DEFAULT;
+        boolean links;
         boolean hudEnabled;
 
         int size() {

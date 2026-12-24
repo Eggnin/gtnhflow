@@ -22,6 +22,7 @@ final class FlowScreen extends GuiScreen {
 
     @Override
     public void initGui() {
+        renderer.drag().clear();
         drawn = null; // No hit testing against the old resolution.
     }
 
@@ -40,20 +41,38 @@ final class FlowScreen extends GuiScreen {
 
     @Override
     protected void mouseClicked(int x, int y, int button) {
-        if (button == 0 && drawn != null) send(renderer.hit(x, y), drawn);
+        if (button != 0 || drawn == null) return;
+        String action = renderer.hit(x, y);
+        if (action != null && action.startsWith("drag:") && !keys.stopHeld()) {
+            renderer.drag().start(action, drawn, x, y, width, height);
+        } else send(action, drawn);
+    }
+
+    @Override
+    protected void mouseClickMove(int x, int y, int button, long held) {
+        if (button == 0 && renderer.drag().active()) renderer.drag().move(x, y, width);
+    }
+
+    @Override
+    protected void mouseMovedOrUp(int x, int y, int button) {
+        if (button == 0 && renderer.drag().active()) {
+            renderer.drag().move(x, y, width);
+            send(renderer.drag().finish(), drawn);
+        }
     }
 
     @Override
     public void handleMouseInput() {
         super.handleMouseInput();
         int wheel = Mouse.getEventDWheel();
-        if (wheel != 0 && drawn != null && drawn.confirm.isEmpty()) {
+        if (wheel != 0 && !renderer.drag().active() && drawn != null && drawn.confirm.isEmpty()) {
             send(ScreenKeys.scroll(drawn.page, wheel > 0), drawn);
         }
     }
 
     @Override
     protected void keyTyped(char typed, int key) {
+        renderer.drag().clear();
         ConsoleModel model = console.model();
         String action = keys.shortcut(model.page, !model.confirm.isEmpty(), key, isShiftKeyDown());
         send(action, null);
@@ -66,8 +85,10 @@ final class FlowScreen extends GuiScreen {
         }
         if (action == null || action.isEmpty()) return;
         if ("stop".equals(action) && console.model().stopped && console.model().confirm.isEmpty()) return;
+        renderer.drag().clear();
         if (frame == null || "stop".equals(action)) console.dispatch(action);
         else console.dispatch(action, frame);
+        drawn = null;
         updateScreen();
     }
 
@@ -81,6 +102,7 @@ final class FlowScreen extends GuiScreen {
 
     @Override
     public void onGuiClosed() {
+        renderer.drag().clear();
         drawn = null;
         if (console.isOpen()) console.close();
     }

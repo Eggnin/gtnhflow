@@ -32,15 +32,20 @@ final class PanelWidgets {
         line = canvas.lineHeight();
     }
 
-    int color(String token) { return theme.colorOrDefault(token, 0xff808080); }
+    int color(String token) { return ConsoleThemes.resolve(theme, token); }
+
     boolean over(PanelRect r) { return r.contains(mouseX, mouseY); }
 
     void target(PanelRect r, String action) {
         if (action != null && r.w > 0 && r.h > 0) targets.add(new Target(r, action));
     }
 
+    void drawColor(PanelRect r, int argb) {
+        if (r.w > 0 && r.h > 0) canvas.fill(r.x, r.y, r.w, r.h, argb);
+    }
+
     void fill(PanelRect r, String token) {
-        if (r.w > 0 && r.h > 0) canvas.fill(r.x, r.y, r.w, r.h, color(token));
+        drawColor(r, color(token));
     }
 
     void border(PanelRect r, String token) {
@@ -51,13 +56,32 @@ final class PanelWidgets {
     }
 
     void box(PanelRect r, String token, boolean inset) {
-        fill(r, "rim");
-        PanelRect face = r.pad(1);
+        if (r.w < 3 || r.h < 3) {
+            fill(r, token);
+            return;
+        }
+        if (!inset) fill(r, "rim");
+        PanelRect face = inset ? r : r.pad(1);
         fill(face, token);
-        fill(face.top(1), inset ? "rim" : "edge");
-        fill(face.left(1), inset ? "rim" : "edge");
-        fill(face.bottom(1), inset ? "edge" : "well");
-        fill(face.right(1), inset ? "edge" : "well");
+        int bevel = !inset && face.h >= 23 ? 2 : 1;
+        fill(face.top(bevel), inset ? "shade" : "light");
+        fill(face.left(bevel), inset ? "shade" : "light");
+        fill(face.bottom(bevel), inset ? "light" : "shade");
+        fill(face.right(bevel), inset ? "light" : "shade");
+    }
+
+    void icon(PanelRect area, PanelIcon icon, String action, String help, boolean active) {
+        boolean hot = action != null && over(area);
+        box(area, hot || active ? "high" : "tile", false);
+        if (hot || active) border(area.pad(1), "accent");
+        icon.paint(this, area.pad(2));
+        if (over(area)) hint = help;
+        target(area, action);
+    }
+
+    void rule(PanelRect area) {
+        fill(area.top(1), "edge");
+        fill(area.below(1).top(1), "light");
     }
 
     // Do not let a plugin string alter the colour/width of subsequent text via game formatting codes.

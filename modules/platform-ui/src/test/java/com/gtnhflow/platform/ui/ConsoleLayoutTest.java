@@ -46,6 +46,51 @@ final class ConsoleLayoutTest {
     }
 
     @Test
+    void splitLimitsAndModalControlsStayInsideTheScaledWindow() {
+        State s = example();
+        for (int[] size : new int[][] {{320, 240}, {340, 260}, {426, 240}, {476, 254}, {512, 288},
+            {640, 360}, {800, 480}, {1280, 720}}) {
+            for (int ratio : new int[] {1, 20, 40, 60, 85}) {
+                s.layout = PanelPreferences.DEFAULT.resize("left", ratio).resize("lower", ratio)
+                    .resize("right", 86 - ratio).resize("east", ratio).resize("west", ratio);
+                for (boolean links : new boolean[] {true, false}) {
+                    s.links = links;
+                    renderer.draw(new Bounds(size[0], size[1]), new ConsoleModel(s), size[0], size[1], -1, -1);
+                }
+            }
+        }
+    }
+
+    @Test
+    void dragPreviewIsIndependentUntilOneReleaseAndCannotSurviveLockOrPageChange() {
+        State s = example();
+        ConsoleModel frame = new ConsoleModel(s);
+        PanelDrag drag = renderer.drag();
+        ConsoleLayout base = drag.layout(frame, 640, 360);
+        for (String side : Arrays.asList("left", "right", "lower", "east", "west")) {
+            renderer.draw(new Bounds(640, 360), frame, 640, 360, -1, -1);
+            PanelRect r = base.edge(side);
+            String command = renderer.hit(r.x + 1, r.y + 1);
+            assertEquals("drag:" + side, command);
+            drag.start(command, frame, r.x, r.y, 640, 360);
+            drag.move(r.x + 21, r.y + 24, 640);
+            assertTrue(drag.active(side));
+            ConsoleLayout moved = drag.layout(frame, 640, 360);
+            assertTrue(r.x != moved.edge(side).x || r.y != moved.edge(side).y);
+            assertTrue(drag.finish().startsWith("split:" + side + ":"));
+            assertNull(drag.finish());
+        }
+        drag.start("drag:left", frame, 30, 10, 640, 360);
+        s.page = Page.TASKS;
+        drag.layout(new ConsoleModel(s), 640, 360);
+        assertFalse(drag.active());
+        s.page = Page.OVERVIEW;
+        s.layout = s.layout.toggleLock();
+        renderer.draw(new Bounds(640, 360), new ConsoleModel(s), 640, 360, -1, -1);
+        assertNull(renderer.hit(base.leftEdge.x, base.leftEdge.y));
+    }
+
+    @Test
     void longEvidencePagesIndependentlyAndCannotClearAcrossDimensions() {
         State state = example();
         state.page = Page.RESTRICTIONS;
@@ -59,6 +104,34 @@ final class ConsoleLayoutTest {
         state.dimension = new DimensionId(1);
         draw(state);
         assertFalse(hasAction("clear"));
+    }
+
+    @Test
+    void everyKnownCellIsReachableAndPagingDoesNotControlThePlayer() {
+        State s = example();
+        java.util.Map<BlockPos3, BlockTopologyState> cells = new java.util.LinkedHashMap<>();
+        for (int x = -6; x <= 6; x++) for (int z = -6; z <= 6; z++) {
+            cells.put(s.player.offset(x, 0, z), BlockTopologyState.SOLID);
+        }
+        s.topology = new SparseTopologySnapshot(
+            new SnapshotStamp(s.session, s.dimension, TelemetrySource.CLIENT_WORLD, 1, 2, 3),
+            s.player.offset(-6, 0, -6), s.player.offset(6, 0, 6), cells, Collections.emptySet(), false);
+        ConsoleLayout layout = new ConsoleLayout(640, 360, s.layout);
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < 169; i++) {
+            s.slicePage = i;
+            renderer.draw(new Bounds(640, 360), new ConsoleModel(s), 640, 360, -1, -1);
+            boolean more = false;
+            for (int y = layout.left.y; y < layout.left.end(); y++) {
+                for (int x = layout.left.x; x < layout.left.right(); x++) {
+                    String target = renderer.hit(x, y);
+                    if (target != null && target.startsWith("cell:")) seen.add(target);
+                    if (("slice:" + (i + 1)).equals(target)) more = true;
+                }
+            }
+            if (!more) break;
+        }
+        assertEquals(169, seen.size());
     }
 
     @Test

@@ -13,6 +13,12 @@ final class TopologyPanel {
     private final PanelWidgets ui;
     private final ConsoleModel m;
     private final SparseTopologySnapshot snapshot;
+    private int highlightX = Integer.MIN_VALUE, highlightZ;
+
+    void highlight(int dx, int dz) {
+        highlightX = dx;
+        highlightZ = dz;
+    }
 
     TopologyPanel(PanelWidgets ui, ConsoleModel model) {
         this.ui = ui;
@@ -35,64 +41,64 @@ final class TopologyPanel {
         return p == null ? "坐标未知" : "X " + p.x() + "  Y " + p.y() + "  Z " + p.z();
     }
 
-    private static String label(BlockTopologyState state) {
+    static String label(BlockTopologyState state) {
         if (state == null) return "未知";
         switch (state) {
             case SOLID: return "实心";
-            case INTERACTABLE: return "可交互";
+            case INTERACTABLE: return "交互点";
             case AIR: return "空气";
             case PASSABLE_NON_AIR: return "可穿过";
             default: return "未加载";
         }
     }
 
-    private static String color(BlockTopologyState state) {
-        if (state == null) return "edge";
-        switch (state) {
-            case SOLID: return "steel";
-            case INTERACTABLE: return "info";
-            case AIR: return "well";
-            case PASSABLE_NON_AIR: return "ok";
-            default: return "warn";
-        }
+    BlockPos3 pos(int dx, int dz) {
+        return m.player == null ? null : m.player.offset(dx, m.dy, dz);
     }
 
     void draw(PanelRect panel) {
-        ui.box(panel, "panel", false);
+        ui.box(panel, "screen", true);
         PanelRect inner = panel.pad(4);
-        int toolbar = inner.h > 230 ? 24 : 18;
-        PanelRect bar = inner.top(toolbar);
-        int button = bar.w > 230 ? 36 : 21;
-        ui.button(bar.right(button), "+Y", m.dy < R && m.player != null ? "above" : null);
-        ui.button(bar.before(button + 2).right(button), "-Y", m.dy > -R && m.player != null ? "below" : null);
-        ui.button(bar.before(2 * button + 4).right(38), "居中", m.player == null ? null : "center");
-        PanelRect title = bar.before(2 * button + 46);
-        ui.fill(title.left(2).pad(0, 4), "accent");
-        ui.label(title.after(6), m.page == ConsoleModel.Page.OVERVIEW ? "现场总览" : "分层地图", "ink");
-
-        int row = ui.line + (inner.h > 230 ? 7 : 4);
-        PanelRect map = inner.below(toolbar + 3).above(2 * row + 2);
-        ui.box(map, "well", true);
-        PanelRect scope = map.pad(4);
-        boolean wide = scope.w > scope.h + 92;
-        PanelRect field = wide ? scope.before(74) : scope;
-        int step = Math.min(field.w - 26, field.h) / SIDE;
-        PanelRect grid = field.center(SIDE * step, SIDE * step);
-        compass(field.left((field.w - grid.w) / 2).top(25));
-        if (wide) legend(scope.right(70));
-        else legend(inner.bottom(row));
-
-        if (m.player != null) {
-            cells(grid, step);
+        boolean overview = m.page == ConsoleModel.Page.OVERVIEW;
+        boolean wide = inner.w >= 212;
+        int height = inner.h >= 230 ? 21 : 17;
+        PanelRect head = inner.top(height);
+        if (overview) {
+            ui.button(head.left(46), "现场地图", "page:MAP");
+            ui.button(head.after(48).left(46), "任务关系", "links");
         } else {
-            ui.center(grid, "等待玩家位置", "dim");
+            ui.label(head.after(4).left(68), "分层地图", "white");
+            ui.button(head.right(49), "回总览", "page:OVERVIEW");
         }
-        BlockPos3 pos = m.player == null ? null : m.player.offset(m.dx, m.dy, m.dz);
-        PanelRect selected = inner.bottom(row * 2).top(row);
-        ui.label(selected.before(35), position(pos), "accent");
-        ui.right(selected.right(35), label(state(pos)), "ink");
-        if (wide) ui.label(inner.bottom(row), m.page == ConsoleModel.Page.MAP ? evidence()
-            : "点击格子查看现场  /  ±6 格", "dim");
+        boolean inline = overview && wide;
+        PanelRect controls = inline ? head.after(97) : inner.below(height + 2).top(height);
+        layerControls(controls);
+        int foot = inner.h >= 225 ? 40 : 33;
+        PanelRect field = inner.below((height + 2) * (inline ? 1 : 2)).above(foot);
+        ui.fill(field, "screen");
+        int step = Math.min((field.w - 13) / SIDE, (field.h - 2) / SIDE);
+        PanelRect grid = field.center(SIDE * step, SIDE * step);
+        if (m.player == null || step < 4) {
+            ui.center(field, m.player == null ? "等待玩家位置" : "请调小界面缩放", "pale");
+        } else {
+            compass(field.left((field.w - grid.w) / 2).top(25));
+            cells(grid, step);
+        }
+
+        PanelRect status = inner.bottom(foot).pad(2, 1);
+        PanelRect selected = status.top(status.h / 2);
+        ui.label(selected.before(34), position(pos(m.dx, m.dz)), "gold");
+        ui.right(selected.right(34), label(state(pos(m.dx, m.dz))), "white");
+        legend(status.below(selected.h));
+    }
+
+    private void layerControls(PanelRect area) {
+        int side = area.w > 142 ? 28 : 20;
+        ui.button(area.left(side), "-Y", m.dy > -R && m.player != null ? "below" : null);
+        ui.button(area.right(side), "+Y", m.dy < R && m.player != null ? "above" : null);
+        String y = m.player == null ? "?" : String.valueOf(m.player.y() + m.dy);
+        ui.button(area.pad(side + 2, 0), area.w < 127 ? "Y " + y : "居中  Y " + y, m.player == null ? null : "center");
+        if (ui.over(area)) ui.hint = "上下切层 · 点击高度回到玩家";
     }
 
     String coverage() {
@@ -118,78 +124,103 @@ final class TopologyPanel {
             + "  T " + stamp.clientTick() + "  v" + stamp.version();
     }
 
+    void thumbnail(PanelRect bounds) {
+        ui.box(bounds, "screen", true);
+        PanelRect area = bounds.pad(3);
+        int step = Math.min(area.w, area.h) / SIDE;
+        if (snapshot == null || m.player == null || step < 3) {
+            ui.center(area, "无现场快照", "pale");
+        } else {
+            PanelRect grid = area.center(SIDE * step, SIDE * step);
+            for (int z = -R; z <= R; z++) {
+                for (int x = -R; x <= R; x++) {
+                    BlockTopologyState cell = state(pos(x, z));
+                    String tone = cell == null ? "mesh" : cell == BlockTopologyState.UNLOADED ? "gold"
+                        : cell == BlockTopologyState.INTERACTABLE ? "cyan"
+                        : cell == BlockTopologyState.SOLID ? "muted"
+                        : cell == BlockTopologyState.PASSABLE_NON_AIR ? "mint" : "plate";
+                    PanelRect tile = grid.row(z + R, SIDE, 0).column(x + R, SIDE, 0);
+                    ui.fill(tile.above(1).before(1), tone);
+                    if (m.dx == x && m.dz == z) ui.border(tile, "gold");
+                    if (x == highlightX && z == highlightZ) ui.border(tile, "white");
+                }
+            }
+        }
+        if (ui.over(bounds)) ui.hint = "打开分层地图";
+        ui.target(bounds, "page:MAP");
+    }
+
     private void cells(PanelRect grid, int step) {
-        ui.fill(grid, "grid");
-        ui.fill(grid.row(R, SIDE, 0), "edge");
-        ui.fill(grid.column(R, SIDE, 0), "edge");
+        ui.fill(grid, "mesh");
         for (int z = -R; z <= R; z++) {
             for (int x = -R; x <= R; x++) {
                 PanelRect tile = grid.row(z + R, SIDE, 0).column(x + R, SIDE, 0);
-                BlockPos3 p = m.player.offset(x, m.dy, z);
+                BlockPos3 p = pos(x, z);
                 BlockTopologyState state = state(p);
                 PanelRect square = tile.above(1).before(1);
                 if (state == null || state == BlockTopologyState.UNLOADED) {
-                    ui.fill(square, "canvas");
-                    ui.fill(square.center(2, 2), color(state));
-                } else {
-                    ui.fill(square, color(state));
-                    if (state == BlockTopologyState.SOLID) {
-                        ui.fill(square.top(1), "dim");
-                        ui.fill(square.bottom(1), "high");
-                    } else if (state == BlockTopologyState.INTERACTABLE) {
-                        ui.fill(square.center(step / 3, step / 3), "well");
-                    }
-                }
+                    ui.fill(square, "screen");
+                    int size = Math.max(1, step / 6);
+                    ui.fill(square.center(size, size), state == null ? "muted" : "gold");
+                } else if (state == BlockTopologyState.SOLID) {
+                    ui.fill(square, "plate");
+                    ui.fill(square.top(1), "muted");
+                    ui.fill(square.left(1), "muted");
+                    ui.fill(square.bottom(1), "screen");
+                } else if (state == BlockTopologyState.INTERACTABLE) {
+                    ui.fill(square, "cyan");
+                    ui.fill(square.pad(2), "screen");
+                    ui.fill(square.center(Math.max(1, step / 4), Math.max(1, step / 4)), "cyan");
+                } else if (state == BlockTopologyState.PASSABLE_NON_AIR) {
+                    ui.fill(square, "plate");
+                    ui.fill(square.pad(1), "mint");
+                } else ui.fill(square, x == 0 || z == 0 ? "plate" : "screen");
                 if (x == 0 && z == 0) {
-                    // The player marker is a projection, never a claim about occupancy at another Y.
-                    ui.fill(square, "on");
-                    ui.border(square.pad(1), "accent");
+                    ui.border(square, "gold");
                     if (m.dy == 0) {
                         int cross = Math.max(3, (step / 4) * 2 - 1);
-                        ui.fill(square.center(cross, 1), "accent");
-                        ui.fill(square.center(1, cross), "accent");
+                        ui.fill(square.center(cross, 1), "gold");
+                        ui.fill(square.center(1, cross), "gold");
                     }
                 }
                 if (x == m.dx && z == m.dz) {
-                    ui.border(square, "accent");
-                    ui.fill(grid.left(1).row(z + R, SIDE, 0), "accent");
-                    ui.fill(grid.top(1).column(x + R, SIDE, 0), "accent");
+                    ui.border(square, "gold");
+                    ui.fill(grid.left(1).row(z + R, SIDE, 0), "gold");
+                    ui.fill(grid.top(1).column(x + R, SIDE, 0), "gold");
                 }
+                if (x == highlightX && z == highlightZ) ui.border(square, "white");
                 if (ui.over(tile)) {
-                    ui.border(tile, "ink");
+                    ui.border(tile, "white");
                     ui.hint = position(p) + "  " + label(state);
                 }
                 ui.target(tile, "cell:" + x + ":" + z);
             }
         }
         for (int i = 0; i < SIDE; i++) {
-            int length = i == R ? 4 : 2;
             PanelRect line = grid.row(i, SIDE, 0);
-            ui.fill(new PanelRect(grid.right() + 2, line.y + step / 2, length, 1), i == R ? "accent" : "steel");
+            ui.fill(new PanelRect(grid.right() + 1, line.y + step / 2, i == R ? 4 : 2, 1),
+                i == R ? "gold" : "muted");
         }
     }
 
     private void compass(PanelRect area) {
-        ui.center(area.top(ui.line), "N", "dim");
+        ui.center(area.top(ui.line), "N", "muted");
         PanelRect tip = area.below(ui.line + 1).top(9);
-        ui.fill(tip.center(1, 9), "accent");
-        ui.fill(tip.below(2).top(2).center(3, 2), "accent");
-        ui.fill(tip.below(4).top(1).center(5, 1), "accent");
+        ui.fill(tip.center(1, 9), "gold");
+        ui.fill(tip.below(2).top(2).center(3, 2), "gold");
+        ui.fill(tip.below(4).top(1).center(5, 1), "gold");
     }
 
     private void legend(PanelRect area) {
-        boolean horizontal = area.h < 35;
-        String[] labels = horizontal
-            ? new String[] { "玩家", "实心", "交互", "未知" }
-            : new String[] { "玩家", "实心", "可交互", "可穿过", "未加载", "未知" };
-        String[] tones = { "accent", "steel", "info", "ok", "warn", "edge" };
-        PanelRect list = area.top(21 * labels.length);
-        for (int i = 0; i < labels.length; i++) {
-            PanelRect r = horizontal ? area.column(i, labels.length, 0) : list.row(i, labels.length, 0);
-            PanelRect swatch = r.left(10).center(7, 7);
-            ui.fill(swatch, "rim");
-            ui.fill(swatch.pad(1), horizontal && i == 3 ? "edge" : tones[i]);
-            ui.label(r.after(11), labels[i], "mid");
+        String[] labels = { "玩家", "实心", "交互", "未知", "穿过", "未载" };
+        String[] tones = { "gold", "muted", "cyan", "mesh", "mint", "gold" };
+        int count = area.w < 184 ? 4 : 6;
+        for (int i = 0; i < count; i++) {
+            PanelRect r = area.column(i, count, 0);
+            PanelRect key = r.left(8).center(6, 6);
+            ui.fill(key, tones[i]);
+            if (i == 3 || i == 5) ui.fill(key.pad(1), "screen");
+            ui.label(r.after(9), labels[i], "pale");
         }
     }
 }

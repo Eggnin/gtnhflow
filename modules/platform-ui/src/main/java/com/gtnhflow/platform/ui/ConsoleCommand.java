@@ -22,11 +22,22 @@ final class ConsoleCommand {
                     if (parts.length != 2) return null;
                     args.put("page", Page.valueOf(parts[1]).name());
                     break;
-                case "select": case "entry": case "activate": case "detail":
+                case "task": case "review": case "slice": case "select": case "entry": case "activate": case "detail":
                     if (parts.length != 2) return null;
                     int index = Integer.parseInt(parts[1]);
                     if (index < 0 || index > 1_000_000) return null;
                     args.put("index", Integer.toString(index));
+                    break;
+                case "palette":
+                    if (parts.length != 2 || !ConsoleThemes.byId(parts[1]).themeId().equals(parts[1])) return null;
+                    args.put("id", parts[1]);
+                    break;
+                case "split":
+                    if (parts.length != 3 || !parts[1].matches("left|right|lower|west|east")) return null;
+                    int ratio = Integer.parseInt(parts[2]);
+                    if (ratio < 1 || ratio > 85) return null;
+                    args.put("side", parts[1]);
+                    args.put("ratio", Integer.toString(ratio));
                     break;
                 case "cell":
                     if (parts.length != 3) return null;
@@ -40,7 +51,7 @@ final class ConsoleCommand {
                 case "prev": case "next": case "up": case "down": case "left": case "right":
                 case "above": case "below": case "center": case "pause": case "resume": case "cancel":
                 case "clear": case "reset": case "confirm": case "back": case "stop": case "logs":
-                case "theme": case "hud": case "close":
+                case "theme": case "hud": case "close": case "links": case "lock": case "fill": case "defaults":
                     if (parts.length != 1) return null;
                     break;
                 default: return null;

@@ -6,9 +6,10 @@ import java.util.List;
 import com.gtnhflow.api.publicapi.ui.UiSlotKind;
 import com.gtnhflow.platform.ui.ConsoleModel.Page;
 
-/** Frame compositor. Only rectangles and local action IDs survive a draw. */
+/** One input surface per screen. The side tabs, controls and page share the same scaled bounds. */
 public final class ConsoleRenderer {
     private final List<PanelWidgets.Target> targets = new ArrayList<>();
+    private final PanelDrag drag = new PanelDrag();
 
     public String hit(int x, int y) {
         for (PanelWidgets.Target target : targets) {
@@ -17,64 +18,93 @@ public final class ConsoleRenderer {
         return null;
     }
 
+    PanelDrag drag() { return drag; }
+
     public void draw(PanelCanvas canvas, ConsoleModel model, int width, int height, int mouseX, int mouseY) {
         targets.clear();
-        ConsoleLayout layout = new ConsoleLayout(width, height, model.theme.spacingUnitPx());
         boolean modal = !model.confirm.isEmpty();
         PanelWidgets ui = new PanelWidgets(canvas, model.theme, targets, modal ? -1 : mouseX, modal ? -1 : mouseY);
         canvas.fill(0, 0, width, height, 0x99000000);
-        ui.box(layout.frame, "shell", false);
+        ConsoleLayout layout = drag.layout(model, width, height);
+        ui.fill(new PanelRect(layout.shell.x, layout.shell.y + 3, layout.shell.w,
+            Math.min(layout.shell.h, height - layout.shell.y - 3)), "shadow");
+        ui.box(layout.shell, "shell", false);
         navigation(ui, model, layout);
         ConsolePages pages = new ConsolePages(ui, model);
         switch (model.page) {
             case OVERVIEW:
-                int side = Math.max(94, layout.page.w / 3);
-                new TopologyPanel(ui, model).draw(layout.page.before(side + layout.gap));
-                pages.overview(layout.page.right(side), layout.gap);
+                new OverviewPanels(ui, model, layout).draw();
                 break;
             case MAP: new TopologyPanel(ui, model).draw(layout.page); break;
             case SETTINGS: pages.settings(layout.page); break;
             case DIAGNOSTICS: pages.diagnostics(layout.page); break;
             default: new ConsoleSelection(ui, model).draw(layout.page);
         }
-        footer(ui, model, layout);
+        if (!model.layout.locked) {
+            if (model.page == Page.OVERVIEW) {
+                if (!layout.compact) {
+                    handle(ui, layout, "left", "调整左栏宽度");
+                    handle(ui, layout, "lower", "调整任务区高度");
+                }
+                handle(ui, layout, "right", "调整详情宽度");
+            }
+            if (!model.layout.filled && width > 330) {
+                handle(ui, layout, "west", "调整左侧留位");
+                handle(ui, layout, "east", "调整右侧留位");
+            }
+        }
         if (modal) {
             targets.clear();
             ui = new PanelWidgets(canvas, model.theme, targets, mouseX, mouseY);
-            PanelRect veil = layout.frame.below(layout.header.h + layout.gap);
+            PanelRect veil = layout.shell.above(layout.footer.h + 3);
             canvas.fill(veil.x, veil.y, veil.w, veil.h, 0xb0000000);
             ConsoleSelection.dialog(ui, model, veil);
         }
-        header(ui, model, layout, modal);
+        tools(ui, model, layout, modal);
+        footer(ui, model, layout, modal);
     }
 
-    private void header(PanelWidgets ui, ConsoleModel m, ConsoleLayout l, boolean modal) {
-        ui.box(l.header, "panel", false);
-        PanelRect bar = l.header.pad(4, 3);
-        PanelIcon.FLOW.paint(ui, bar.left(bar.h));
-        PanelRect brand = bar.after(bar.h + 4);
-        ui.label(brand.left(28), "GTNH", "ink");
-        ui.label(brand.after(28).left(27), "FLOW", "accent");
-        ui.button(bar.right(19), "X", modal ? "back" : "close");
-        PanelRect stop = bar.before(22).right(l.compact ? 50 : 78);
-        ui.box(stop, ui.over(stop) ? "high" : "well", false);
-        ui.border(stop, "bad");
-        PanelIcon.STOP.paint(ui, stop.left(18));
-        ui.center(stop.after(16), m.stopped ? "已急停" : l.compact ? "急停" : "急停 END", "bad");
+    private void handle(PanelWidgets ui, ConsoleLayout layout, String side, String hint) {
+        PanelRect r = layout.edge(side);
+        boolean vertical = r.h > r.w;
+        boolean hot = ui.over(r) || drag.active(side);
+        ui.fill(r, hot ? "high" : "shell");
+        if ("west".equals(side) || "east".equals(side)) ui.border(r, "rim");
+        PanelRect thumb = vertical ? r.center(5, 28) : r.center(28, 5);
+        ui.box(thumb, "tile", true);
+        for (int i = 4; i < 26; i += 4) {
+            ui.fill(vertical ? thumb.below(i).top(2).pad(1, 0) : thumb.after(i).left(2).pad(0, 1),
+                hot ? "accent" : "shade");
+        }
+        if (hot) ui.hint = hint;
+        ui.target(r, "drag:" + side);
+    }
+
+    private void tools(PanelWidgets ui, ConsoleModel m, ConsoleLayout l, boolean modal) {
+        PanelRect rack = l.tools;
+        ui.box(rack, "shell", false);
+        PanelRect stop = rack.pad(3).top(l.key);
+        ui.box(stop, ui.over(stop) ? "bad" : "red", false);
+        PanelIcon.STOP.paint(ui, stop.above(10).pad(1, 0));
+        ui.center(stop.bottom(12).above(2), "急停", "white");
+        if (ui.over(stop)) ui.hint = "立即急停  END";
         ui.target(stop, "stop");
-        PanelRect check = bar.before(stop.w + 25).right(l.compact ? 57 : 81);
-        ui.button(check, "待核对 " + m.restrictions.size(), modal ? null : "page:RESTRICTIONS",
-            m.restrictions.isEmpty() ? "mid" : "warn");
-        PanelRect status = brand.after(58).before(check.w + stop.w + 30);
-        ui.fill(status.left(1), "edge");
-        boolean healthy = m.health.canAcceptNewActions();
-        String title = m.dimension == null ? "世界未连接" : "维度 " + m.dimension.value();
-        if (!healthy) title = "诊断异常";
-        else if (m.stopped) title = "已急停";
-        else if (status.w > 134 && m.session != null) title += "    /    " + title(m.page);
-        ui.fill(status.after(4).left(8).center(4, 4),
-            m.stopped || !healthy ? "bad" : m.session == null ? "warn" : "ok");
-        ui.label(status.after(15), title, healthy && !m.stopped ? "mid" : "bad");
+        PanelRect check = tabAt(rack, l.key, 1);
+        boolean hasPending = !m.restrictions.isEmpty();
+        ui.icon(check, hasPending ? PanelIcon.RESTRICTIONS : PanelIcon.SAFE,
+            modal ? null : "page:RESTRICTIONS", "待核对资源  " + m.restrictions.size(), m.page == Page.RESTRICTIONS);
+        if (hasPending) badge(ui, check, m.restrictions.size());
+        ui.button(tabAt(rack, l.key, 2), "X", modal ? "back" : "close");
+    }
+
+    private static PanelRect tabAt(PanelRect rail, int size, int index) {
+        return rail.pad(3).below(index * (size + 3)).top(size);
+    }
+
+    private void badge(PanelWidgets ui, PanelRect cell, int count) {
+        PanelRect number = cell.bottom(10).right(Math.min(cell.w, count > 9 ? 15 : 9));
+        ui.fill(number, "plate");
+        ui.center(number, count > 99 ? "!" : Integer.toString(count), "white");
     }
 
     static String title(Page page) {
@@ -91,31 +121,20 @@ public final class ConsoleRenderer {
 
     private void navigation(PanelWidgets ui, ConsoleModel m, ConsoleLayout layout) {
         PanelRect rail = layout.navigation;
-        ui.box(rail, "well", true);
-        PanelRect list = rail.pad(3);
-        Page[] pages = Page.values();
-        int nav = firstSlot(m, UiSlotKind.NAVIGATION);
-        int rows = pages.length + (nav >= 0 && !layout.compact ? 1 : 0);
-        list = list.top(rows * 38);
+        ui.box(rail, "shell", false);
+        Page[] pages = {Page.OVERVIEW, Page.MAP, Page.TASKS, Page.PLUGINS};
         for (int i = 0; i < pages.length; i++) {
             Page page = pages[i];
-            PanelRect cell = list.row(i, rows, 2);
+            PanelRect cell = tabAt(rail, layout.key, i);
             boolean active = page == m.page;
-            ui.box(cell, active || ui.over(cell) ? "high" : "panel", false);
-            if (active) ui.fill(cell.left(2), "accent");
-            PanelIcon.valueOf(page.name()).paint(ui, cell.left(layout.compact ? cell.w : 24).pad(1));
-            if (!layout.compact) ui.label(cell.after(25), title(page), active ? "accent" : "mid");
-            if (ui.over(cell)) ui.hint = title(page) + "    Tab 切页";
+            boolean caption = layout.key >= 28;
+            ui.box(cell, active || ui.over(cell) ? "high" : "tile", false);
+            if (active) ui.border(cell.pad(1), "accent");
+            PanelIcon.valueOf(page.name()).paint(ui, caption ? cell.above(11).below(2) : cell.pad(2));
+            if (caption) ui.center(cell.bottom(12).above(2), title(page), "ink");
+            else if (page == Page.TASKS && !m.tasks.isEmpty()) badge(ui, cell, m.tasks.size());
+            if (ui.over(cell)) ui.hint = title(page) + "   Tab 切页";
             ui.target(cell, "page:" + page.name());
-        }
-        if (rows > pages.length) ui.button(list.row(rows - 1, rows, 2), m.entries.get(nav).title, "entry:" + nav);
-        PanelRect lower = rail.pad(5).below(list.h + 8);
-        if (lower.h >= 12) {
-            for (int i = 0; i < 3; i++) {
-                PanelRect vent = lower.bottom(12).row(i, 3, 1);
-                ui.fill(vent.top(1), "rim");
-                ui.fill(vent.bottom(1), "grid");
-            }
         }
     }
 
@@ -126,30 +145,71 @@ public final class ConsoleRenderer {
         return -1;
     }
 
-    private void footer(PanelWidgets ui, ConsoleModel m, ConsoleLayout layout) {
-        ui.box(layout.footer, "panel", false);
-        PanelRect bar = layout.footer.pad(3);
-        PanelRect logs = bar.left(63);
-        ui.box(logs, ui.over(logs) ? "high" : "tile", false);
-        PanelIcon.LOGS.paint(ui, logs.left(19));
-        ui.label(logs.after(20), "本地日志", "mid");
-        ui.target(logs, "logs");
-        bar = bar.after(logs.w + 3);
-        if (m.stopped) {
-            ui.button(bar.left(51), "复位急停", "reset", "warn");
-            bar = bar.after(54);
-        }
-        int quick = firstSlot(m, UiSlotKind.QUICK_TOOLBAR);
-        if (quick >= 0) {
-            ui.button(bar.left(62), m.entries.get(quick).title, "entry:" + quick);
-            bar = bar.after(65);
-        }
-        String help = "Tab 切页   Esc 关闭";
-        if (bar.w > 285) {
-            if (m.page == Page.MAP) help = "方向键选格   滚轮分层   Home 居中   " + help;
-            else help = "R 待核对   END 急停   " + help;
+    private void footer(PanelWidgets ui, ConsoleModel m, ConsoleLayout l, boolean modal) {
+        PanelRect bar = l.footer;
+        if (!modal) {
+            int size = bar.h;
+            ui.icon(bar.right(size), m.layout.locked ? PanelIcon.LOCK : PanelIcon.UNLOCK, "lock",
+                m.layout.locked ? "解锁布局" : "锁定布局", m.layout.locked);
+            bar = bar.before(size + 2);
+            ui.icon(bar.right(size), PanelIcon.FILL, m.layout.locked ? null : "fill",
+                m.layout.locked ? "布局已锁定" : m.layout.filled ? "还原窗口" : "铺满窗口", m.layout.filled);
+            bar = bar.before(size + 2);
+            bar = utility(ui, bar, "设置", Page.SETTINGS, m);
+            bar = utility(ui, bar, "诊断", Page.DIAGNOSTICS, m);
+            boolean roomy = bar.w >= 192;
+            PanelRect logButton = bar.right(roomy ? 68 : 49);
+            ui.button(logButton, roomy ? "" : "本地日志", "logs", "mid");
+            if (roomy) {
+                PanelIcon.LOGS.paint(ui, logButton.left(21).pad(2));
+                ui.label(logButton.after(22), "本地日志", "ink");
+            }
+            bar = bar.before(logButton.w + 3);
+            if (m.stopped) {
+                ui.button(bar.right(49), "复位急停", "reset", "warn");
+                bar = bar.before(52);
+            }
+            int quick = firstSlot(m, UiSlotKind.QUICK_TOOLBAR);
+            if (quick >= 0 && bar.w > 53) {
+                ui.button(bar.right(50), m.entries.get(quick).title, "entry:" + quick);
+                bar = bar.before(53);
+            }
         }
         String message = ui.hint.isEmpty() ? m.message : ui.hint;
-        ui.right(bar.before(4), message.isEmpty() ? help : message, message.isEmpty() ? "dim" : "accent");
+        if (!message.isEmpty()) {
+            ui.label(bar, message, "accent");
+        } else if (modal) {
+            ui.label(bar, "Esc 返回   END 急停", "mid");
+        } else {
+            boolean fault = !m.health.canAcceptNewActions();
+            String note = m.stopped ? "已急停" : fault ? "诊断异常" : m.session == null ? "未连接" : "已就绪";
+            String tone = fault || m.stopped ? "bad" : m.session == null ? "warn" : "ok";
+            if (bar.w >= 110) {
+                ui.label(bar.left(60), "GTNH Flow", "ink");
+                bar = bar.after(63);
+            }
+            ui.fill(bar.left(6).center(5, 5), tone);
+            ui.label(bar.after(10), note, tone);
+            if (bar.w > 122 && m.dimension != null) {
+                ui.right(bar.after(60), "D " + m.dimension.value() + "   T " + m.tick, "dim");
+            }
+        }
+    }
+
+    private PanelRect utility(PanelWidgets ui, PanelRect bar, String name, Page page, ConsoleModel m) {
+        PanelRect button = bar.right(bar.w > 270 ? 49 : 29);
+        boolean active = m.page == page;
+        ui.button(button, button.w >= 48 ? "" : name, "page:" + page.name(),
+            active ? "accent" : "mid");
+        if (active) ui.border(button, "accent");
+        if (page == Page.DIAGNOSTICS && (!m.health.canAcceptNewActions() || m.health.gappedEventsCount() > 0)) {
+            ui.border(button, m.health.canAcceptNewActions() ? "warn" : "bad");
+        }
+        if (button.w >= 48) {
+            PanelIcon.valueOf(page.name()).paint(ui, button.left(22).pad(2));
+            ui.label(button.after(23), name, "ink");
+        }
+        if (ui.over(button)) ui.hint = name;
+        return bar.before(button.w + 2);
     }
 }

@@ -69,6 +69,8 @@ class ConsoleClientTest {
         assertEquals("GTNH Flow  空闲", ConsoleHud.label(new ConsoleModel(state)));
         state.hudEnabled = false;
         assertNull(ConsoleHud.label(new ConsoleModel(state)));
+        state.health = new DiagnosticsHealthSnapshot(DiagnosticsHealthState.HEALTHY, 0, 100, 3, "");
+        assertEquals("GTNH Flow  日志缺口 3", ConsoleHud.label(new ConsoleModel(state)));
         state.stopped = true;
         assertTrue(ConsoleHud.label(new ConsoleModel(state)).contains("急停"));
         state.stopped = false;

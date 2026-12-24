@@ -116,6 +116,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         safety = new ConsoleSafety(kernel, state);
         state.theme = previous.theme;
         state.hudEnabled = previous.hudEnabled;
+        state.layout = previous.layout;
         state.screenVersion = previous.screenVersion;
         slots.resetViews();
         if (world != null) {
@@ -192,7 +193,10 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
             }
             if (open) {
                 BlockPos3 player = state.session == null ? null : world.playerPosition().orElse(null);
-                if (!Objects.equals(player, state.player)) state.topology = null;
+                if (!Objects.equals(player, state.player)) {
+                    state.topology = null;
+                    state.slicePage = 0;
+                }
                 state.player = player;
                 state.entries = slots.snapshot();
                 if (sample && (state.page == Page.OVERVIEW || state.page == Page.MAP)
@@ -250,6 +254,8 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 if (command == null || drawn == null || drawn.screenVersion != state.screenVersion
                     || drawn.page != state.page
                     || !Objects.equals(drawn.session, state.session) || !Objects.equals(drawn.dimension, state.dimension)
+                    || !drawn.theme.equals(state.theme) || drawn.layout != state.layout || drawn.links != state.links
+                    || drawn.detailPage != state.detailPage || drawn.slicePage != state.slicePage
                     || !drawn.confirm.equals(state.confirm) || drawn.index != state.index) {
                     reject();
                 } else {
@@ -271,6 +277,31 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         Map<String, String> args = command.arguments();
         int index = Integer.parseInt(args.getOrDefault("index", "0"));
         switch (id) {
+            case "lock":
+                state.layout = state.layout.toggleLock();
+                return true;
+            case "defaults": case "fill": case "split":
+                if (state.layout.locked) return false;
+                if ("defaults".equals(id)) state.layout = PanelPreferences.DEFAULT;
+                else if ("fill".equals(id)) state.layout = state.layout.toggleFill();
+                else state.layout = state.layout.resize(args.get("side"), Integer.parseInt(args.get("ratio")));
+                return true;
+            case "slice":
+                int side = 2 * ConsoleModel.RADIUS + 1;
+                if (state.page != Page.OVERVIEW || index >= side * side || state.dy != drawn.dy) return false;
+                state.slicePage = index;
+                return true;
+            case "links":
+                if (state.page != Page.OVERVIEW) return false;
+                state.links = !state.links;
+                return true;
+            case "task": case "review":
+                if (state.page != Page.OVERVIEW) return false;
+                boolean task = "task".equals(id);
+                if (!sameRow(drawn, task ? Page.TASKS : Page.RESTRICTIONS, index)) return false;
+                changePage(task ? Page.TASKS : Page.RESTRICTIONS);
+                select(index);
+                return true;
             case "page":
                 changePage(Page.valueOf(args.get("page")));
                 return true;
@@ -280,10 +311,11 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 select(Math.floorMod(state.index + ("prev".equals(id) ? -1 : 1), state.size()));
                 return true;
             case "select":
-                if (index >= state.size()) return false;
+                if (index >= state.size() || !sameRow(drawn, state.page, index)) return false;
                 select(index);
                 return true;
             case "detail":
+                if (state.size() == 0 || !sameRow(drawn, state.page, state.index)) return false;
                 state.detailPage = index;
                 return true;
             case "entry":
@@ -297,6 +329,9 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
                 if (index >= entry.actions.size()) return false;
                 String action = new ArrayList<>(entry.actions.keySet()).get(index);
                 return slots.activate(entry.key, action, now);
+            case "palette":
+                state.theme = ConsoleThemes.byId(args.get("id"));
+                return true;
             case "theme":
                 state.theme = ConsoleThemes.next(state.theme.themeId());
                 return true;
@@ -318,8 +353,20 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
             case "reset": case "clear": case "pause": case "resume": case "cancel": case "confirm":
                 return safety.apply(id, now, drawn);
             default:
+                if ("cell".equals(id) && (!Objects.equals(drawn.player, state.player)
+                    || !Objects.equals(state.player, world.playerPosition().orElse(null))
+                    || drawn.dy != state.dy)) return false;
                 return browseMap(id, args);
         }
+    }
+
+    private boolean sameRow(ConsoleModel drawn, Page page, int index) {
+        if (page == Page.PLUGINS) return sameEntry(drawn, index);
+        if (page == Page.TASKS) return index < drawn.tasks.size() && index < state.tasks.size()
+            && drawn.tasks.get(index).taskId().equals(state.tasks.get(index).taskId())
+            && drawn.tasks.get(index).generation().equals(state.tasks.get(index).generation());
+        return index < drawn.restrictions.size() && index < state.restrictions.size()
+            && drawn.restrictions.get(index).equals(state.restrictions.get(index));
     }
 
     private boolean sameEntry(ConsoleModel drawn, int index) {
@@ -360,6 +407,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
             default: return false;
         }
         state.dx = clamp(state.dx);
+        if ("above".equals(id) || "below".equals(id) || "center".equals(id)) state.slicePage = 0;
         state.dy = clamp(state.dy);
         state.dz = clamp(state.dz);
         return true;
@@ -389,7 +437,11 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         Map<String, String> args = new LinkedHashMap<>(command.arguments());
         args.put("sourcePage", drawn.page.name());
         if (!drawn.confirm.isEmpty()) args.put("dialog", drawn.confirm);
-        if ("theme".equals(command.commandId())) args.put("theme", state.theme.themeId());
+        if ("theme".equals(command.commandId()) || "palette".equals(command.commandId())) {
+            args.put("theme", state.theme.themeId());
+        }
+        if ("lock".equals(command.commandId())) args.put("locked", Boolean.toString(state.layout.locked));
+        if ("fill".equals(command.commandId())) args.put("filled", Boolean.toString(state.layout.filled));
         if ("hud".equals(command.commandId())) args.put("alwaysVisible", Boolean.toString(state.hudEnabled));
         audit(command.commandId(), "玩家操作控制台", args, false);
     }

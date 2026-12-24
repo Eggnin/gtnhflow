@@ -15,15 +15,17 @@ final class ConsoleHud {
             if (!task.state().isTerminal()) active++;
         }
         boolean warning = model.health == null || !model.health.canAcceptNewActions();
-        if (active == 0 && model.restrictions.isEmpty() && !model.stopped && !warning && !model.hudEnabled) {
+        boolean gap = model.health != null && model.health.gappedEventsCount() > 0;
+        if (!gap && active == 0 && model.restrictions.isEmpty() && !model.stopped && !warning && !model.hudEnabled) {
             return null;
         }
         StringBuilder text = new StringBuilder("GTNH Flow");
         if (model.stopped) text.append("  已急停");
         if (warning) text.append("  诊断异常");
+        if (gap) text.append("  日志缺口 ").append(model.health.gappedEventsCount());
         if (!model.restrictions.isEmpty()) text.append("  待核对 ").append(model.restrictions.size());
         if (active > 0) text.append("  任务 ").append(active);
-        else if (model.restrictions.isEmpty() && !warning && !model.stopped) text.append("  空闲");
+        else if (!gap && model.restrictions.isEmpty() && !warning && !model.stopped) text.append("  空闲");
         return text.toString();
     }
 
@@ -34,8 +36,9 @@ final class ConsoleHud {
         if (height < barHeight + pad || width < 6 * pad) return;
         PanelRect bar = new PanelRect(pad, pad, Math.min(width - pad * 2, canvas.width(label) + pad * 4), barHeight);
         boolean alert = model.stopped || model.health == null || !model.health.canAcceptNewActions();
-        widgets.box(bar, "panel", false);
-        widgets.fill(bar.left(2), alert ? "bad" : model.restrictions.isEmpty() ? "accent" : "warn");
+        widgets.box(bar, "shell", false);
+        boolean warn = !model.restrictions.isEmpty() || model.health != null && model.health.gappedEventsCount() > 0;
+        widgets.fill(bar.left(2), alert ? "bad" : warn ? "warn" : "accent");
         widgets.center(bar, label, "ink");
     }
 }

@@ -1,23 +1,75 @@
 package com.gtnhflow.platform.ui;
 
-/** Keep the instrument and safety controls visible even at the largest game GUI scale. */
+/** All measurements are scaled game pixels. Drawing and pointer input share these rectangles. */
 final class ConsoleLayout {
-    final PanelRect frame, header, navigation, page, footer;
-    final int gap;
+    static final int TRACK = 6;
+    final PanelRect frame, shell, navigation, tools, footer, page;
+    final PanelRect left, middle, right, bottom, leftEdge, rightEdge, lowerEdge, westEdge, eastEdge;
     final boolean compact;
+    final int key;
 
-    ConsoleLayout(int width, int height, int spacing) {
-        int margin = Math.min(12, Math.min(width, height) / 65);
-        PanelRect display = new PanelRect(0, 0, width, height).pad(margin);
-        frame = display.center(Math.min(810, display.w), Math.min(510, display.h));
-        compact = frame.w < 438;
-        gap = Math.max(3, Math.min(frame.h / 64, spacing));
-        PanelRect content = frame.pad(gap);
-        int bar = Math.min(34, 20 + frame.h / 48);
-        header = content.top(bar);
-        footer = content.bottom(bar - 2);
-        PanelRect middle = content.below(header.h + gap).above(footer.h + gap);
-        navigation = middle.left(compact ? 26 : Math.min(94, frame.w / 6));
-        page = middle.after(navigation.w + gap);
+    ConsoleLayout(int width, int height, PanelPreferences prefs) {
+        int inset = prefs.filled ? 0 : Math.min(16, height / 23);
+        int gap = height >= 310 ? 5 : 4;
+        int room = Math.max(0, width - 318);
+        int free = Math.min(room / 2, Math.max(width / 12, (width - 890) / 2));
+        int west = margin(width, free, room, prefs.west, prefs.filled);
+        int east = margin(width, free, room, prefs.east, prefs.filled);
+        frame = new PanelRect(west, inset, width - west - east, height - inset * 2);
+        key = clamp(frame.h / 13, 20, 33);
+        int wing = key + 5;
+        shell = frame.pad(wing, 0);
+        navigation = frame.left(wing + 2).top(key * 4 + 17);
+        tools = frame.right(wing + 2).top(key * 3 + 14);
+        PanelRect inside = shell.pad(gap);
+        footer = inside.bottom(clamp(frame.h / 16, 18, 26));
+        page = inside.above(footer.h + 2);
+        compact = page.w < 383;
+        int lw = compact ? 0 : clamp(page.w * prefs.left / 100, 84, page.w - 282);
+        int rw = compact ? clamp(page.w * prefs.right / 100, 94, page.w - 151)
+            : clamp(page.w * prefs.right / 100, 108, page.w - lw - 165);
+        right = page.right(rw);
+        rightEdge = page.before(rw).right(TRACK);
+        leftEdge = page.after(lw).left(compact ? 0 : TRACK);
+        middle = page.after(lw + leftEdge.w).before(rw + TRACK);
+        int lower = clamp(page.h * prefs.lower / 100, 48, page.h - 83);
+        bottom = page.left(lw).bottom(lower);
+        lowerEdge = page.left(lw).above(lower).bottom(TRACK);
+        left = page.left(lw).above(lower + TRACK);
+        westEdge = frame.left(wing).below(navigation.h).right(6).center(6, 36);
+        eastEdge = frame.right(wing).below(tools.h).left(6).center(6, 36);
+    }
+
+    static int clamp(int n, int min, int max) {
+        return Math.max(min, Math.min(n, max));
+    }
+
+    private static int margin(int width, int fallback, int room, int preference, boolean filled) {
+        if (filled) return 0;
+        return preference == 0 ? fallback : Math.min(room / 2, width * (preference - 1) / 100);
+    }
+
+    PanelRect edge(String side) {
+        switch (side) {
+            case "left": return leftEdge;
+            case "right": return rightEdge;
+            case "lower": return lowerEdge;
+            case "west": return westEdge;
+            case "east": return eastEdge;
+            default: throw new IllegalArgumentException("Unknown edge");
+        }
+    }
+
+    int ratio(String side, int x, int y, int width) {
+        if ("west".equals(side) || "east".equals(side)) {
+            int margin = "west".equals(side) ? x : width - x;
+            return 1 + clamp(100 * margin / width, 0, Math.min(33, (width - 318) * 50 / width));
+        }
+        if ("lower".equals(side)) return clamp((page.end() - y - TRACK / 2) * 100 / page.h, 10, 85);
+        boolean first = "left".equals(side);
+        int other = first ? right.w : left.w;
+        int size = first ? x - page.x : page.right() - x;
+        return clamp((size - TRACK / 2) * 100 / page.w, 10,
+            Math.min(60, (page.w - other - (compact ? 151 : 165)) * 100 / page.w));
     }
 }

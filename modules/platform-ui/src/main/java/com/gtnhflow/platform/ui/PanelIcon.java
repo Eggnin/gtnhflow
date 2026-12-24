@@ -1,47 +1,97 @@
 package com.gtnhflow.platform.ui;
 
-/** Twelve-pixel sprites, rasterized as horizontal runs. No texture atlas or game resources. */
+/** Shared prototype sprites (docs/ui-prototype/icons.js), plus map and connection symbols.
+ * Sprite ink is independent of the text theme so light palettes retain dark outlines. */
 enum PanelIcon {
-    FLOW(
-        "..aaaaaaaa..", ".asssssssss.", "ass.......aa", "aa..sssss.aa",
-        "aa..aaa.....", "aa..sssss...", "aa..aaa.....", "aa..aa....aa",
-        "aa..aa...aaa", ".aa.....aaa.", "..aaaaaaaa..", "....aaaa...."),
     OVERVIEW(
-        "............", "kkkkkkkkkkkk", "kwwwwwwwwwmk", "kmkkkkkkkkmk",
-        "kmkciiiiikmk", "kmkwiiicikmk", "kmkwicccikmk", "kmkkkkkkkkmk",
-        "kmmmmmmoommk", "kkkkkkkkkkkk", "..kk....kk..", "............"),
+        "....................", "....................", ".kkkkkkkkkkkkkkkkkk.", ".kwwwwwwwwwwwwwwllk.",
+        ".klmmmmmmmmmmmmmmmk.", ".klmkkkkkkkkkkkkmmk.", ".klmkcccccccbbbkmmk.", ".klmkbbbbbbbbbbkmmk.",
+        ".klmkbwwbcccccbkmmk.", ".klmkbwwbbbbbbbkmmk.", ".klmkbwwbcccbbbkmmk.", ".klmkbbbbbbbbbbkmmk.",
+        ".klmkkkkkkkkkkkkmmk.", ".klmmmmmmmmmmmmmmmk.", ".klmkkkkkkkmmtttmmk.", ".klskkkkkkksstttssk.",
+        ".klsssssssssssssssk.", ".kkkkkkkkkkkkkkkkkk.", "...kkk........kkk...", "...................."),
     MAP(
-        "....k....k..", "..kwmkkkwmk.", "kwmmoowmmmkk", "kmooommccmmk",
-        "kmoommmccook", "kmommakkcmok", "kmmmacakkmmk", "kmmmakakmmok",
-        "koommammmook", "kommkkkkmmok", "kmkk....kkmk", "kk........kk"),
+        "....k....kk.....", "..kkwkk.kttkkk..", "kkgwwwwktttttlkk", "kgywwbbkttwwlllk",
+        "kgywbcckwwlllllk", "kgywbcckwlllgtlk", "kgtwwbckwllggtlk", "kgttwwbkwlgggtlk",
+        "kgtttwwkwlggtlbk", "kgtgtwwkwlltlbbk", "kgggwwlkwlllcbbk", "kggwwllkwlllcbbk",
+        "kklwlllkwwlllbkk", "..kklllktttlkk..", "....kkk.kttk....", ".........kk....."),
     TASKS(
-        "....kkkk....", ".kkkmmmmkkk.", ".kawkkkkwak.", ".kawwwwwwak.",
-        ".kaookkkwak.", ".kawwwwwwak.", ".kaaskkkwak.", ".kawwwkkkkk.",
-        ".kawwwkccckk", ".kaaaakcccck", ".kkkkkkccckk", "......kkkkk."),
-    RESTRICTIONS(
-        "....kkkk....", "...kmwwmk...", "..kmk..kmk..", "..kwk..kmk..",
-        ".kkkkkkkkkk.", ".kssssssssk.", ".kaaakkaaak.", ".kaaakkaaak.",
-        ".kaaakkaaak.", ".kaaaaaaaak.", ".kmmmmmmmmk.", ".kkkkkkkkkk."),
-    DIAGNOSTICS(
-        "............", "kkkkkkkkkkkk", "kwwwwwwwwwmk", "kmkkkkkkkkmk",
-        "kmk..o...kmk", "kmk.oo.o.kmk", "kmooo.oooomk", "kmk...o..kmk",
-        "kmkkkkkkkkmk", "kmmmmmmmaamk", "kkkkkkkkkkkk", "............"),
-    SETTINGS(
-        "....kkkk....", ".kk.kwwk.kk.", "kwkkkmmkkkwk", "kmwwmmmmwmmk",
-        ".kmwkkkkmmk.", "kkmkkaakkkmk", "kmkkkaakkmmk", ".kmmkkkkmmk.",
-        "kmmwmmmmwmmk", "kmkkkmmkkkmk", ".kk.kmmk.kk.", "....kkkk...."),
+        "....................", "......kkkkkkkk......", "..kkkkkmllllmkkkkk..", "..kaaakmmmmmmkaaak..",
+        "..kawwkmmmmmmkwwak..", "..kawwkkkkkkkkwwak..", "..kawwwwwwwwwwwwak..", "..kawttwsssssswwak..",
+        "..kawttwsssssswwak..", "..kawwwwwwwwwwwwak..", "..kawwwwwwwwwwwwak..", "..kawggwssssswwwak..",
+        "..kawggwsssskkkwak..", "..kawwwwwwwwkckkkk..", "..kawwwwwwwwkccckkk.", "..kawmmmmmmmkccccck.",
+        "..kawwwwwwwwkccckkk.", "..kaaaaaaaaakckkkk..", "..kkkkkkkkkkkkkkkk..", "...................."),
     PLUGINS(
-        "...kk..kk...", "...kw..kw...", "...km..km...", "..kkkkkkkk..",
-        ".kwccccccmk.", ".kmmmmmmmmk.", "..kmmmmmmk..", "...kkkkkk...",
-        "....kcck....", "....kmmk....", ".....kk.....", ".....kmkkkk."),
+        "................", "....kk....kk....", "....kwk..kwk....", "....klk..klk....",
+        "..kkkkkkkkkkkk..", "..kwllllllllmk..", "..kmkkkkkkkkmk..", "..kmbcccccbbmk..",
+        "..kmbbbbbbbsmk..", "...kmmmmmmmsk...", "....ksggggsk....", ".....kkmmkk.....",
+        "......kllk......", "......kssk..kk..", ".......kkkkkkk..", "................"),
     STOP(
-        "...kkkkkk...", ".kksssssskk.", ".krrrrrrrrk.", "ksrrkkkkrrrk",
-        "ksrkkkkkkrrk", "ksrkkwwkkrrk", "krrkkwwkkrrk", "krrkkkkkkrrk",
-        "krrrkkkkrrrk", ".krrrrrrrrk.", ".kkrrrrrrkk.", "...kkkkkk..."),
+        "....................", "......kkkkkkkk......", "......rrrrrrrr......", "...kkkhhhhhhhhkkk...",
+        "...kffhhhhhhhhffk...", "...kffffffffffffk...", ".krrffkkkkkkkkffrrk.", ".krrffkwwwwwwkffrrk.",
+        ".krrffkwwwwwwkffrrk.", ".krrffkwwwwwwkffrrk.", ".krrffkwwwwwwkffrrk.", ".krrffkwwwwwwkffrrk.",
+        ".krrffkwwwwwwkffrrk.", ".krrffkkkkkkkkffrrk.", "...kffffffffffffk...", "...krrrrrrrrrrrrk...",
+        "...kkkrrrrrrrrkkk...", "......rrrrrrrr......", "......kkkkkkkk......", "...................."),
+    RESTRICTIONS(
+        "....................", "........kkkk........", "........kkkk........", "........kggk........",
+        "......kkkggkkk......", "......kggggggk......", "......kggkkggk......", "......kggkkggk......",
+        "....kkkggkkggkkk....", "....kggggkkggggk....", "....kggggkkggggk....", "....kggggkkggggk....",
+        "..kkkggggggggggkkk..", "..kggggggkkggggggk..", "..kgyyyyykkyyyyygk..", ".kkgyyyyyyyyyyyygkk.",
+        ".kkkkkkkkkkkkkkkkkk.", ".kkkkkkkkkkkkkkkkkk.", "....................", "...................."),
+    SAFE(
+        ".......kk.......", "....kkkttkkk....", ".kkkttttttttkkk.", ".ktwwwwwwwwwttk.",
+        ".ktwttttttttttk.", ".ktwtttttttwwtk.", ".kttttttttwwttk.", ".kttwwtttwwtttk.",
+        "..kttwwtwwtttk..", "..ktttwwwttttk..", "...ktttwttttk...", "....kttttttk....",
+        ".....kttttk.....", "......kttk......", ".......kk.......", "................"),
     LOGS(
-        "............", ".kkkkk......", ".kssskkkkkk.", ".kaaaaaaaak.",
-        ".kkkkkkkkkkk", ".ksssssssssk", ".kaaaaaaaakk", "kaaaaaaaaak.",
-        "kaaaaaaaaak.", "kmmmmmmmmmk.", "kkkkkkkkkkk.", "............");
+        "....................", "....................", "....................", ".kkkkkkkkkkkkkkkkkk.",
+        ".kyyyyyyyyyyyyyyyyk.", ".kggggggggggggggggk.", ".kgaggggggggggggagk.", ".kgagggkkkkkkgggagk.",
+        ".kkkkkkkwwwwkkkkkkk.", ".kkkkkkklsslkkkkkkk.", ".kgaaaaklsslkaaaagk.", ".kmagggkllllkgggamk.",
+        ".kmagggkkkkkkgggamk.", ".kmaggggggggggggamk.", ".kmaaaaaaaaaaaaaamk.", ".kmaaaaaaaaaaaaaamk.",
+        ".kkkkkkkkkkkkkkkkkk.", ".kkkkkkkkkkkkkkkkkk.", "...kkk........kkk...", "...................."),
+    DIAGNOSTICS(
+        "....................", "....................", ".kkkkkkkkkkkkkkkkkk.", ".kwwwwwwwwwwwwwwllk.",
+        ".klmkkkkkkkkkkkkmmk.", ".klmksssssssssskmmk.", ".klmkswwwwwwwsskmmk.", ".klmkswwwwwwwsskmmk.",
+        ".klmksssssssssskmmk.", ".klmksssssssssskmmk.", ".klmkscccccsssskmmk.", ".klmksssssssssskmmk.",
+        ".klmkscccccccsskmmk.", ".klmksssssssssskmmk.", ".klmksssssssssskmmk.", ".klskkkkkkkkkkkkssk.",
+        ".klsssssssssssssssk.", ".kkkkkkkkkkkkkkkkkk.", "....................", "...................."),
+    SETTINGS(
+        "....................", "........kkkk........", "........kkkk........", "....kk..kkkk..kk....",
+        "...kkkkkkkkkkkkkk...", "...kkkkkwwwwkkkkk...", "....kkllwwwwllkk....", "....kkllwwwwllkk....",
+        ".kkkkkllssssllkkkkk.", ".kkkkkllssssllkkkkk.", ".kkkkkllssssllkkkkk.", ".kkkkkllssssllkkkkk.",
+        "....kkllwwwwllkk....", "....kkllwwwwllkk....", "...kkkkkwwwwkkkkk...", "...kkkkkkkkkkkkkk...",
+        "....kk..kkkk..kk....", "........kkkk........", "........kkkk........", "...................."),
+    LOCK(
+        "....................", ".......kkkkkk.......", ".......kwwwwk.......", ".....kkkkkkkkkk.....",
+        ".....kwk....kkk.....", ".....kwk....kkk.....", ".....kwk....kkk.....", ".....kwk....kkk.....",
+        "...kkkkkkkkkkkkkk...", "...kyyyyyyyyyyyyk...", "...kyyyyyyyyyyyyk...", "...kggggkkkkggggk...",
+        "...kggggkkkkggggk...", "...kggggkkkkggggk...", "...kgggggkkgggggk...", "...kgggggkkgggggk...",
+        "...kggggggggggggk...", "...kkkkkkkkkkkkkk...", "...kkkkkkkkkkkkkk...", "...................."),
+    UNLOCK(
+        "....................", ".......kkkkkk.......", ".......kwwwwk.......", ".....kkkkkkkkkk.....",
+        ".....kwk....kkk.....", ".....kwk....kkk.....", ".....kwk............", ".....kwk............",
+        "...kkkkkkkkkkkkkk...", "...kwwwwwwwwwwwwk...", "...kwwwwwwwwwwwwk...", "...kllllkkkkllllk...",
+        "...kllllkkkkllllk...", "...kllllkkkkllllk...", "...klllllkklllllk...", "...klllllkklllllk...",
+        "...kllllllllllllk...", "...kkkkkkkkkkkkkk...", "...kkkkkkkkkkkkkk...", "...................."),
+    FILL(
+        "....................", "....................", "lkk..............lkk", "lkk..............lkk",
+        "lkk..............lkk", "lkk.....k..k.....lkk", "lkk.....k..k.....lkk", "lkk...kkk..kkk...lkk",
+        "lkk...kkk..kkk...lkk", "lkk.kkkkkkkkkkkk.lkk", "lkk.kkkkkkkkkkkk.lkk", "lkk...kkk..kkk...lkk",
+        "lkk...kkk..kkk...lkk", "lkk.....k..k.....lkk", "lkk.....k..k.....lkk", "lkk..............lkk",
+        "lkk..............lkk", "lkk..............lkk", "....................", "...................."),
+    SHORTCUT(
+        "....................", "....................", "..kkkkkkkkkkkkkk....", "..kcccccccccccck....",
+        "..kcbbbbbbbbbbck....", "..kcbbbbbbbbbbck....", "..kcbbkkkkkkbbck....", "..kcbbkwwwwkbbck....",
+        "..kcbbkwwwwkbbck....", "..kcbbkwwwwkkkkk....", "..kcbbkwwwwkyggk....", "..kcbbkkkkkkyggk....",
+        "..kcbbbbkkkkyggkkkk.", "..kcbbbbkyyyygggggk.", "..kccccckgggygggggk.", "..kkkkkkkkkkgggkkkk.",
+        "...........kgggk....", "...........kgggk....", "...........kkkkk....", "...................."),
+    SOLID(
+        ".....kk.....", "...kkwwkk...", "..kwwwwwwk..", "kkwwllllllkk",
+        "klkkllllkkmk", "klmlkkkkmsmk", "klmmlmksmsmk", "klmmmlksmsmk",
+        "kkllmlkssmkk", "..kkmlkskk..", "....kkkk....", "............"),
+    SOFT(
+        "............", "......k...k.", "......kt.kck", "....kkktkctk",
+        "..k.kctktkk.", "..kt.ktktk..", "...ktktktk..", "....ktttk...",
+        "....ktktk...", "...kktktkk..", "..ktktttttk.", "...kkkkkkk..");
 
     private final String[] rows;
 
@@ -50,34 +100,41 @@ enum PanelIcon {
     }
 
     void paint(PanelWidgets ui, PanelRect area) {
-        int scale = Math.min(area.w, area.h) / 12;
-        if (scale < 1) return;
-        PanelRect box = area.center(12 * scale, 12 * scale);
-        for (int y = 0; y < rows.length; y++) {
-            String row = rows[y];
-            for (int x = 0; x < row.length();) {
-                char pixel = row.charAt(x);
-                int start = x++;
-                while (x < row.length() && pixel == row.charAt(x)) x++;
-                if (pixel != '.') {
-                    ui.canvas.fill(box.x + scale * start, box.y + scale * y,
-                        scale * (x - start), scale, ui.color(token(pixel)));
-                }
+        int size = Math.min(Math.min(area.w, area.h), 32);
+        if (size < 6) return;
+        PanelRect square = area.center(size, size);
+        for (int y = 0; y < size; y++) {
+            String row = rows[source(y, size)];
+            for (int x = 0; x < size;) {
+                int start = x;
+                char pixel = row.charAt(source(x++, size));
+                while (x < size && row.charAt(source(x, size)) == pixel) x++;
+                if (pixel != '.') ui.canvas.fill(square.x + start, square.y + y, x - start, 1, ink(pixel));
             }
         }
     }
 
-    private static String token(char key) {
+    private int source(int pixel, int size) {
+        return (2 * pixel + 1) * rows.length / (2 * size);
+    }
+
+    private static int ink(char key) {
         switch (key) {
-            case 'a': return "accent";
-            case 's': return "shine";
-            case 'o': return "ok";
-            case 'm': return "steel";
-            case 'w': return "ink";
-            case 'r': return "bad";
-            case 'i': return "edge";
-            case 'c': return "info";
-            default: return "rim";
+            case 'k': return 0xff212333;
+            case 's': return 0xff424b65;
+            case 'm': return 0xff76849b;
+            case 'l': return 0xffa9c0d4;
+            case 'w': return 0xffe6f4ff;
+            case 'b': return 0xff226598;
+            case 'c': return 0xff51d5ec;
+            case 'a': return 0xffc0742a;
+            case 'g': return 0xffffb845;
+            case 'y': return 0xfffff2a0;
+            case 'r': return 0xffa52836;
+            case 'f': return 0xfff45143;
+            case 'h': return 0xffffb79c;
+            case 't': return 0xff42b697;
+            default: throw new IllegalStateException("Invalid sprite");
         }
     }
 }

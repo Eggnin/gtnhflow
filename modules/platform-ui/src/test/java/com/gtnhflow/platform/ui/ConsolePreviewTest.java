@@ -55,10 +55,20 @@ class ConsolePreviewTest {
         State s = example();
         render(width, height, "overview", s, "stop", "logs", "page:RESTRICTIONS", "cell:0:0");
         hud(width, height, s);
+        s.links = true;
+        render(width, height, "links", s, "stop", "task:0", "review:0", "links");
+        s.links = false;
+        s.layout = s.layout.toggleFill().resize("lower", 51).toggleLock();
+        render(width, height, "locked", s, "stop", "lock");
+        s.layout = PanelPreferences.DEFAULT;
         s.page = Page.TASKS;
         render(width, height, "tasks", s, "next", "resume", "cancel");
         s.page = Page.DIAGNOSTICS;
         render(width, height, "diagnostics", s, "logs", "stop");
+        DiagnosticsHealthSnapshot healthy = s.health;
+        s.health = new DiagnosticsHealthSnapshot(DiagnosticsHealthState.WRITE_FAILED, 98, 100, 8, "无法写入本地目录");
+        render(width, height, "fault", s, "logs", "stop");
+        s.health = healthy;
         s.page = Page.MAP;
         render(width, height, "map", s, "center", "cell:0:0");
         s.page = Page.RESTRICTIONS;
@@ -69,7 +79,9 @@ class ConsolePreviewTest {
         s.page = Page.SETTINGS;
         render(width, height, "settings", s, "theme", "hud");
         s.page = Page.OVERVIEW;
-        s.theme = ConsoleThemes.next(s.theme.themeId());
+        s.theme = ConsoleThemes.byId("industrial");
+        render(width, height, "industrial", s, "stop", "page:SETTINGS");
+        s.theme = ConsoleThemes.byId("alloy");
         render(width, height, "alloy", s, "stop", "page:SETTINGS");
         s.theme = ConsoleThemes.next(s.theme.themeId());
         s.page = Page.MAP;
@@ -81,6 +93,8 @@ class ConsolePreviewTest {
         empty.tasks = Collections.emptyList();
         empty.restrictions = Collections.emptyList();
         render(width, height, "empty", empty, "stop", "page:TASKS");
+        empty.topology = null;
+        render(width, height, "waiting", empty, "stop", "logs");
         empty.page = Page.PLUGINS;
         render(width, height, "empty-plugins", empty, "stop", "logs");
     }

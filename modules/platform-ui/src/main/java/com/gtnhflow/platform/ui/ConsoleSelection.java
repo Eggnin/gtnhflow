@@ -27,8 +27,8 @@ final class ConsoleSelection {
         int height = Math.min(26, area.h / 8);
         PanelRect bar = area.top(height);
         String heading = m.page == Page.TASKS ? "任务队列" : m.page == Page.RESTRICTIONS ? "待核对资源" : "插件入口";
-        ui.fill(bar.left(2).pad(0, 3), "accent");
-        ui.label(bar.after(7).before(115), heading, "ink");
+        PanelIcon.valueOf(m.page.name()).paint(ui, bar.left(height));
+        ui.label(bar.after(height + 4).before(112), heading, "ink");
         ui.button(bar.before(79).right(24), "<", count > 1 ? "prev" : null);
         ui.center(bar.before(24).right(55), (count == 0 ? 0 : m.index + 1) + " / " + count, "mid");
         ui.button(bar.right(24), ">", count > 1 ? "next" : null);
@@ -37,7 +37,7 @@ final class ConsoleSelection {
             empty(body);
             return;
         }
-        if (count > 1 && body.w >= 372) {
+        if (count > 1 && body.w >= 324) {
             int width = body.w / 3;
             list(body.left(width));
             body = body.after(width + 5);
@@ -57,7 +57,7 @@ final class ConsoleSelection {
     }
 
     private void list(PanelRect rail) {
-        ui.box(rail, "well", true);
+        ui.box(rail, "screen", true);
         PanelRect inside = rail.pad(3);
         int visible = inside.h / 23;
         int start = Math.min(Math.max(0, m.index - visible / 2), Math.max(0, count - visible));
@@ -72,19 +72,19 @@ final class ConsoleSelection {
     }
 
     private void empty(PanelRect area) {
-        ui.box(area, "well", true);
+        ui.box(area, "screen", true);
         PanelRect center = area.center(area.w - 10, 80);
         PanelIcon.valueOf(m.page.name()).paint(ui, center.top(28));
         String title = m.page == Page.TASKS ? "暂无活动任务"
             : m.page == Page.RESTRICTIONS ? "没有待核对的资源" : "暂无插件入口";
         String help = m.page == Page.TASKS ? "任务开始后，可在这里暂停、恢复或取消。"
             : m.page == Page.RESTRICTIONS ? "结果不明确的操作会在这里列出。" : "当前仍可查看现场地图与本地诊断。";
-        ui.center(center.below(30).top(20), title, "ink");
-        ui.center(center.below(52), help, "dim");
+        ui.center(center.below(30).top(20), title, "white");
+        ui.center(center.below(52), help, "pale");
     }
 
     private void details(PanelRect area) {
-        ui.box(area, "well", true);
+        ui.box(area, "screen", true);
         PanelRect inside = area.pad(5);
         List<Line> lines = new ArrayList<>();
         int width = inside.w - 2;
@@ -132,15 +132,17 @@ final class ConsoleSelection {
             PanelRect row = inside.below(i * height).top(height);
             if (line.action != null) ui.button(row.pad(0, 1), line.text, line.action, line.tone);
             else {
-                if (i % 2 == 1) ui.fill(row, "canvas");
-                ui.label(row.pad(1, 0), line.text, line.tone);
+                if (i % 2 == 1) ui.fill(row, "plate");
+                String color = "accent".equals(line.tone) ? "cyan" : "warn".equals(line.tone) ? "gold"
+                    : "ink".equals(line.tone) ? "white" : "pale";
+                ui.label(row.pad(1, 0), line.text, color);
             }
         }
     }
 
     private static String optional(String text) { return text.isEmpty() ? "未提供" : text; }
 
-    private static String state(TaskState state) {
+    static String state(TaskState state) {
         switch (state) {
             case QUEUED: return "排队中";
             case RUNNING: return "运行中";

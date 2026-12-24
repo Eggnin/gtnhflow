@@ -79,6 +79,62 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
     }
 
     @Test
+    void layoutIsClientLocalAndStaleInputCannotBypassLock() {
+        console.open(false);
+        assertEquals("alloy", console.model().theme.themeId());
+        console.dispatch("split:left:31");
+        assertEquals(31, console.model().layout.left);
+        console.dispatch("fill");
+        assertTrue(console.model().layout.filled);
+        ConsoleModel stale = console.model();
+        console.dispatch("lock");
+        console.dispatch("split:left:40", stale);
+        console.dispatch("split:left:40");
+        console.dispatch("fill");
+        assertTrue(console.model().layout.locked);
+        assertTrue(console.model().layout.filled);
+        assertEquals(31, console.model().layout.left);
+        session = new SessionId("next");
+        console.sessionChanged();
+        console.open(false);
+        assertTrue(console.model().layout.locked);
+        console.dispatch("lock");
+        console.dispatch("defaults");
+        assertSame(PanelPreferences.DEFAULT, console.model().layout);
+        assertNull(ConsoleCommand.parse("split:lower:99", 0));
+        assertNull(ConsoleCommand.parse("split:unknown:30", 0));
+        assertNull(ConsoleCommand.parse("palette:invalid", 0));
+        assertTrue(events.stream().anyMatch(e -> "split".equals(e.reasonCode())));
+    }
+
+    @Test
+    void overviewRowsRejectReplacedTaskOrUnresolvedActionAndStaleMapLayer() {
+        restrictions.add(restriction("first"));
+        task = snapshot(TaskState.RUNNING, 1);
+        console.open(false);
+        ConsoleModel old = console.model();
+        task = snapshot(TaskState.RUNNING, 2);
+        restrictions.set(0, restriction("new"));
+        console.tick();
+        console.dispatch("task:0", old);
+        console.dispatch("review:0", old);
+        assertEquals(ConsoleModel.Page.OVERVIEW, console.model().page);
+        old = console.model();
+        console.dispatch("above");
+        console.dispatch("cell:1:1", old);
+        assertEquals(ConsoleModel.Page.OVERVIEW, console.model().page);
+        assertEquals(0, console.model().dx);
+        console.dispatch("links");
+        assertTrue(console.model().links);
+        console.dispatch("task:0");
+        assertEquals(ConsoleModel.Page.TASKS, console.model().page);
+        console.dispatch("page:OVERVIEW");
+        console.dispatch("review:0");
+        assertEquals(ConsoleModel.Page.RESTRICTIONS, console.model().page);
+        assertEquals("", console.model().confirm);
+    }
+
+    @Test
     void identicalResourceWithDifferentActionCannotReuseConfirmation() {
         restrictions.add(restriction("a"));
         console.open(true);

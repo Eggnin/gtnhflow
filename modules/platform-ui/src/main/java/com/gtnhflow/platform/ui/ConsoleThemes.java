@@ -29,6 +29,27 @@ public final class ConsoleThemes {
 
     private ConsoleThemes() {}
 
+    /** The inset display has its own contrast range, including on light frames. */
+    static int resolve(UiThemeTokens theme, String token) {
+        boolean light = "alloy".equals(theme.themeId()) || "quartz".equals(theme.themeId());
+        switch (token) {
+            case "light": return light ? 0xfff2f2f2 : theme.colorOrDefault("edge", 0xff515864);
+            case "shade": return light ? 0xff737a92 : theme.colorOrDefault("rim", 0xff090c11);
+            case "screen": return 0xff1a2430;
+            case "mesh": return 0xff334455;
+            case "plate": return 0xff303f50;
+            case "pale": return 0xffd2e2f1;
+            case "muted": return 0xff93abc0;
+            case "mint": return 0xff62dfa9;
+            case "cyan": return 0xff6dc1ec;
+            case "gold": return 0xffffba59;
+            case "red": return 0xffb24645;
+            case "white": return 0xfff8fcff;
+            case "shadow": return 0x59000000;
+            default: return theme.colorOrDefault(token, 0xff808080);
+        }
+    }
+
     private static UiThemeTokens palette(String id, int duration, int... rgb) {
         Map<String, Integer> colors = new LinkedHashMap<>();
         int index = 0;
