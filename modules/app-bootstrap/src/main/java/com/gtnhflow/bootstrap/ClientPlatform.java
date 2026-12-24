@@ -4,6 +4,8 @@ import java.io.File;
 import java.util.Collections;
 import java.util.function.LongSupplier;
 
+import org.lwjgl.input.Keyboard;
+
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
@@ -47,6 +49,7 @@ final class ClientPlatform {
     final ClientDiagnostics capture;
     private final MixinHookBinding hooks;
     private final Clock clock;
+    private boolean escapeDown;
 
     ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
         BlackBoxDiagnosticsSink diagnostics) {
@@ -63,7 +66,7 @@ final class ClientPlatform {
         // These callbacks are invoked only after construction. Only the kernel can issue permits.
         // No extra protocol adapter is enabled without its own verified receipt path.
         motor = new PlatformMotorService(clock, player, capture, this::renewLease, Collections.emptyList());
-        console = new FlowConsole(diagnostics);
+        console = new FlowConsole(diagnostics, this::pauseAll);
         runtime = new PlatformRuntime(
             clock,
             RuntimeConfig.defaults(),
@@ -86,11 +89,7 @@ final class ClientPlatform {
         runtime.sessionManager()
             .addListener(perception);
         shortcuts = new ClientShortcuts(runtime.shortcutRegistry());
-        consoleClient = new ConsoleClient(
-            console,
-            shortcuts::emergencyKey,
-            shortcuts::panelKey,
-            shortcuts::restrictionsKey);
+        consoleClient = new ConsoleClient(console, shortcuts::panelKey, shortcuts::restrictionsKey);
         console.bind(
             runtime.taskKernel(),
             consolePerception,
@@ -110,6 +109,7 @@ final class ClientPlatform {
     }
 
     void join(WorldKey profile, DimensionId dimension, String reason) {
+        escapeDown = false;
         capture.detachWorld();
         hooks.unbindAll();
         runtime.sessionManager()
@@ -121,6 +121,7 @@ final class ClientPlatform {
     }
 
     void leave(String reason) {
+        escapeDown = false;
         capture.detachWorld();
         hooks.unbindAll();
         runtime.sessionManager()
@@ -134,20 +135,15 @@ final class ClientPlatform {
 
     void tick(boolean allowDispatch) {
         clock.tick++;
+        if (!allowDispatch) motor.yieldForPlayerInput();
         runtime.onClientTick(allowDispatch);
         invalidateUnboundWindow();
         capture.tick();
         console.tick();
     }
 
-    boolean hasInFlightControl() {
-        // Pending atomic actions keep their resource group until a receipt or revocation.
-        return runtime.runtimePermitIssuer()
-            .activeLeaseCount() > 0
-            || runtime.resourceLockManager()
-                .activeLockCount() > 0
-            || motor.activeContainerSession()
-                .isPresent();
+    void cameraMotion(int dx, int dy) {
+        if (dx != 0 || dy != 0) motor.yieldForPlayerInput();
     }
 
     private void invalidateUnboundWindow() {
@@ -166,17 +162,19 @@ final class ClientPlatform {
         }
     }
 
-    void manualInput(boolean held) {
-        if (!held) {
-            // Only the separate, explicit player confirmation path may reset an emergency stop.
-            runtime.runtimeTaskKernel()
-                .clearPlayerTakeover();
-        } else if (!runtime.runtimeTaskKernel()
-            .isPlayerTakeoverActive()) {
-                runtime.runtimeTaskKernel()
-                    .triggerPlayerTakeover("PLAYER_TAKEOVER");
-                perception.notifyWindowInvalidated();
-            }
+    /** Polling and key events may both see the same press, including when vanilla opens its menu. */
+    boolean observeKey(int key, boolean down) {
+        if (key != Keyboard.KEY_ESCAPE) return false;
+        boolean pressed = down && !escapeDown;
+        escapeDown = down;
+        if (pressed) pauseAll();
+        return pressed;
+    }
+
+    private void pauseAll() {
+        runtime.runtimeTaskKernel()
+            .pauseAllByPlayer();
+        invalidateUnboundWindow();
     }
 
     private LeaseRenewalStatus renewLease(ControlLease lease, long now) {

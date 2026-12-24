@@ -28,17 +28,16 @@ import com.gtnhflow.platform.diagnostics.DiagnosticsConfig;
 final class ClientConsoleWiringTest {
 
     @Test
-    void bindingsRespectForeignOwnersAndReserveTheStopKey() {
+    void bindingsRespectForeignOwnersAndReserveEscapeOnly() {
         KeyBinding existing = new KeyBinding("occupied", Keyboard.KEY_G, "test");
         KeyBinding stream = new KeyBinding("stream", Keyboard.KEY_F6, "test");
         KeyBinding[] all = { existing, stream };
-        int stop = Keyboard.KEY_END;
-        assertEquals(Keyboard.KEY_G, choose(all, existing, stop, Keyboard.KEY_G));
-        assertEquals(Keyboard.KEY_F9, choose(all, null, stop, Keyboard.KEY_G, Keyboard.KEY_F6, Keyboard.KEY_F9));
-        assertEquals(Keyboard.KEY_NONE, choose(all, null, stop, Keyboard.KEY_G, Keyboard.KEY_F6, Keyboard.KEY_END));
+        assertEquals(Keyboard.KEY_G, choose(all, existing, Keyboard.KEY_G));
+        assertEquals(Keyboard.KEY_F9, choose(all, null, Keyboard.KEY_G, Keyboard.KEY_F6, Keyboard.KEY_F9));
+        assertEquals(Keyboard.KEY_NONE, choose(all, null, Keyboard.KEY_G, Keyboard.KEY_F6, Keyboard.KEY_ESCAPE));
         assertEquals(Keyboard.KEY_G, existing.getKeyCode());
-        assertEquals(Keyboard.KEY_INSERT, choose(all, null, Keyboard.KEY_R, Keyboard.KEY_R, Keyboard.KEY_INSERT));
-        assertEquals(Keyboard.KEY_NONE, choose(all, null, Keyboard.KEY_R, Keyboard.KEY_END, 0, 256));
+        assertEquals(Keyboard.KEY_INSERT, choose(all, null, Keyboard.KEY_G, Keyboard.KEY_INSERT));
+        assertEquals(Keyboard.KEY_END, choose(all, null, 0, 256, Keyboard.KEY_END));
     }
 
     @Test
@@ -77,7 +76,10 @@ final class ClientConsoleWiringTest {
             platform.console.open(false);
             platform.tick(false);
             platform.tick(false);
-            assertFalse(platform.hasInFlightControl());
+            assertEquals(
+                0,
+                platform.runtime.runtimePermitIssuer()
+                    .activeLeaseCount());
             assertEquals(2L, platform.console.model().tick);
             assertEquals(
                 TaskState.QUEUED,

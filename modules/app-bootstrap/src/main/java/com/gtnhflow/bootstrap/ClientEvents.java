@@ -44,13 +44,11 @@ public final class ClientEvents {
     private final Minecraft client;
     private final ClientPlatform platform;
     private final ClientSession<WorldClient, EntityClientPlayerMP> session;
-    private boolean inputThisTick;
     private Panel pending = Panel.NONE;
     private boolean consoleAtStart;
     private boolean commandPending;
     private boolean checkBindings = true;
     private boolean closingClick;
-    private boolean closingEscape;
 
     static void install() {
         Minecraft client = Minecraft.getMinecraft();
@@ -108,7 +106,6 @@ public final class ClientEvents {
         }
         // The player can change while inbound packets are processed between START and END.
         if (!observeClient()) {
-            inputThisTick = false;
             commandPending = false;
             return;
         }
@@ -117,14 +114,10 @@ public final class ClientEvents {
             commandPending = false;
             consoleAtStart = platform.console.isOpen();
         }
-        int stopKey = platform.shortcuts.emergencyKey();
-        if (Keyboard.isCreated() && (Keyboard.isKeyDown(stopKey) || Keyboard.isKeyDown(Keyboard.KEY_END))) {
-            pending = Panel.NONE;
-            platform.emergencyStop();
-        }
-        if (manualInputHeld(stopKey)) {
-            takeOver();
-        }
+        // The game handles Esc before FML key events. Poll both phases as well for foreground GUIs.
+        boolean escape = Keyboard.isCreated() && Keyboard.isKeyDown(Keyboard.KEY_ESCAPE);
+        if (platform.observeKey(Keyboard.KEY_ESCAPE, escape)) pending = Panel.NONE;
+        if (client.currentScreen != null || !client.inGameHasFocus) platform.motor.yieldForPlayerInput();
         if (event.phase == TickEvent.Phase.END) {
             // FML fires inside Keyboard.next(), before vanilla consumes inventory/chat and other bindings.
             // Wait for that loop to finish, then give any newly opened screen priority.
@@ -132,10 +125,14 @@ public final class ClientEvents {
                 platform.consoleClient.open(pending == Panel.RESTRICTIONS);
             }
             pending = Panel.NONE;
-            // Keep even a short press or wheel motion latched through this dispatch.
-            platform.manualInput(inputThisTick);
-            inputThisTick = false;
-            platform.tick(!consoleAtStart && !platform.console.isOpen() && !closingClick && !closingEscape);
+            // Keep the click that closed the console out of the first dispatch on return to the world.
+            closingClick = (consoleAtStart || closingClick) && Mouse.isCreated() && Mouse.isButtonDown(0);
+            platform.tick(
+                client.inGameHasFocus && client.currentScreen == null
+                    && !consoleAtStart
+                    && !platform.console.isOpen()
+                    && !closingClick
+                    && !escape);
         }
     }
 
@@ -156,8 +153,6 @@ public final class ClientEvents {
             pending = Panel.NONE;
             commandPending = false;
             closingClick = false;
-            closingEscape = false;
-            inputThisTick = false;
             session.observe(world, player, world.provider.dimensionId, this::profile);
         }
         return true;
@@ -238,29 +233,13 @@ public final class ClientEvents {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onKey(InputEvent.KeyInputEvent event) {
-        if (Thread.currentThread() != clientThread || !session.owns(client.theWorld) || !Keyboard.getEventKeyState()) {
-            return;
-        }
+        if (Thread.currentThread() != clientThread || !session.owns(client.theWorld)) return;
         int key = Keyboard.getEventKey();
-        if (key == Keyboard.KEY_END || key == platform.shortcuts.emergencyKey()) {
-            pending = Panel.NONE;
-            platform.emergencyStop();
-            return;
-        }
-        if (platform.console.isOpen()) {
-            return;
-        }
+        if (platform.observeKey(key, Keyboard.getEventKeyState())) pending = Panel.NONE;
+        if (key == Keyboard.KEY_ESCAPE) return;
+        if (!Keyboard.getEventKeyState() || Keyboard.isRepeatEvent() || platform.console.isOpen()) return;
         Panel panel = platform.shortcuts.panel(key, client.gameSettings);
-        if (panel != Panel.NONE && canOpen()) {
-            if (platform.hasInFlightControl()) {
-                takeOver();
-            }
-            if (!Keyboard.isRepeatEvent()) {
-                pending = panel;
-            }
-        } else {
-            takeOver();
-        }
+        if (panel != Panel.NONE && canOpen()) pending = panel;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
@@ -268,60 +247,11 @@ public final class ClientEvents {
         if (Thread.currentThread() != clientThread || !session.owns(client.theWorld) || platform.console.isOpen()) {
             return;
         }
+        // Mouse movement can share a tick with an open or a transaction. Yield camera control only.
+        platform.cameraMotion(event.dx, event.dy);
         if (!event.isCanceled() && event.buttonstate && event.button >= 0 && canOpen()) {
             Panel panel = platform.shortcuts.panel(event.button - 100, client.gameSettings);
-            if (panel != Panel.NONE) {
-                if (platform.hasInFlightControl()) {
-                    takeOver();
-                }
-                pending = panel;
-                return;
-            }
+            if (panel != Panel.NONE) pending = panel;
         }
-        if (event.buttonstate || event.dwheel != 0 || event.dx != 0 || event.dy != 0) {
-            takeOver();
-        }
-    }
-
-    private void takeOver() {
-        inputThisTick = true;
-        platform.manualInput(true);
-    }
-
-    private boolean manualInputHeld(int stopKey) {
-        if (platform.console.isOpen()) {
-            return platform.hasInFlightControl();
-        }
-        // A GUI close can span several ticks. Wait for release without treating that click as an attack.
-        closingClick = (consoleAtStart || closingClick) && Mouse.isCreated() && Mouse.isButtonDown(0);
-        closingEscape = (consoleAtStart || closingEscape) && Keyboard.isCreated()
-            && Keyboard.isKeyDown(Keyboard.KEY_ESCAPE);
-        if (!client.inGameHasFocus || client.currentScreen != null) {
-            return true;
-        }
-        if (consoleAtStart) {
-            return platform.hasInFlightControl();
-        }
-        if (Mouse.isCreated()) {
-            for (int button = 0; button < Mouse.getButtonCount(); button++) {
-                if (!(closingClick && button == 0) && Mouse.isButtonDown(button)
-                    && (platform.shortcuts.panel(button - 100, client.gameSettings) == Panel.NONE
-                        || platform.hasInFlightControl())) {
-                    return true;
-                }
-            }
-        }
-        if (Keyboard.isCreated()) {
-            for (int key = 1; key < Keyboard.KEYBOARD_SIZE; key++) {
-                if (key != stopKey && key != Keyboard.KEY_END
-                    && !(closingEscape && key == Keyboard.KEY_ESCAPE)
-                    && Keyboard.isKeyDown(key)
-                    && (platform.shortcuts.panel(key, client.gameSettings) == Panel.NONE
-                        || platform.hasInFlightControl())) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 }

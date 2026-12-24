@@ -47,6 +47,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.lwjgl.input.Keyboard;
 
 import com.google.gson.JsonObject;
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
@@ -65,6 +66,7 @@ import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
@@ -1018,6 +1020,10 @@ final class Stage2PlatformIntegrationTest {
             .get();
         StorageWithdrawalRequest request = new StorageWithdrawalRequest(chest, display.stamp(), ITEM, 64);
         WindowTask task = new WindowTask("whole-stack", request);
+        game.manualInput = true;
+        assertFalse(platform.observeKey(Keyboard.KEY_END, true));
+        assertFalse(platform.observeKey(Keyboard.KEY_W, true));
+        platform.cameraMotion(-37, 11);
         plugin.context.taskKernel()
             .submitTask(task);
         receiveWindow(task, 17);
@@ -1032,6 +1038,7 @@ final class Stage2PlatformIntegrationTest {
         assertNull(game.backpack.getItemStack());
         assertEquals(SlotSnapshot.empty(0), game.cursor);
 
+        platform.cameraMotion(3, -48);
         receipt((short) (game.transaction + 1), true);
         ticks(2);
         assertEquals(1, task.outcomes.size());
@@ -1267,12 +1274,9 @@ final class Stage2PlatformIntegrationTest {
     void emergencyPreservesCursorAndRestrictsChestAndSharedCursor() throws Exception {
         WindowTask task = beginPickup();
         platform.emergencyStop();
-        platform.manualInput(true);
-        platform.manualInput(false);
+        platform.observeKey(Keyboard.KEY_ESCAPE, true);
+        platform.observeKey(Keyboard.KEY_ESCAPE, false);
         assertTrue(kernel.isEmergencyStopped());
-        assertFalse(
-            platform.runtime.runtimeTaskKernel()
-                .isPlayerTakeoverActive());
         assertFalse(
             platform.motor.activeContainerSession()
                 .isPresent());
@@ -1318,23 +1322,20 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
-    void manualTakeoverClearsOnlyOnReleaseAndNeverRevivesTheTask() {
+    void escapePausesPendingPickupAndDoesNotReleaseOrReplayOnKeyUp() {
         WindowTask task = beginPickup();
-        platform.manualInput(true);
+        assertTrue(platform.observeKey(Keyboard.KEY_ESCAPE, true));
+        assertFalse(platform.observeKey(Keyboard.KEY_ESCAPE, true));
         ticks(1);
-        platform.manualInput(true);
-        assertTrue(
-            platform.runtime.runtimeTaskKernel()
-                .isPlayerTakeoverActive());
+        assertFalse(platform.observeKey(Keyboard.KEY_ESCAPE, false));
         assertFalse(kernel.isEmergencyStopped());
         receipt(game.transaction, true);
-        platform.manualInput(false);
         ticks(2);
-        assertFalse(
-            platform.runtime.runtimeTaskKernel()
-                .isPlayerTakeoverActive());
-        assertEquals(TaskState.CANCELLED, state(task));
+        assertEquals(TaskState.PAUSED, state(task));
         assertPickupRestricted(task);
+        kernel.resumeTask(task.taskId());
+        assertEquals(TaskState.PAUSED, state(task));
+        assertEquals(1, game.clicks.size());
     }
 
     private TaskId submitMove() {
@@ -1378,18 +1379,54 @@ final class Stage2PlatformIntegrationTest {
             platform.runtime.runtimePermitIssuer()
                 .activeLeaseCount());
         assertTrue(game.inputs.contains(SimulatedInput.MOVE_FORWARD));
-        platform.manualInput(true);
+        platform.motor.yieldForPlayerInput();
         ticks(1);
         assertTrue(game.inputs.isEmpty());
         assertEquals(
-            TaskState.CANCELLED,
+            TaskState.RUNNING,
             kernel.taskSnapshot(id)
                 .get()
                 .state());
     }
 
     @Test
-    void realLeaseRenewsAcrossTwentyTicksThenReleasesOnTakeover() throws Exception {
+    void cameraAndMovementYieldWithoutLosingTheLeaseOrPausingTheTask() {
+        game.playerX = -12.5;
+        TaskId moving = submitMove();
+        for (int i = 0; i < 16 && !game.inputs.contains(SimulatedInput.MOVE_FORWARD); i++) ticks(1);
+        assertTrue(game.inputs.contains(SimulatedInput.MOVE_FORWARD));
+        int turns = game.lookCalls;
+        for (int i = 0; i < 25; ++i) {
+            platform.cameraMotion(2, -3);
+            assertTrue(game.inputs.isEmpty());
+            ticks(1);
+        }
+        game.manualInput = true;
+        ticks(5);
+        game.manualInput = false;
+        platform.tick(false);
+        assertEquals(turns, game.lookCalls);
+        assertTrue(game.inputs.isEmpty());
+        assertEquals(
+            1,
+            platform.runtime.runtimePermitIssuer()
+                .activeLeaseCount());
+        assertEquals(
+            TaskState.RUNNING,
+            kernel.taskSnapshot(moving)
+                .get()
+                .state());
+        ticks(1);
+        assertTrue(game.inputs.contains(SimulatedInput.MOVE_FORWARD));
+        assertEquals(
+            TaskGeneration.INITIAL,
+            kernel.taskSnapshot(moving)
+                .get()
+                .generation());
+    }
+
+    @Test
+    void realLeaseRenewsAcrossTwentyTicksThenReleasesOnEscape() throws Exception {
         game.playerX = -12.5;
         TaskId id = submitMove();
         for (int i = 0; i < 25; i++) {
@@ -1411,7 +1448,7 @@ final class Stage2PlatformIntegrationTest {
                     event -> "LEASE_RENEWED".equals(
                         event.get("reasonCode")
                             .getAsString())));
-        platform.manualInput(true);
+        platform.observeKey(Keyboard.KEY_ESCAPE, true);
         assertTrue(game.inputs.isEmpty());
         assertEquals(
             0,
@@ -1421,11 +1458,11 @@ final class Stage2PlatformIntegrationTest {
             0,
             platform.runtime.resourceLockManager()
                 .activeLockCount());
-        platform.manualInput(false);
+        platform.observeKey(Keyboard.KEY_ESCAPE, false);
         ticks(2);
         assertTrue(game.inputs.isEmpty());
         assertEquals(
-            TaskState.CANCELLED,
+            TaskState.PAUSED,
             kernel.taskSnapshot(id)
                 .get()
                 .state());

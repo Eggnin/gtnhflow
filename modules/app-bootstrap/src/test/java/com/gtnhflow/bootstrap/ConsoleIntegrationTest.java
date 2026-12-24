@@ -208,7 +208,7 @@ final class ConsoleIntegrationTest {
     }
 
     @Test
-    void zeroPluginsCanInspectTheWorldAndStopWithoutSendingActions() throws IOException {
+    void zeroPluginsCanPauseAndRecoverFromSystemStopWithoutSendingActions() throws IOException {
         session.observe(world, player, 0, () -> PROFILE);
         console.open(false);
         assertTrue(
@@ -224,7 +224,10 @@ final class ConsoleIntegrationTest {
         assertEquals(2, console.model().dx);
         click("page:DIAGNOSTICS");
         assertTrue(console.model().health.canAcceptNewActions());
-        click("stop");
+        click("pauseAll");
+        assertFalse(kernel.isEmergencyStopped());
+        platform.emergencyStop();
+        ticks(1);
         assertTrue(kernel.isEmergencyStopped());
         click("reset");
         assertTrue(kernel.isEmergencyStopped());
@@ -232,7 +235,7 @@ final class ConsoleIntegrationTest {
         assertFalse(kernel.isEmergencyStopped());
         assertEquals(0, game.opens);
         assertTrue(game.clicks.isEmpty());
-        assertUiAction("stop");
+        assertUiAction("pauseAll");
     }
 
     @Test
@@ -383,7 +386,53 @@ final class ConsoleIntegrationTest {
     }
 
     @Test
-    void stopRevokesRealLeaseAndReleasesInputBeforeTheNextTick() throws IOException {
+    void escapePreservesAllQueuedTasksUntilIndividualManualResume() {
+        start();
+        TaskId first = new TaskId("first");
+        TaskId second = new TaskId("second");
+        for (TaskId id : Arrays.asList(first, second)) {
+            kernel.submitTask(
+                new Stage1IntegrationTestHarness.ScriptedTask(
+                    id,
+                    WindowTask.PLUGIN,
+                    "queue",
+                    Collections.emptySet(),
+                    view -> Optional.empty()));
+        }
+        console.open(false);
+        console.dispatch("escape");
+        assertFalse(console.isOpen());
+        ticks(2);
+        assertEquals(
+            TaskState.PAUSED,
+            kernel.taskSnapshot(first)
+                .get()
+                .state());
+        assertEquals(
+            TaskState.PAUSED,
+            kernel.taskSnapshot(second)
+                .get()
+                .state());
+        console.open(false);
+        click("page:TASKS");
+        click("resume");
+        click("close");
+        ticks(1);
+        assertEquals(
+            TaskState.SUCCEEDED,
+            kernel.taskSnapshot(first)
+                .get()
+                .state());
+        assertEquals(
+            TaskState.PAUSED,
+            kernel.taskSnapshot(second)
+                .get()
+                .state());
+        assertFalse(kernel.isEmergencyStopped());
+    }
+
+    @Test
+    void pauseAllRevokesRealLeaseAndReleasesInputBeforeTheNextTick() throws IOException {
         game.playerX = -12.5;
         start();
         TargetRef target = target(CHEST);
@@ -424,7 +473,7 @@ final class ConsoleIntegrationTest {
             platform.runtime.runtimePermitIssuer()
                 .activeLeaseCount());
         console.open(false);
-        click("stop");
+        click("pauseAll");
         assertTrue(game.inputs.isEmpty());
         assertEquals(
             0,
@@ -435,12 +484,12 @@ final class ConsoleIntegrationTest {
             platform.runtime.resourceLockManager()
                 .activeLockCount());
         assertEquals(
-            TaskState.CANCELLED,
+            TaskState.PAUSED,
             kernel.taskSnapshot(id)
                 .get()
                 .state());
-        assertTrue(console.model().stopped);
-        assertUiAction("stop");
+        assertFalse(console.model().stopped);
+        assertUiAction("pauseAll");
     }
 
     private WindowTask pendingTransfer() {
@@ -481,11 +530,10 @@ final class ConsoleIntegrationTest {
     }
 
     @Test
-    void backingOutOfCancelLetsTheConfirmedTaskFinishOnce() {
+    void aRunningTaskCannotBeCancelledByAnUnrelatedCommand() {
         WindowTask task = pendingTransfer();
-        click("cancel");
-        assertEquals("cancel", console.model().confirm);
-        click("back");
+        console.dispatch("cancel");
+        assertEquals("", console.model().confirm);
         click("close");
         receipt();
         assertEquals(
@@ -501,6 +549,10 @@ final class ConsoleIntegrationTest {
     @Test
     void confirmedCancellationRejectsLateReceiptAndOnlyBlocksTheAffectedTarget() throws IOException {
         WindowTask task = pendingTransfer();
+        click("pause");
+        click("cancel");
+        assertEquals("cancel", console.model().confirm);
+        click("back");
         click("cancel");
         click("confirm");
         click("close");

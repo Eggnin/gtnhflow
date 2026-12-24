@@ -39,6 +39,7 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     long instance = 1;
     double playerX = 0.5;
     boolean verifiedWindow;
+    boolean manualInput;
     boolean replaceDuringPrecheck;
     int window;
     int opens;
@@ -236,7 +237,7 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
 
     @Override
     public boolean hasManualPlayerInput() {
-        return false;
+        return manualInput;
     }
 
     @Override

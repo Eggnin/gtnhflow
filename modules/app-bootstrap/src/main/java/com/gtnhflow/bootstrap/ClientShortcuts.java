@@ -9,7 +9,7 @@ import com.gtnhflow.platform.runtime.RuntimeShortcutRegistry;
 
 import cpw.mods.fml.client.registry.ClientRegistry;
 
-/** Physical bindings belong to Controls. END stays a raw safety key, never a competing KeyBinding. */
+/** Panel keys belong to Controls. Esc remains a vanilla key, observed without consuming it. */
 final class ClientShortcuts {
 
     enum Panel {
@@ -42,7 +42,7 @@ final class ClientShortcuts {
     }
 
     private KeyBinding register(GameSettings settings, String id, int preferred, int backup, int alternate) {
-        int code = choose(settings.keyBindings, null, emergencyKey(), preferred, backup, alternate);
+        int code = choose(settings.keyBindings, null, preferred, backup, alternate);
         KeyBinding binding = new KeyBinding("key.gtnhflow." + id, code, "key.categories.gtnhflow");
         ClientRegistry.registerKeyBinding(binding);
         return binding;
@@ -63,7 +63,7 @@ final class ClientShortcuts {
         if (current == Keyboard.KEY_NONE) {
             return false;
         }
-        int code = choose(bindings, own, emergencyKey(), current, backup, alternate);
+        int code = choose(bindings, own, current, backup, alternate);
         if (code == current) {
             return false;
         }
@@ -71,11 +71,9 @@ final class ClientShortcuts {
         return true;
     }
 
-    static int choose(KeyBinding[] bindings, KeyBinding own, int stopKey, int... candidates) {
+    static int choose(KeyBinding[] bindings, KeyBinding own, int... candidates) {
         for (int code : candidates) {
-            if (code == Keyboard.KEY_NONE || code == Keyboard.KEY_END
-                || code == stopKey
-                || code == Keyboard.KEY_ESCAPE
+            if (code == Keyboard.KEY_NONE || code == Keyboard.KEY_ESCAPE
                 || code == Keyboard.KEY_F1
                 || code == Keyboard.KEY_F3
                 || code == Keyboard.KEY_F4
@@ -95,10 +93,6 @@ final class ClientShortcuts {
             }
         }
         return Keyboard.KEY_NONE;
-    }
-
-    int emergencyKey() {
-        return key(RuntimeShortcutRegistry.ACTION_EMERGENCY_STOP, Keyboard.KEY_END);
     }
 
     int panelKey() {

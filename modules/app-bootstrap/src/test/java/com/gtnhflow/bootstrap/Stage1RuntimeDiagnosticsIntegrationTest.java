@@ -404,14 +404,12 @@ final class Stage1RuntimeDiagnosticsIntegrationTest {
             h.runtime.taskKernel()
                 .reconcileAndClearRestriction(res, "cleared 2");
 
-            // Round 3: Player takeover during PENDING atomic action (no late receipt)
+            // Round 3: Explicit pause during PENDING atomic action (no late receipt)
             submitSinglePendingClick(h, "task-pend-3", "act-pend-3", target);
             h.runtime.onClientTick();
             h.runtime.runtimeTaskKernel()
-                .triggerPlayerTakeover("takeover 3");
+                .pauseAllByPlayer();
             Assertions.assertTrue(h.diagnostics.flush(3_000L));
-            h.runtime.runtimeTaskKernel()
-                .clearPlayerTakeover();
             h.runtime.taskKernel()
                 .reconcileAndClearRestriction(res, "cleared 3");
 
