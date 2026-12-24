@@ -1005,6 +1005,87 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
+    void oneShiftTransactionTransfersAWholeStackWithoutTakingPlayerInput() {
+        start(AccessCapability.VIEW, AccessCapability.OPEN, AccessCapability.EXTRACT);
+        game.verifiedWindow = true;
+        TargetRef chest = target(CHEST);
+        ContainerInventorySnapshot display = platform.perception
+            .ingestHoloInventoryCache(
+                OVERWORLD,
+                CHEST,
+                Collections.singletonList(SlotSnapshot.occupied(0, ITEM, 64)),
+                Collections.emptyList())
+            .get();
+        StorageWithdrawalRequest request = new StorageWithdrawalRequest(chest, display.stamp(), ITEM, 64);
+        WindowTask task = new WindowTask("whole-stack", request);
+        plugin.context.taskKernel()
+            .submitTask(task);
+        receiveWindow(task, 17);
+        game.chest.getSlot(17)
+            .getStack().stackSize = 64;
+        game.snapshotChest();
+        syncWindow(task, chest, true);
+        assertEquals(Collections.singletonList(17), game.clicks);
+        assertEquals(1, game.transaction);
+        assertEquals(SlotSnapshot.empty(17), game.slots.get(17));
+        assertEquals(SlotSnapshot.occupied(8, ITEM, 64), game.inventory.get(8));
+        assertNull(game.backpack.getItemStack());
+        assertEquals(SlotSnapshot.empty(0), game.cursor);
+
+        receipt((short) (game.transaction + 1), true);
+        ticks(2);
+        assertEquals(1, task.outcomes.size());
+        assertEquals(0, game.closes);
+        receipt(game.transaction, true);
+        ticks(3);
+        assertEquals(TaskState.SUCCEEDED, state(task));
+        assertEquals(
+            ActionOutcomeState.CONFIRMED,
+            task.outcomes.get(1)
+                .state());
+        assertEquals(
+            64,
+            task.outcomes.get(1)
+                .verifiedUnits());
+        assertEquals(Collections.singletonList(17), game.clicks);
+        assertEquals(1, game.closes);
+        assertEquals(0, game.simulatedInputCalls);
+        assertEquals(0, game.lookCalls);
+        assertTrue(game.inputs.isEmpty());
+        assertNull(game.backpack.getItemStack());
+    }
+
+    @Test
+    void unresolvedPickupArchiveStaysProtectedUntilBothResourcesAreReviewed() throws IOException {
+        WindowTask task = beginPickup();
+        platform.emergencyStop();
+        assertPickupRestricted(task);
+        assertTrue(diagnostics.flush(3000));
+        Path archive = Paths.get(
+            diagnostics.taskArchiveDirectoryPath(task.taskId())
+                .get());
+        assertTrue(kernel.resetEmergencyStop("审核测试"));
+        for (int i = 0; i < 22; i++) {
+            kernel.submitTask(
+                new Stage1IntegrationTestHarness.ScriptedTask(
+                    new TaskId("later-" + i),
+                    WindowTask.PLUGIN,
+                    "test",
+                    Collections.emptySet(),
+                    view -> Optional.empty()));
+            ticks(1);
+        }
+        assertTrue(diagnostics.flush(5000));
+        assertTrue(Files.isDirectory(archive));
+        assertTrue(kernel.reconcileAndClearRestriction(target(CHEST).resourceKey(), "已核对来源"));
+        assertTrue(diagnostics.flush(3000));
+        assertTrue(Files.isDirectory(archive));
+        assertTrue(kernel.reconcileAndClearRestriction(new ResourceKey("player", OVERWORLD, "cursor"), "已核对持物"));
+        assertTrue(diagnostics.flush(3000));
+        assertFalse(Files.exists(archive));
+    }
+
+    @Test
     void vanillaShiftTransferNeedsMatchingSimulatedServerReceipt() {
         WindowTask task = open(26, true, AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.VIEW);
         assertEquals(Collections.singletonList(26), game.clicks);

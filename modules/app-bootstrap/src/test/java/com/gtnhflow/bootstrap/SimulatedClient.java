@@ -13,6 +13,7 @@ import net.minecraft.inventory.InventoryBasic;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 
+import com.gtnhflow.api.publicapi.diagnostics.PlayerFieldState;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockFace;
@@ -43,6 +44,11 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     int opens;
     int closes;
     short transaction;
+    int fieldCaptures;
+    int simulatedInputCalls;
+    int lookCalls;
+    boolean failCapture;
+    Runnable onCapture;
     BlockPos3 doorway;
     final InventoryPlayer backpack = new InventoryPlayer(null);
     final ContainerChest chest = new ContainerChest(backpack, new InventoryBasic("test", false, 27));
@@ -244,6 +250,7 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
 
     @Override
     public void setSimulatedInput(SimulatedInput input, boolean active) {
+        simulatedInputCalls++;
         if (active) {
             inputs.add(input);
         } else {
@@ -253,6 +260,7 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
 
     @Override
     public void applySmoothLook(Rotation desired, float maxTurn) {
+        lookCalls++;
         rotation = Rotation.stepTowards(rotation, desired, maxTurn);
     }
 
@@ -279,6 +287,31 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     @Override
     public List<SlotSnapshot> readPlayerInventorySlots() {
         return inventory;
+    }
+
+    @Override
+    public Optional<PlayerFieldState> capturePlayerFieldState(DimensionId dimension) {
+        fieldCaptures++;
+        if (failCapture) throw new IllegalStateException("private-test-text");
+        if (onCapture != null) onCapture.run();
+        Vec3d pose = playerExactPosition();
+        List<SlotSnapshot> armor = new ArrayList<>();
+        for (int i = 0; i < backpack.armorInventory.length; i++) {
+            armor.add(snapshot(i, backpack.armorInventory[i]));
+        }
+        return Optional.of(
+            new PlayerFieldState(
+                dimension,
+                playerFeet(),
+                pose.x(),
+                pose.y(),
+                pose.z(),
+                rotation.yaw(),
+                rotation.pitch(),
+                backpack.currentItem,
+                inventory,
+                armor,
+                cursor));
     }
 
     @Override

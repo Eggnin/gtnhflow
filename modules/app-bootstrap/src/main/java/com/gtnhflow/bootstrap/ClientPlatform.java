@@ -11,13 +11,14 @@ import com.gtnhflow.api.internal.hook.MixinHookBinding;
 import com.gtnhflow.api.internal.hook.WindowItemCounts;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
-import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.perception.WorldPerception;
 import com.gtnhflow.api.publicapi.service.ConfigScope;
 import com.gtnhflow.api.publicapi.service.ConfigService;
 import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
+import com.gtnhflow.platform.diagnostics.BlackBoxDiagnosticsSink;
 import com.gtnhflow.platform.diagnostics.DiagnosticsClock;
 import com.gtnhflow.platform.mixins.PlatformMixinHookBinding;
 import com.gtnhflow.platform.motor.MotorClock;
@@ -41,27 +42,27 @@ final class ClientPlatform {
     final ClientShortcuts shortcuts;
     final PlatformRuntime runtime;
     final WorldPerceptionService perception;
+    final WorldPerception consolePerception;
     final PlatformMotorService motor;
+    final ClientDiagnostics capture;
     private final MixinHookBinding hooks;
     private final Clock clock;
 
-    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player, DiagnosticsSink diagnostics) {
+    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
+        BlackBoxDiagnosticsSink diagnostics) {
         this(clock, world, player, diagnostics, null);
     }
 
-    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player, DiagnosticsSink diagnostics,
-        File gameDirectory) {
+    ClientPlatform(Clock clock, WorldProbeAccess world, MotorPlayerController player,
+        BlackBoxDiagnosticsSink diagnostics, File gameDirectory) {
         this.clock = clock;
+        capture = new ClientDiagnostics(diagnostics, clock);
+        // Network hook failures go straight to the asynchronous event sink, never to live player suppliers.
         hooks = new PlatformMixinHookBinding(diagnostics::record);
-        perception = new WorldPerceptionService(
-            PerceptionConfig.defaults(),
-            clock,
-            world,
-            new PolicySource(),
-            diagnostics);
+        perception = new WorldPerceptionService(PerceptionConfig.defaults(), clock, world, new PolicySource(), capture);
         // These callbacks are invoked only after construction. Only the kernel can issue permits.
         // No extra protocol adapter is enabled without its own verified receipt path.
-        motor = new PlatformMotorService(clock, player, diagnostics, this::renewLease, Collections.emptyList());
+        motor = new PlatformMotorService(clock, player, capture, this::renewLease, Collections.emptyList());
         console = new FlowConsole(diagnostics);
         runtime = new PlatformRuntime(
             clock,
@@ -69,10 +70,12 @@ final class ClientPlatform {
             perception,
             motor,
             perception,
-            diagnostics,
+            capture,
             console.registry(),
             console.kit(),
             null);
+        consolePerception = runtime.readOnlyPerception();
+        capture.bind(consolePerception, player, motor::activeContainerSession);
         perception.bindStorageViews(
             runtime.storageViews()::contains,
             runtime.storageViews()::change,
@@ -90,7 +93,7 @@ final class ClientPlatform {
             shortcuts::restrictionsKey);
         console.bind(
             runtime.taskKernel(),
-            perception,
+            consolePerception,
             runtime.i18nService(),
             clock::clientTick,
             clock::monotonicNanos,
@@ -107,6 +110,7 @@ final class ClientPlatform {
     }
 
     void join(WorldKey profile, DimensionId dimension, String reason) {
+        capture.detachWorld();
         hooks.unbindAll();
         runtime.sessionManager()
             .transitionSession(profile, dimension, reason);
@@ -117,6 +121,7 @@ final class ClientPlatform {
     }
 
     void leave(String reason) {
+        capture.detachWorld();
         hooks.unbindAll();
         runtime.sessionManager()
             .endSession(reason);
@@ -131,6 +136,7 @@ final class ClientPlatform {
         clock.tick++;
         runtime.onClientTick(allowDispatch);
         invalidateUnboundWindow();
+        capture.tick();
         console.tick();
     }
 
