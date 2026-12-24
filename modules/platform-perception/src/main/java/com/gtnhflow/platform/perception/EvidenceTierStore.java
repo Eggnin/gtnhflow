@@ -294,17 +294,17 @@ public final class EvidenceTierStore {
         return Optional.of(snapshot);
     }
 
-    public void recordWailaTelemetry(TargetTelemetrySnapshot snapshot) {
+    public boolean recordWailaTelemetry(TargetTelemetrySnapshot snapshot) {
         Objects.requireNonNull(snapshot, "snapshot");
         if (activeSessionId == null || !activeSessionId.equals(snapshot.stamp().sessionId())) {
-            return;
+            return false;
         }
         if (snapshot.stamp().telemetrySource() != TelemetrySource.WAILA_TELEMETRY) {
             throw new IllegalArgumentException(
                 "Expected TelemetrySource.WAILA_TELEMETRY, got " + snapshot.stamp().telemetrySource());
         }
         CoordKey key = new CoordKey(snapshot.targetRef());
-        recordNewer(wailaTelemetryBucket, key, snapshot);
+        return recordNewer(wailaTelemetryBucket, key, snapshot);
     }
 
     public void recordClientWorldTelemetry(TargetTelemetrySnapshot snapshot) {
@@ -324,17 +324,19 @@ public final class EvidenceTierStore {
     //  Read Queries (never refresh capturedAtMonotonicNanos!)
     // -------------------------------------------------------------------------
 
-    private void recordNewer(
+    private boolean recordNewer(
         Map<CoordKey, TargetTelemetrySnapshot> bucket, CoordKey key, TargetTelemetrySnapshot snapshot) {
         if (!isCurrent(snapshot.targetRef()) || !active(snapshot.stamp().dimensionId())) {
-            return;
+            return false;
         }
         TargetTelemetrySnapshot previous = bucket.get(key);
         if (previous == null || snapshot.stamp().capturedAtMonotonicNanos() > previous.stamp().capturedAtMonotonicNanos()
             || (snapshot.stamp().capturedAtMonotonicNanos() == previous.stamp().capturedAtMonotonicNanos()
                 && snapshot.stamp().version() > previous.stamp().version())) {
             bucket.put(key, snapshot);
+            return true;
         }
+        return false;
     }
 
     public Optional<TargetTelemetrySnapshot> latestTelemetry(TargetRef targetRef) {

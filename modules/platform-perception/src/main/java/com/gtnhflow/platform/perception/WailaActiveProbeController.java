@@ -525,14 +525,12 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
         PhysicalBlockInfo liveBlock = liveBlockOpt.get();
         String reportedTileId = payload.tileTypeId();
         if (reportedTileId.isEmpty() || !liveBlock.tileTypeId().equals(reportedTileId)) {
-            Map<String, String> details = packetDetails(payload, "tile_id_mismatch");
-            details.put("expectedTileTypeId", liveBlock.tileTypeId());
             recordPerceptionEvent(
                 DiagSeverity.WARN,
                 "WAILA_PACKET_TILE_MISMATCH",
                 "回包中的 WailaID 与方块实体类型不一致",
                 null,
-                details);
+                packetDetails(payload, "tile_id_mismatch"));
             return TelemetryHookDecision.PASS_THROUGH;
         }
 
@@ -565,18 +563,27 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
             clock.clientTick(),
             evidenceStore.nextSnapshotVersion());
         TargetTelemetrySnapshot snapshot = WailaTelemetryParser.parse(targetRef, stamp, liveBlock, payload);
-        evidenceStore.recordWailaTelemetry(snapshot);
-        if (!forProbe || !active.activelyDispatched) {
+        TelemetryHookDecision hud = forProbe && active.activelyDispatched && worldAccess.isConfirmedOffCrosshair(pos)
+            ? TelemetryHookDecision.SUPPRESS_HUD_UPDATE : TelemetryHookDecision.PASS_THROUGH;
+        if (!evidenceStore.recordWailaTelemetry(snapshot)) {
+            recordPerceptionEvent(DiagSeverity.INFO, "WAILA_PACKET_STALE", "目标已变化或已有更新的遥测，未采信回包",
+                forProbe ? active.probeActionId : null, packetDetails(payload, "not_stored"));
+            // Keep the original deadline while waiting for a reply that can be stored.
+            return hud;
+        }
+        if (!verifiedPassiveReply && (!forProbe || !active.activelyDispatched)) {
             verifiedPassiveReply = true;
+            recordPerceptionEvent(DiagSeverity.INFO, "WAILA_PASSIVE_VERIFIED",
+                "本次会话首次核验并保存了 WAILA 被动回包，未上报的字段仍为未知",
+                null, singletonMap("snapshotVersion", String.valueOf(stamp.version())));
         }
 
         if (forProbe) {
-            boolean suppress = active.activelyDispatched && worldAccess.isConfirmedOffCrosshair(pos);
             this.inFlightProbe = null;
             publishContext();
             if (uncertainSend) {
                 uncertainSend = false;
-                return suppress ? TelemetryHookDecision.SUPPRESS_HUD_UPDATE : TelemetryHookDecision.PASS_THROUGH;
+                return hud;
             }
             notifyCompletion(new ProbeCompletionEvent(
                 active.probeActionId,
@@ -587,12 +594,8 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
                 "已核对探测目标和回包",
                 snapshot,
                 now));
-
-            return suppress ? TelemetryHookDecision.SUPPRESS_HUD_UPDATE : TelemetryHookDecision.PASS_THROUGH;
         }
-
-        // Passive crosshair scan: cached cleanly, vanilla WAILA HUD preserved.
-        return TelemetryHookDecision.PASS_THROUGH;
+        return hud;
     }
 
     @Override
@@ -739,7 +742,6 @@ public final class WailaActiveProbeController implements ActiveProbePort, Teleme
         Map<String, String> map = new LinkedHashMap<String, String>(4);
         map.put("stage", stage);
         map.put("wailaPos", "(" + payload.x() + ", " + payload.y() + ", " + payload.z() + ")");
-        map.put("wailaTileTypeId", payload.tileTypeId());
         return map;
     }
 

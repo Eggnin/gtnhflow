@@ -27,12 +27,15 @@ import com.gtnhflow.api.internal.probe.ProbeCompletionEvent;
 import com.gtnhflow.api.internal.probe.ProbeCompletionState;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.EvidenceState;
 import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
 import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
@@ -100,6 +103,84 @@ final class PerceptionLifecycleTest {
     }
 
     @Test
+    void firstStoredPassiveReplyReportsOnlyTheSnapshotVersionOncePerSession() throws Exception {
+        world.crosshairPos = pos;
+        receive(PerceptionTestHarness.wailaPacket(pos, "Wrong", null, clock.monotonicNanos()));
+        service.onClientTick(clock.monotonicNanos());
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
+        assertEquals(TelemetryHookDecision.PASS_THROUGH, receive(PerceptionTestHarness.wailaPacket(
+            pos, "Chest", Collections.singletonMap("customName", "private-text"), clock.monotonicNanos())));
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
+        service.onClientTick(clock.monotonicNanos());
+        DiagnosticsEvent first = diag.events.get(diag.events.size() - 1);
+        assertEquals("WAILA_PASSIVE_VERIFIED", first.reasonCode());
+        assertEquals("platform-perception", first.moduleName());
+        assertEquals(DiagCategory.PERCEPTION_EVENT, first.category());
+        assertEquals(session, first.sessionId().get());
+        assertEquals(OVERWORLD, first.dimensionId().get());
+        assertEquals(Collections.singletonMap("snapshotVersion",
+            String.valueOf(service.latestTelemetry(target).get().stamp().version())), first.details());
+        assertFalse(first.message().contains("private-text"));
+        assertEquals(EvidenceState.UNKNOWN, service.latestTelemetry(target).get().allowedToWork().state());
+        service.onTelemetryPacketReceived(packet());
+        receive(packet());
+        SessionId next = new SessionId("session-b");
+        service.onSessionStarted(next, OVERWORLD, clock.epochMillis());
+        receive(packet());
+        clock.advanceMs(1100);
+        service.onClientTick(clock.monotonicNanos());
+        assertEquals(1L, diag.events.stream().filter(e -> "WAILA_PASSIVE_VERIFIED".equals(e.reasonCode())).count());
+        service.onTelemetryPacketReceived(packet());
+        assertEquals(2L, diag.events.stream().filter(e -> "WAILA_PASSIVE_VERIFIED".equals(e.reasonCode())).count());
+        assertEquals(next, diag.events.get(diag.events.size() - 1).sessionId().get());
+        assertTrue(world.sentWailaRequests.isEmpty());
+    }
+
+    @Test
+    void rejectedActiveReplyPreservesHudDecisionAndOriginalTimeout() {
+        EvidenceTierStore store = new EvidenceTierStore(clock, world, new PhysicalContainerResolver(world));
+        store.onSessionStarted(session, OVERWORLD);
+        WailaActiveProbeController controller = new WailaActiveProbeController(
+            PerceptionConfig.defaults(), clock, world, store, diag);
+        controller.invalidateForSessionChange(session, OVERWORLD);
+        controller.setCompletionListener(completions::add);
+        clock.advanceMs(1000);
+        TargetRef current = store.resolveTarget(OVERWORLD, pos, null).get();
+        ActionPermit request = PerceptionTestHarness.probePermit("token", "active", session, current, clock.monotonicNanos());
+        assertEquals(ActionOutcomeState.PENDING, controller.dispatchProbe(request).state());
+        TelemetryPacketPayload delayed = packet();
+        clock.advanceMs(50);
+        SnapshotStamp newer = new SnapshotStamp(session, OVERWORLD, TelemetrySource.WAILA_TELEMETRY,
+            clock.monotonicNanos(), clock.clientTick(), store.nextSnapshotVersion());
+        assertTrue(store.recordWailaTelemetry(WailaTelemetryParser.parse(
+            current, newer, world.inspectBlock(OVERWORLD, pos).get(), packet())));
+
+        assertEquals(TelemetryHookDecision.SUPPRESS_HUD_UPDATE, controller.onTelemetryPacketReceived(delayed));
+        assertTrue(diag.hasReasonCode("WAILA_PACKET_STALE"));
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
+        assertTrue(completions.isEmpty());
+        assertTrue(controller.hasInFlightProbe());
+        assertEquals(newer, store.latestTelemetry(current).get().stamp());
+        clock.advanceMs(PerceptionConfig.DEFAULT_PROBE_TIMEOUT_MS - 50);
+        controller.onClientTick(clock.monotonicNanos());
+        assertFalse(controller.hasInFlightProbe());
+        assertEquals(1, completions.size());
+        assertEquals(ProbeCompletionState.TIMED_OUT, completions.get(0).state());
+        assertEquals(1, world.sentWailaRequests.size());
+    }
+
+    @Test
+    void olderPassivePacketRejectedByStoreCannotCountAsVerified() {
+        TelemetryPacketPayload older = packet();
+        clock.advanceMs(1);
+        assertEquals(ActionOutcomeState.PENDING, service.dispatchProbe(permit("active")).state());
+        assertEquals(TelemetryHookDecision.SUPPRESS_HUD_UPDATE, service.onTelemetryPacketReceived(packet()));
+        service.onTelemetryPacketReceived(older);
+        assertTrue(diag.hasReasonCode("WAILA_PACKET_STALE"));
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
+    }
+
+    @Test
     void sharedHudRequiresAVerifiedPassivePacketOnTheClientThreadInEverySession() throws Exception {
         world.independentReplyChannel = false;
         assertEquals("WAILA_HOOK_UNVERIFIED", service.evaluateProbeQuota(target, clock.monotonicNanos()).reasonCode());
@@ -153,6 +234,7 @@ final class PerceptionLifecycleTest {
         service.onClientTick(clock.monotonicNanos());
         assertFalse(service.latestTelemetry(resolve(pos)).isPresent());
         assertTrue(diag.hasReasonCode("WAILA_PACKET_STALE"));
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
     }
 
     @Test
@@ -228,6 +310,7 @@ final class PerceptionLifecycleTest {
             pos, "Chest", null, clock.monotonicNanos() + 1L));
         assertFalse(service.latestTelemetry(target).isPresent());
         assertFalse(service.evaluateProbeQuota(target, clock.monotonicNanos()).allowed());
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
     }
 
     @Test
@@ -249,6 +332,7 @@ final class PerceptionLifecycleTest {
         assertEquals(ProbeCompletionState.COMPLETED_FRESH, completions.get(0).state());
         assertTrue(service.latestTelemetry(target).isPresent());
         assertTrue(diag.hasReasonCode("WAILA_PACKET_TILE_MISMATCH"));
+        assertFalse(diag.hasReasonCode("WAILA_PASSIVE_VERIFIED"));
     }
 
     @Test
