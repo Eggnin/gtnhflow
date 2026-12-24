@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -53,12 +55,14 @@ import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
 import com.gtnhflow.api.publicapi.action.EvidenceRequirement;
+import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
 import com.gtnhflow.api.publicapi.gate.GateCheck;
 import com.gtnhflow.api.publicapi.gate.GateCheckContext;
 import com.gtnhflow.api.publicapi.gate.GateDecision;
 import com.gtnhflow.api.publicapi.gate.GateId;
 import com.gtnhflow.api.publicapi.gate.GateReason;
 import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskId;
@@ -66,6 +70,8 @@ import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
+import com.gtnhflow.api.publicapi.perception.StorageWithdrawalRequest;
 import com.gtnhflow.api.publicapi.service.ConfigScope;
 import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskKernel;
@@ -89,6 +95,8 @@ import cpw.mods.fml.relauncher.Side;
 final class Stage2PlatformIntegrationTest {
 
     private static final WorldKey PROFILE = new WorldKey(WorldKey.Mode.SINGLEPLAYER, "save-1", "player");
+    private final Stage1IntegrationTestHarness.MinimalPlugin plugin = new Stage1IntegrationTestHarness.MinimalPlugin(
+        WindowTask.PLUGIN);
     private final SimulatedClient game = new SimulatedClient();
     private final Object world = new Object();
     private final Object player = new Object();
@@ -118,24 +126,33 @@ final class Stage2PlatformIntegrationTest {
         diagnostics.close();
     }
 
+    private ConfigSnapshot accessProfile(AccessCapability... capabilities) {
+        EnumSet<AccessCapability> allowed = EnumSet.copyOf(Arrays.asList(capabilities));
+        SpatialAccessPolicy policy = new SpatialAccessPolicy(
+            Arrays.asList(
+                SpatialAccessRule.allowBlock("first", OVERWORLD, CHEST, null, allowed),
+                SpatialAccessRule.allowBlock("second", OVERWORLD, OTHER, null, allowed)));
+        return new ConfigSnapshot(
+            1,
+            ConfigScope.WORLD_PROFILE,
+            PROFILE,
+            SpatialAccessPolicyCodec.CONFIG_NAMESPACE,
+            SpatialAccessPolicyCodec.encodeEntries(policy));
+    }
+
+    private void observeWithViewAccess() {
+        platform.runtime.configService()
+            .write(accessProfile(AccessCapability.VIEW));
+        session.observe(world, player, 0, () -> PROFILE);
+    }
+
     private void start(AccessCapability... capabilities) {
         if (capabilities.length > 0) {
-            EnumSet<AccessCapability> allowed = EnumSet.copyOf(Arrays.asList(capabilities));
-            SpatialAccessPolicy policy = new SpatialAccessPolicy(
-                Arrays.asList(
-                    SpatialAccessRule.allowBlock("first", OVERWORLD, CHEST, null, allowed),
-                    SpatialAccessRule.allowBlock("second", OVERWORLD, OTHER, null, allowed)));
             platform.runtime.configService()
-                .write(
-                    new ConfigSnapshot(
-                        1,
-                        ConfigScope.WORLD_PROFILE,
-                        PROFILE,
-                        SpatialAccessPolicyCodec.CONFIG_NAMESPACE,
-                        SpatialAccessPolicyCodec.encodeEntries(policy)));
+                .write(accessProfile(capabilities));
         }
         platform.runtime.pluginLifecycleHost()
-            .registerPlugin(new Stage1IntegrationTestHarness.MinimalPlugin(WindowTask.PLUGIN));
+            .registerPlugin(plugin);
         EnumSet<ActionKind> kinds = EnumSet.of(
             ActionKind.OPEN_CONTAINER,
             ActionKind.CONTAINER_CLICK,
@@ -265,7 +282,7 @@ final class Stage2PlatformIntegrationTest {
 
     @Test
     void manualChestPacketsOnlyProduceWorldObservations() throws IOException {
-        session.observe(world, player, 0, () -> PROFILE);
+        observeWithViewAccess();
         Path directory = Paths.get(
             diagnostics.activeLogDirectoryPath()
                 .get());
@@ -379,7 +396,7 @@ final class Stage2PlatformIntegrationTest {
 
     @Test
     void identicalManualChestsReusingWindowIdNeverEstablishOwnership() throws IOException {
-        session.observe(world, player, 0, () -> PROFILE);
+        observeWithViewAccess();
         Path directory = Paths.get(
             diagnostics.activeLogDirectoryPath()
                 .get());
@@ -427,7 +444,7 @@ final class Stage2PlatformIntegrationTest {
 
     @Test
     void worldChangeForgetsPendingManualClickAndDisconnectUnbindsBridge() throws IOException {
-        session.observe(world, player, 0, () -> PROFILE);
+        observeWithViewAccess();
         Path first = Paths.get(
             diagnostics.activeLogDirectoryPath()
                 .get());
@@ -582,6 +599,54 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
+    void pluginCannotGrantItselfSpatialAccessBeforeG02() throws Exception {
+        start();
+        game.verifiedWindow = true;
+        ConfigSnapshot forged = accessProfile(AccessCapability.OPEN, AccessCapability.VIEW);
+        SecurityException denied = assertThrows(
+            SecurityException.class,
+            () -> plugin.context.configService()
+                .write(forged));
+        assertEquals("CONFIG_SCOPE_DENIED", denied.getMessage());
+        session.observe(new Object(), player, 0, () -> PROFILE);
+        WindowTask task = new WindowTask("self-grant", target(CHEST));
+        plugin.context.taskKernel()
+            .submitTask(task);
+        ticks(2);
+        assertRejected(task, "G02", "ACCESS_DENIED");
+        assertEquals(0, game.opens);
+    }
+
+    @Test
+    void cancelledOpenPassesLateWindowBackToPlayerWithoutBinding() {
+        start(AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.VIEW);
+        game.verifiedWindow = true;
+        WindowTask task = new WindowTask("cancel-open", target(CHEST));
+        kernel.submitTask(task);
+        ticks(1);
+        assertEquals(1, game.opens);
+        kernel.cancelTask(task.taskId(), "player cancelled");
+        game.openChest(7, 0);
+        assertEquals(
+            ContainerHookDecision.PASS_THROUGH,
+            platform.motor.onWindowOpen(new ContainerWindowEvent(game.window, SimulatedClient.TYPE, CHEST, now)));
+        platform.motor.onWindowItemsSynced(game.window, game.slots, game.inventory, game.cursor, now);
+        ticks(3);
+        assertEquals(TaskState.CANCELLED, state(task));
+        assertTrue(task.outcomes.isEmpty());
+        assertFalse(
+            platform.motor.activeContainerSession()
+                .isPresent());
+        assertEquals(
+            0,
+            platform.runtime.resourceLockManager()
+                .activeLockCount());
+        assertEquals(1, game.opens);
+        assertTrue(game.clicks.isEmpty());
+        assertEquals(0, game.closes);
+    }
+
+    @Test
     void g04ReplacementAfterEnqueueNeverReachesTheController() throws Exception {
         start(AccessCapability.OPEN);
         game.verifiedWindow = true;
@@ -686,6 +751,16 @@ final class Stage2PlatformIntegrationTest {
         task.sourceSlot = source;
         task.shift = shift;
         kernel.submitTask(task);
+        receiveWindow(task, source);
+        syncWindow(
+            task,
+            chest,
+            Arrays.asList(access)
+                .contains(AccessCapability.VIEW));
+        return task;
+    }
+
+    private void receiveWindow(WindowTask task, int source) {
         ticks(1);
         assertEquals(1, game.opens);
         assertEquals(
@@ -699,10 +774,23 @@ final class Stage2PlatformIntegrationTest {
         ticks(1);
         assertTrue(task.outcomes.isEmpty());
         assertTrue(game.clicks.isEmpty());
+    }
+
+    private void syncWindow(WindowTask task, TargetRef chest, boolean canView) {
         platform.motor.onWindowItemsSynced(game.window, game.slots, game.inventory, game.cursor, now);
         assertTrue(
             platform.perception.ingestAuthoritativeContainerSync(chest, game.slots, Collections.emptyList())
                 .isPresent());
+        assertEquals(
+            canView,
+            plugin.context.worldPerception()
+                .latestInventory(chest, TelemetrySource.CONTAINER_SYNC)
+                .isPresent());
+        assertEquals(
+            canView ? 1 : 0,
+            plugin.context.worldPerception()
+                .knownInventories(OVERWORLD)
+                .size());
         ticks(1);
         assertEquals(
             ActionOutcomeState.CONFIRMED,
@@ -714,11 +802,10 @@ final class Stage2PlatformIntegrationTest {
                 .containerSessionId()
                 .get()
                 .windowId());
-        return task;
     }
 
     private WindowTask beginPickup() {
-        WindowTask task = open(0, AccessCapability.OPEN, AccessCapability.EXTRACT);
+        WindowTask task = open(0, AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.VIEW);
         assertEquals(Collections.singletonList(0), game.clicks);
         game.backpack.setItemStack(
             game.chest.getSlot(0)
@@ -743,25 +830,17 @@ final class Stage2PlatformIntegrationTest {
             0,
             platform.runtime.resourceLockManager()
                 .activeLockCount());
+        List<UnresolvedRestriction> restrictions = kernel.unresolvedRestrictions();
+        assertEquals(2, restrictions.size());
         assertEquals(
-            1,
-            kernel.unresolvedRestrictions()
-                .size());
-        assertEquals(
-            target(CHEST).resourceKey(),
-            kernel.unresolvedRestrictions()
-                .get(0)
-                .resourceKey());
-        assertEquals(
-            task.taskId(),
-            kernel.unresolvedRestrictions()
-                .get(0)
-                .taskId());
-        assertEquals(
-            new ActionId("transfer-pickup"),
-            kernel.unresolvedRestrictions()
-                .get(0)
-                .actionId());
+            new HashSet<>(Arrays.asList(target(CHEST).resourceKey(), new ResourceKey("player", OVERWORLD, "cursor"))),
+            restrictions.stream()
+                .map(UnresolvedRestriction::resourceKey)
+                .collect(Collectors.toSet()));
+        for (UnresolvedRestriction restriction : restrictions) {
+            assertEquals(task.taskId(), restriction.taskId());
+            assertEquals(new ActionId("transfer-pickup"), restriction.actionId());
+        }
         assertEquals(Collections.singletonList(0), game.clicks);
         assertEquals(0, game.closes);
         assertEquals(SlotSnapshot.occupied(0, ITEM, 1), game.cursor);
@@ -802,8 +881,132 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
+    void temporaryStorageViewOnlyAppliesToSelectedChestUntilRevocationOrSessionChange() {
+        session.observe(world, player, 0, () -> PROFILE);
+        TargetRef chest = target(CHEST);
+        assertFalse(platform.perception.maySampleInventory(OVERWORLD, CHEST, null));
+        assertTrue(
+            platform.perception.knownInventories(OVERWORLD)
+                .isEmpty());
+        platform.perception.changeStorageView(chest, true);
+        for (AccessCapability capability : AccessCapability.values()) {
+            assertEquals(
+                capability == AccessCapability.VIEW,
+                platform.perception.evaluateSpatialAccess(chest, capability)
+                    .allowed());
+        }
+        assertTrue(platform.perception.maySampleInventory(OVERWORLD, CHEST, null));
+        assertFalse(platform.perception.maySampleInventory(OVERWORLD, OTHER, null));
+        assertTrue(
+            platform.perception
+                .ingestHoloInventoryCache(
+                    OVERWORLD,
+                    CHEST,
+                    Collections.singletonList(SlotSnapshot.occupied(0, ITEM, 3)),
+                    Collections.emptyList())
+                .isPresent());
+        assertEquals(
+            1,
+            platform.perception.knownInventories(OVERWORLD)
+                .size());
+        assertTrue(
+            platform.perception.latestInventory(chest, TelemetrySource.HOLO_CACHE)
+                .isPresent());
+        platform.perception.changeStorageView(chest, false);
+        assertFalse(platform.perception.maySampleInventory(OVERWORLD, CHEST, null));
+        assertTrue(
+            platform.perception.knownInventories(OVERWORLD)
+                .isEmpty());
+        assertFalse(
+            platform.perception.latestInventory(chest, TelemetrySource.HOLO_CACHE)
+                .isPresent());
+        platform.perception.changeStorageView(chest, true);
+        assertTrue(platform.perception.maySampleInventory(OVERWORLD, CHEST, null));
+
+        session.observe(new Object(), player, 0, () -> PROFILE);
+        TargetRef replacement = target(CHEST);
+        assertNotEquals(chest.sessionId(), replacement.sessionId());
+        assertFalse(
+            platform.perception.evaluateSpatialAccess(replacement, AccessCapability.VIEW)
+                .allowed());
+        assertFalse(platform.perception.maySampleInventory(OVERWORLD, CHEST, null));
+        assertTrue(
+            platform.perception.knownInventories(OVERWORLD)
+                .isEmpty());
+        assertEquals(0, game.opens);
+        assertTrue(game.clicks.isEmpty());
+    }
+
+    @Test
+    void withdrawalFromMergedInventoryUsesTheSyncedSlotAndWaitsForTheTransferReceipt() {
+        start(AccessCapability.VIEW, AccessCapability.OPEN, AccessCapability.EXTRACT);
+        game.verifiedWindow = true;
+        TargetRef chest = target(CHEST);
+        assertTrue(
+            platform.perception
+                .ingestHoloInventoryCache(
+                    OVERWORLD,
+                    CHEST,
+                    Collections.singletonList(SlotSnapshot.occupied(0, ITEM, 3)),
+                    Collections.emptyList())
+                .isPresent());
+        ContainerInventorySnapshot display = plugin.context.worldPerception()
+            .latestInventory(chest, TelemetrySource.HOLO_CACHE)
+            .get();
+        assertFalse(display.slotOrderTrusted());
+        SlotSnapshot merged = display.itemSlots()
+            .get(0);
+        assertEquals(3, merged.count());
+        StorageWithdrawalRequest request = new StorageWithdrawalRequest(
+            display.targetRef(),
+            display.stamp(),
+            merged.itemKey()
+                .get(),
+            1);
+        ticks(1);
+        ContainerInventorySnapshot current = plugin.context.worldPerception()
+            .latestInventory(request.targetRef(), TelemetrySource.HOLO_CACHE)
+            .get();
+        assertTrue(request.matchesSelection(current, clock.monotonicNanos(), WindowTask.MAX_AGE_MS));
+        WindowTask task = new WindowTask("storage-transfer", request);
+        plugin.context.taskKernel()
+            .submitTask(task);
+        receiveWindow(task, 17);
+        // The display merged two stacks. Real slot zero holds two units and must stay untouched.
+        ItemStack pair = game.chest.getSlot(17)
+            .getStack()
+            .copy();
+        pair.stackSize = 2;
+        game.chest.getSlot(0)
+            .putStack(pair);
+        game.snapshotChest();
+        syncWindow(task, chest, true);
+        assertEquals(Collections.singletonList(17), game.clicks);
+        assertEquals(1, task.outcomes.size());
+        assertEquals(0, game.closes);
+        receipt(game.transaction, true);
+        ticks(3);
+        assertEquals(TaskState.SUCCEEDED, state(task));
+        assertEquals(3, task.outcomes.size());
+        assertEquals(
+            ActionOutcomeState.CONFIRMED,
+            task.outcomes.get(1)
+                .state());
+        assertEquals(
+            1,
+            task.outcomes.get(1)
+                .verifiedUnits());
+        assertEquals(SlotSnapshot.occupied(0, ITEM, 2), game.slots.get(0));
+        assertEquals(SlotSnapshot.empty(17), game.slots.get(17));
+        assertEquals(SlotSnapshot.occupied(8, ITEM, 1), game.inventory.get(8));
+        assertEquals(SlotSnapshot.empty(0), game.cursor);
+        assertEquals(Collections.singletonList(17), game.clicks);
+        assertEquals(1, game.closes);
+    }
+
+    @Test
     void vanillaShiftTransferNeedsMatchingSimulatedServerReceipt() {
-        WindowTask task = open(26, true, AccessCapability.OPEN, AccessCapability.EXTRACT);
+        WindowTask task = open(26, true, AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.VIEW);
         assertEquals(Collections.singletonList(26), game.clicks);
         assertEquals(1, game.transaction);
         assertEquals(SlotSnapshot.empty(26), game.slots.get(26));
@@ -830,7 +1033,7 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
-    void g02OpenDoesNotAuthorizeExtraction() throws Exception {
+    void g02OpenDoesNotAuthorizeViewingOrExtraction() throws Exception {
         WindowTask task = open(0, AccessCapability.OPEN);
         assertRejected(task, "G02", "ACCESS_DENIED");
         assertTrue(game.clicks.isEmpty());
@@ -838,7 +1041,7 @@ final class Stage2PlatformIntegrationTest {
 
     @Test
     void g06NegativeSlotRejectedWithARealConfirmedWindow() throws Exception {
-        WindowTask task = open(-1, AccessCapability.OPEN, AccessCapability.EXTRACT);
+        WindowTask task = open(-1, AccessCapability.OPEN, AccessCapability.EXTRACT, AccessCapability.VIEW);
         assertRejected(task, "G06", "INVALID_PARAMETERS");
         assertTrue(game.clicks.isEmpty());
         assertEquals(0, game.closes);
@@ -857,7 +1060,7 @@ final class Stage2PlatformIntegrationTest {
         assertEquals(1, task.outcomes.size());
         assertEquals(Collections.singletonList(0), game.clicks);
         assertEquals(
-            1,
+            2,
             platform.runtime.resourceLockManager()
                 .activeLockCount());
 
@@ -980,7 +1183,7 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
-    void emergencyPreservesCursorAndIsolatesOnlyTheInterruptedResource() throws Exception {
+    void emergencyPreservesCursorAndRestrictsChestAndSharedCursor() throws Exception {
         WindowTask task = beginPickup();
         platform.emergencyStop();
         platform.manualInput(true);
@@ -1001,7 +1204,9 @@ final class Stage2PlatformIntegrationTest {
         assertPickupRestricted(task);
 
         // These are explicit player actions. Clearing the stop must not clear an unresolved effect.
-        game.cursor = SlotSnapshot.empty(0);
+        game.backpack.setInventorySlotContents(0, game.backpack.getItemStack());
+        game.backpack.setItemStack(null);
+        game.snapshotChest();
         game.window = 0;
         assertTrue(kernel.resetEmergencyStop("player confirmed"));
         WindowTask blocked = new WindowTask("same", target(CHEST));
@@ -1013,8 +1218,18 @@ final class Stage2PlatformIntegrationTest {
         kernel.submitTask(independent);
         ticks(1);
         assertEquals(2, game.opens);
+        game.openChest(8, 0);
         assertEquals(
-            1,
+            ContainerHookDecision.SUPPRESS_GUI_OPEN,
+            platform.motor.onWindowOpen(new ContainerWindowEvent(game.window, SimulatedClient.TYPE, OTHER, now)));
+        platform.motor.onWindowItemsSynced(game.window, game.slots, game.inventory, game.cursor, now);
+        assertTrue(
+            platform.perception.ingestAuthoritativeContainerSync(target(OTHER), game.slots, Collections.emptyList())
+                .isPresent());
+        ticks(2);
+        assertRejected(independent, "G03", "UNRESOLVED_EFFECT");
+        assertEquals(
+            2,
             kernel.unresolvedRestrictions()
                 .size());
         assertEquals(TaskState.CANCELLED, state(task));

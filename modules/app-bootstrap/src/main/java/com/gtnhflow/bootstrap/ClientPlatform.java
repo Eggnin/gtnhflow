@@ -73,6 +73,10 @@ final class ClientPlatform {
             console.registry(),
             console.kit(),
             null);
+        perception.bindStorageViews(
+            runtime.storageViews()::contains,
+            runtime.storageViews()::change,
+            runtime.storageViews()::hasPosition);
         runtime.sessionManager()
             .addListener(motor);
         // The probe port already receives world starts. The listener also handles a final disconnect.

@@ -314,6 +314,8 @@ final class Stage1IntegrationTestHarness implements AutoCloseable {
 
         private final String pluginId;
 
+        FlowPluginContext context;
+
         MinimalPlugin(String pluginId) {
             this.pluginId = pluginId;
         }
@@ -330,12 +332,12 @@ final class Stage1IntegrationTestHarness implements AutoCloseable {
 
         @Override
         public void onEnable(FlowPluginContext context) {
-            // No-op sample plugin for Stage 1 integration tests.
+            this.context = context;
         }
 
         @Override
         public void onDisable() {
-            // No-op.
+            context = null;
         }
     }
 
