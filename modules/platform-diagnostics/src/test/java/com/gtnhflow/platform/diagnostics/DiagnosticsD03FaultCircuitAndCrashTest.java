@@ -1,0 +1,580 @@
+package com.gtnhflow.platform.diagnostics;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthSnapshot;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsHealthState;
+import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TaskId;
+import com.gtnhflow.api.publicapi.task.TaskState;
+
+/**
+ * Acceptance tests for D03:
+ * <ul>
+ *   <li>Disk write failure trips independent health alert, blocks new action reservations, never
+ *       blocks emergency stop, records gap intervals, and reconciles gaps on recovery without
+ *       auto-resuming old tasks.</li>
+ *   <li>Bounded queue high watermark alerts independently, rejects new action budget reservations,
+ *       never blocks emergency stop, and recovers once drained.</li>
+ *   <li>Abnormal forced exit / crash leaves unclosed archives that are automatically marked
+ *       {@code INCOMPLETE} on restart, protected from cleanup, and never silently appended to.</li>
+ *   <li>Rolling retention prunes oldest completed task archives beyond cap while protecting active,
+ *       exporting, and unresolved-fault/incomplete directories.</li>
+ * </ul>
+ */
+final class DiagnosticsD03FaultCircuitAndCrashTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void writeFailureTripsCircuitRejectsNewActionsNeverBlocksEmergencyStopAndReconcilesGaps() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(
+            1_766_536_000_000L, 40_000_000_000L);
+        FaultInjectingFileSystem fs = new FaultInjectingFileSystem(new NioDiagnosticsFileSystem());
+        List<DiagnosticsHealthSnapshot> alerts = new CopyOnWriteArrayList<DiagnosticsHealthSnapshot>();
+
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .writeRecoveryCooldownMs(5_000L)
+            .build();
+
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            config, fs, clock, alerts::add)) {
+
+            SessionId sessionId = new SessionId("sess-d03-disk");
+            sink.openWorldSession(sessionId, new DimensionId(0), clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertEquals(DiagnosticsHealthState.HEALTHY, sink.health().state());
+
+            // Inject disk write failure
+            fs.setFailWrites(true);
+
+            sink.record(DiagnosticsEvent.builder(
+                "evt-fail-1",
+                "platform-runtime",
+                DiagCategory.ACTION_TRACE,
+                DiagSeverity.INFO)
+                .sequenceNumber(10L)
+                .epochMillis(clock.epochMillis())
+                .sessionId(sessionId)
+                .reasonCode("ACTION_DISPATCHED")
+                .message("触发磁盘满写入失败")
+                .build());
+            Assertions.assertTrue(sink.flush(3_000L));
+
+            DiagnosticsHealthSnapshot failedHealth = sink.health();
+            Assertions.assertEquals(DiagnosticsHealthState.WRITE_FAILED, failedHealth.state());
+            Assertions.assertFalse(failedHealth.canAcceptNewActions());
+            Assertions.assertTrue(failedHealth.gappedEventsCount() >= 1L);
+            Assertions.assertFalse(alerts.isEmpty(), "Independent health alert listener must fire");
+
+            // New action budget reservation MUST be rejected while WRITE_FAILED
+            Assertions.assertFalse(sink.reserveBudget(new ActionId("act-blocked"), 4));
+
+            // Additional normal events are recorded as gaps without blocking
+            for (long seq = 11L; seq <= 14L; seq++) {
+                sink.record(DiagnosticsEvent.builder(
+                    "evt-gapped-" + seq,
+                    "platform-runtime",
+                    DiagCategory.PERCEPTION_EVENT,
+                    DiagSeverity.INFO)
+                    .sequenceNumber(seq)
+                    .epochMillis(clock.epochMillis())
+                    .sessionId(sessionId)
+                    .reasonCode("PASSIVE_SAMPLE")
+                    .message("故障期间事件 #" + seq)
+                    .build());
+            }
+
+            // Emergency stop MUST NEVER block even while disk write is failed!
+            long estopStart = System.nanoTime();
+            sink.record(DiagnosticsEvent.builder(
+                "evt-emergency-stop",
+                "platform-runtime",
+                DiagCategory.TASK_LIFECYCLE,
+                DiagSeverity.CRITICAL)
+                .sequenceNumber(15L)
+                .epochMillis(clock.epochMillis())
+                .sessionId(sessionId)
+                .reasonCode("EMERGENCY_STOP_TRIGGERED")
+                .message("急停已立即释放全部控制权")
+                .build());
+            long estopElapsedMs = (System.nanoTime() - estopStart) / 1_000_000L;
+            Assertions.assertTrue(estopElapsedMs < 200L, "Emergency stop must return immediately, took " + estopElapsedMs + " ms");
+
+            // Restore disk writability and probe recovery
+            fs.setFailWrites(false);
+            sink.requestRecoveryProbe();
+            Assertions.assertTrue(sink.flush(3_000L));
+
+            Assertions.assertEquals(DiagnosticsHealthState.HEALTHY, sink.health().state());
+            Assertions.assertTrue(sink.health().canAcceptNewActions());
+
+            Path worldTimeline = Paths.get(sink.activeLogDirectoryPath().orElseThrow(AssertionError::new))
+                .resolve("timeline.jsonl");
+            List<JsonObject> lines = DiagnosticsTestSupport.readJsonLines(worldTimeline);
+            boolean foundGapReconcile = false;
+            for (JsonObject line : lines) {
+                if ("DIAGNOSTICS_GAP_RECONCILED".equals(line.get("reasonCode").getAsString())) {
+                    foundGapReconcile = true;
+                    JsonObject details = line.getAsJsonObject("details");
+                    Assertions.assertEquals("false", details.get("autoResumeOldTasks").getAsString());
+                    Assertions.assertTrue(details.get("gapIntervals").getAsString().contains("10.."));
+                }
+            }
+            Assertions.assertTrue(foundGapReconcile, "Recovery must explicitly write missed gap intervals");
+        }
+    }
+
+    @Test
+    void highWatermarkBlocksNewActionsWithoutBlockingEmergencyStop() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(
+            1_766_536_100_000L, 50_000_000_000L);
+        CountDownLatch writerEntered = new CountDownLatch(1);
+        CountDownLatch releaseWriter = new CountDownLatch(1);
+        BlockingFileSystem fs = new BlockingFileSystem(new NioDiagnosticsFileSystem(), writerEntered, releaseWriter);
+        List<DiagnosticsHealthSnapshot> alerts = new CopyOnWriteArrayList<DiagnosticsHealthSnapshot>();
+
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .queueCapacityEvents(10)
+            .highWatermarkEvents(4)
+            .lowWatermarkEvents(2)
+            .build();
+
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            config, fs, clock, alerts::add)) {
+
+            SessionId sessionId = new SessionId("sess-d03-hwm");
+            sink.openWorldSession(sessionId, new DimensionId(0), clock.epochMillis());
+            Assertions.assertTrue(sink.flush(3_000L));
+
+            // Block writer on next disk write
+            fs.armBlockOnNextWrite();
+
+            // First event enters worker and blocks on disk IO; subsequent events fill bounded queue
+            for (int i = 1; i <= 6; i++) {
+                sink.record(DiagnosticsEvent.builder(
+                    "evt-hwm-" + i,
+                    "platform-perception",
+                    DiagCategory.PERCEPTION_EVENT,
+                    DiagSeverity.INFO)
+                    .sequenceNumber(100L + i)
+                    .epochMillis(clock.epochMillis())
+                    .sessionId(sessionId)
+                    .reasonCode("BULK_SAMPLE")
+                    .message("队列堆积事件 #" + i)
+                    .build());
+                if (i == 1) {
+                    Assertions.assertTrue(writerEntered.await(3L, TimeUnit.SECONDS));
+                }
+            }
+
+            Assertions.assertEquals(DiagnosticsHealthState.DEGRADED_HIGH_WATERMARK, sink.health().state());
+            Assertions.assertFalse(sink.health().canAcceptNewActions());
+            Assertions.assertFalse(sink.reserveBudget(new ActionId("act-rejected-hwm"), 2));
+            Assertions.assertFalse(alerts.isEmpty(), "High watermark must emit independent alert");
+
+            // Emergency stop uses reserved tail and NEVER blocks
+            long estopStart = System.nanoTime();
+            sink.record(DiagnosticsEvent.builder(
+                "evt-hwm-estop",
+                "platform-runtime",
+                DiagCategory.TASK_LIFECYCLE,
+                DiagSeverity.CRITICAL)
+                .sequenceNumber(200L)
+                .epochMillis(clock.epochMillis())
+                .sessionId(sessionId)
+                .reasonCode("EMERGENCY_STOP_TRIGGERED")
+                .message("高水位下急停仍立即放行")
+                .build());
+            long elapsedMs = (System.nanoTime() - estopStart) / 1_000_000L;
+            Assertions.assertTrue(elapsedMs < 200L, "Emergency stop must never block on high watermark");
+
+            // Unblock disk IO -> queue drains and recovers to HEALTHY
+            releaseWriter.countDown();
+            Assertions.assertTrue(sink.flush(3_000L));
+            Assertions.assertEquals(DiagnosticsHealthState.HEALTHY, sink.health().state());
+            Assertions.assertTrue(sink.health().canAcceptNewActions());
+
+            Path worldTimeline = Paths.get(sink.activeLogDirectoryPath().orElseThrow(AssertionError::new))
+                .resolve("timeline.jsonl");
+            String timelineText = DiagnosticsTestSupport.readUtf8(worldTimeline);
+            Assertions.assertTrue(timelineText.contains("evt-hwm-estop"),
+                "Emergency stop event admitted in reserved tail must be persisted");
+        }
+    }
+
+    @Test
+    void abnormalExitDetectedAsIncompleteOnRestartProtectedAndNeverSilentlyAppended() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(
+            1_766_536_200_000L, 60_000_000_000L);
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .maxCompletedTaskArchives(2)
+            .build();
+
+        // Simulate a crashed process that left OPEN world-session and task archives on disk
+        Path crashedWorldDir = tempDir.resolve("world-sessions/20261224_120000000_sess-crash");
+        Path crashedTaskDir = tempDir.resolve("sessions/20261224_120000000_task-crash");
+        Files.createDirectories(crashedWorldDir.resolve("snapshots"));
+        Files.createDirectories(crashedTaskDir.resolve("snapshots"));
+
+        DiagnosticsJsonCodec codec = new DiagnosticsJsonCodec(new PrivacySanitizer());
+        String openWorldStatus = codec.encodeArchiveStatus(
+            "OPEN", "WORLD_SESSION", "sess-crash", "", 1_766_536_000_000L, null, 3L, 0L, "", false, false, "ACTIVE");
+        String openTaskStatus = codec.encodeArchiveStatus(
+            "OPEN", "TASK_ARCHIVE", "task-crash", "sess-crash", 1_766_536_000_000L, null, 2L, 0L, "", false, false, "ACTIVE");
+        Files.write(crashedWorldDir.resolve(ArchiveRetentionManager.STATUS_FILE_NAME),
+            openWorldStatus.getBytes(StandardCharsets.UTF_8));
+        Files.write(crashedTaskDir.resolve(ArchiveRetentionManager.STATUS_FILE_NAME),
+            openTaskStatus.getBytes(StandardCharsets.UTF_8));
+        Files.write(crashedTaskDir.resolve("timeline.jsonl"),
+            "{\"eventId\":\"before-crash\"}\n".getBytes(StandardCharsets.UTF_8));
+        long crashedTimelineSizeBefore = Files.size(crashedTaskDir.resolve("timeline.jsonl"));
+
+        // Restart diagnostics sink pointing at the same root directory
+        try (BlackBoxDiagnosticsSink restarted = new BlackBoxDiagnosticsSink(
+            config, new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+
+            Assertions.assertTrue(restarted.flush(3_000L));
+
+            // Both crashed archives MUST be marked INCOMPLETE
+            JsonObject worldStatusAfter = new JsonParser()
+                .parse(DiagnosticsTestSupport.readUtf8(crashedWorldDir.resolve(ArchiveRetentionManager.STATUS_FILE_NAME)))
+                .getAsJsonObject();
+            Assertions.assertEquals("INCOMPLETE", worldStatusAfter.get("status").getAsString());
+            Assertions.assertTrue(worldStatusAfter.get("incomplete").getAsBoolean());
+            Assertions.assertEquals("UNEXPECTED_SHUTDOWN_DETECTED", worldStatusAfter.get("reason").getAsString());
+
+            JsonObject taskStatusAfter = new JsonParser()
+                .parse(DiagnosticsTestSupport.readUtf8(crashedTaskDir.resolve(ArchiveRetentionManager.STATUS_FILE_NAME)))
+                .getAsJsonObject();
+            Assertions.assertEquals("INCOMPLETE", taskStatusAfter.get("status").getAsString());
+            Assertions.assertTrue(taskStatusAfter.get("incomplete").getAsBoolean());
+
+            Path crashedSummary = crashedTaskDir.resolve("summary.md");
+            Assertions.assertTrue(Files.exists(crashedSummary), "Crashed task must receive incomplete crash notice");
+            Assertions.assertTrue(DiagnosticsTestSupport.readUtf8(crashedSummary).contains("不完整"));
+
+            // Open a new session & 4 completed tasks (> maxCompletedTaskArchives=2) to verify:
+            // 1) Oldest completed tasks ARE pruned,
+            // 2) Crashed INCOMPLETE archive is protected and NEVER appended to,
+            // 3) Active task archive is protected.
+            SessionId freshSession = new SessionId("sess-fresh");
+            restarted.openWorldSession(freshSession, new DimensionId(0), clock.epochMillis());
+
+            TaskId activeTask = new TaskId("task-active");
+            restarted.openTaskArchive(activeTask, freshSession, "test-plugin", "活动中任务", clock.epochMillis());
+
+            for (int i = 1; i <= 4; i++) {
+                clock.advanceMillis(100L);
+                TaskId completed = new TaskId("task-done-" + i);
+                restarted.openTaskArchive(completed, freshSession, "test-plugin", "完成任务 " + i, clock.epochMillis());
+                clock.advanceMillis(50L);
+                restarted.closeTaskArchive(completed, TaskState.SUCCEEDED, "", "完成", clock.epochMillis());
+            }
+
+            Assertions.assertTrue(restarted.flush(3_000L));
+
+            // Crashed task archive must still exist and its timeline must remain untouched
+            Assertions.assertTrue(Files.exists(crashedTaskDir), "Incomplete crash archive must be protected from retention");
+            Assertions.assertEquals(crashedTimelineSizeBefore, Files.size(crashedTaskDir.resolve("timeline.jsonl")));
+
+            // Active task archive must still exist
+            Path activeTaskDir = Paths.get(restarted.taskArchiveDirectoryPath(activeTask).orElseThrow(AssertionError::new));
+            Assertions.assertTrue(Files.exists(activeTaskDir), "Active task archive must be protected from retention");
+
+            // Oldest completed task-done-1 and task-done-2 must have been pruned, keeping task-done-3 and task-done-4
+            Assertions.assertFalse(Files.exists(Paths.get(restarted.taskArchiveDirectoryPath(new TaskId("task-done-1")).get())));
+            Assertions.assertFalse(Files.exists(Paths.get(restarted.taskArchiveDirectoryPath(new TaskId("task-done-2")).get())));
+            Assertions.assertTrue(Files.exists(Paths.get(restarted.taskArchiveDirectoryPath(new TaskId("task-done-3")).get())));
+            Assertions.assertTrue(Files.exists(Paths.get(restarted.taskArchiveDirectoryPath(new TaskId("task-done-4")).get())));
+        }
+    }
+
+    @Test
+    void rollingRetentionProtectsExportingAndUnresolvedFaultArchivesAndReservationsReleaseCleanly() throws Exception {
+        DiagnosticsTestSupport.MutableClock clock = new DiagnosticsTestSupport.MutableClock(
+            1_766_536_300_000L, 70_000_000_000L);
+        DiagnosticsConfig config = DiagnosticsConfig.builder(tempDir)
+            .maxCompletedTaskArchives(1)
+            .queueCapacityEvents(16)
+            .highWatermarkEvents(8)
+            .lowWatermarkEvents(4)
+            .build();
+
+        try (BlackBoxDiagnosticsSink sink = new BlackBoxDiagnosticsSink(
+            config, new NioDiagnosticsFileSystem(), clock, DiagnosticsHealthListener.noop())) {
+
+            // Verify budget reservation & release accounting
+            ActionId a1 = new ActionId("act-res-1");
+            ActionId a2 = new ActionId("act-res-2");
+            Assertions.assertTrue(sink.reserveBudget(a1, 6));
+            Assertions.assertFalse(sink.reserveBudget(a1, 1), "Duplicate reservation for same ActionId must fail");
+            Assertions.assertFalse(sink.reserveBudget(a2, 4), "Projected 6+4 > highWatermark(8) must reject");
+            sink.releaseUnusedReservation(a1);
+            Assertions.assertTrue(sink.reserveBudget(a2, 4), "Released reservation must restore available budget");
+            sink.releaseUnusedReservation(a2);
+
+            SessionId sessionId = new SessionId("sess-protect");
+            sink.openWorldSession(sessionId, new DimensionId(0), clock.epochMillis());
+
+            TaskId exportingTask = new TaskId("task-exporting");
+            sink.openTaskArchive(exportingTask, sessionId, "test-plugin", "导出保护任务", clock.epochMillis());
+            Path exportingDir = Paths.get(sink.taskArchiveDirectoryPath(exportingTask).orElseThrow(AssertionError::new));
+            sink.beginArchiveExport(exportingDir);
+            clock.advanceMillis(50L);
+            sink.closeTaskArchive(exportingTask, TaskState.SUCCEEDED, "", "完成", clock.epochMillis());
+
+            clock.advanceMillis(100L);
+            TaskId faultTask = new TaskId("task-unresolved-fault");
+            sink.markTaskUnresolvedFault(faultTask, true);
+            sink.openTaskArchive(faultTask, sessionId, "test-plugin", "未结故障任务", clock.epochMillis());
+            clock.advanceMillis(50L);
+            sink.closeTaskArchive(faultTask, TaskState.FAILED, "MUTATION_UNRESOLVED", "待核对", clock.epochMillis());
+
+            clock.advanceMillis(100L);
+            TaskId normalOld = new TaskId("task-normal-old");
+            sink.openTaskArchive(normalOld, sessionId, "test-plugin", "普通旧任务", clock.epochMillis());
+            clock.advanceMillis(50L);
+            sink.closeTaskArchive(normalOld, TaskState.SUCCEEDED, "", "完成", clock.epochMillis());
+
+            clock.advanceMillis(100L);
+            TaskId normalNew = new TaskId("task-normal-new");
+            sink.openTaskArchive(normalNew, sessionId, "test-plugin", "普通新任务", clock.epochMillis());
+            clock.advanceMillis(50L);
+            sink.closeTaskArchive(normalNew, TaskState.SUCCEEDED, "", "完成", clock.epochMillis());
+
+            Assertions.assertTrue(sink.flush(3_000L));
+
+            Assertions.assertTrue(Files.exists(exportingDir), "Exporting archive must be protected");
+            Assertions.assertTrue(
+                Files.exists(Paths.get(sink.taskArchiveDirectoryPath(faultTask).get())),
+                "Unresolved-fault archive must be protected");
+            Assertions.assertFalse(
+                Files.exists(Paths.get(sink.taskArchiveDirectoryPath(normalOld).get())),
+                "Oldest unprotected completed task must be pruned when cap=1");
+            Assertions.assertTrue(
+                Files.exists(Paths.get(sink.taskArchiveDirectoryPath(normalNew).get())),
+                "Newest completed task must be retained");
+
+            sink.endArchiveExport(exportingDir);
+        }
+    }
+
+    private static final class FaultInjectingFileSystem implements DiagnosticsFileSystem {
+
+        private final DiagnosticsFileSystem delegate;
+        private final AtomicBoolean failWrites = new AtomicBoolean(false);
+
+        private FaultInjectingFileSystem(DiagnosticsFileSystem delegate) {
+            this.delegate = delegate;
+        }
+
+        void setFailWrites(boolean fail) {
+            failWrites.set(fail);
+        }
+
+        private void checkFail() throws IOException {
+            if (failWrites.get()) {
+                throw new IOException("Simulated disk full");
+            }
+        }
+
+        @Override
+        public void createDirectories(Path directory) throws IOException {
+            checkFail();
+            delegate.createDirectories(directory);
+        }
+
+        @Override
+        public OutputStream openAppend(Path file) throws IOException {
+            checkFail();
+            final OutputStream raw = delegate.openAppend(file);
+            return new OutputStream() {
+
+                @Override
+                public void write(int b) throws IOException {
+                    checkFail();
+                    raw.write(b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    checkFail();
+                    raw.write(b, off, len);
+                }
+
+                @Override
+                public void flush() throws IOException {
+                    checkFail();
+                    raw.flush();
+                }
+
+                @Override
+                public void close() throws IOException {
+                    raw.close();
+                }
+            };
+        }
+
+        @Override
+        public void writeBytes(Path file, byte[] content) throws IOException {
+            checkFail();
+            delegate.writeBytes(file, content);
+        }
+
+        @Override
+        public byte[] readBytes(Path file) throws IOException {
+            return delegate.readBytes(file);
+        }
+
+        @Override
+        public boolean exists(Path path) {
+            return delegate.exists(path);
+        }
+
+        @Override
+        public boolean isDirectory(Path path) {
+            return delegate.isDirectory(path);
+        }
+
+        @Override
+        public List<Path> listDirectories(Path parent) throws IOException {
+            return delegate.listDirectories(parent);
+        }
+
+        @Override
+        public long directorySizeBytes(Path directory) throws IOException {
+            return delegate.directorySizeBytes(directory);
+        }
+
+        @Override
+        public void deleteRecursively(Path directory) throws IOException {
+            checkFail();
+            delegate.deleteRecursively(directory);
+        }
+    }
+
+    private static final class BlockingFileSystem implements DiagnosticsFileSystem {
+
+        private final DiagnosticsFileSystem delegate;
+        private final CountDownLatch enteredLatch;
+        private final CountDownLatch releaseLatch;
+        private final AtomicBoolean blockNextWrite = new AtomicBoolean(false);
+
+        private BlockingFileSystem(
+            DiagnosticsFileSystem delegate,
+            CountDownLatch enteredLatch,
+            CountDownLatch releaseLatch) {
+            this.delegate = delegate;
+            this.enteredLatch = enteredLatch;
+            this.releaseLatch = releaseLatch;
+        }
+
+        void armBlockOnNextWrite() {
+            blockNextWrite.set(true);
+        }
+
+        private void maybeBlock() {
+            if (blockNextWrite.compareAndSet(true, false)) {
+                enteredLatch.countDown();
+                try {
+                    releaseLatch.await(5L, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        @Override
+        public void createDirectories(Path directory) throws IOException {
+            delegate.createDirectories(directory);
+        }
+
+        @Override
+        public OutputStream openAppend(Path file) throws IOException {
+            final OutputStream raw = delegate.openAppend(file);
+            return new OutputStream() {
+
+                @Override
+                public void write(int b) throws IOException {
+                    maybeBlock();
+                    raw.write(b);
+                }
+
+                @Override
+                public void write(byte[] b, int off, int len) throws IOException {
+                    maybeBlock();
+                    raw.write(b, off, len);
+                }
+
+                @Override
+                public void flush() throws IOException {
+                    maybeBlock();
+                    raw.flush();
+                }
+
+                @Override
+                public void close() throws IOException {
+                    raw.close();
+                }
+            };
+        }
+
+        @Override
+        public void writeBytes(Path file, byte[] content) throws IOException {
+            delegate.writeBytes(file, content);
+        }
+
+        @Override
+        public byte[] readBytes(Path file) throws IOException {
+            return delegate.readBytes(file);
+        }
+
+        @Override
+        public boolean exists(Path path) {
+            return delegate.exists(path);
+        }
+
+        @Override
+        public boolean isDirectory(Path path) {
+            return delegate.isDirectory(path);
+        }
+
+        @Override
+        public List<Path> listDirectories(Path parent) throws IOException {
+            return delegate.listDirectories(parent);
+        }
+
+        @Override
+        public long directorySizeBytes(Path directory) throws IOException {
+            return delegate.directorySizeBytes(directory);
+        }
+
+        @Override
+        public void deleteRecursively(Path directory) throws IOException {
+            delegate.deleteRecursively(directory);
+        }
+    }
+}

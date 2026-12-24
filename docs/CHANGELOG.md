@@ -32,6 +32,28 @@
 
 ## 更新记录
 
+## [2026-12-24] 实现 `platform-diagnostics` 两级异步黑匣子并通过 D01–D03 / U02 / B01 验证
+- **提交 / 分支**：`main` / 待提交
+- **涉及模块**：`platform-diagnostics`、`docs`（`CHANGELOG.md`）
+- **变更类型**：`功能实现`
+- **变更摘要**：
+  - **实现 `DiagnosticsSink` 与 `SessionLifecycleListener` 两级异步黑匣子**（`BlackBoxDiagnosticsSink`、`DiagnosticsWriteWorker`）：主线程仅做 O(1) 校验、节流判定与不可变入队，零同步写盘/压缩；后台单线程借助 `Gson 2.2.4`（兼容 MC 1.7.10 运行时）与 JDK `GZIPOutputStream` 异步落盘 `world-sessions/<时间>_<SessionId>/` 与 `sessions/<时间>_<TaskId>/` 时间线及压缩现场快照；已封存任务的迟到回执仅追加至当前世界会话日志并引用原 ID，不改写旧结论。
+  - **实现一页纸中文首因摘要**（`RootCauseAnalyzer`、`RootCauseBucket`、`SummaryMarkdownRenderer`）：沿关联事件锁定首个决定性故障并隔离后续关窗/收尾次生异常；覆盖 `[玩家环境/摆法问题]`、`[机器自身故障]`、`[外部管道或模组干扰]`、`[超出白名单边界]`、`[模组内部逻辑异常]`、`[待确认]` 六类归因（`MUTATION_UNRESOLVED` 严格归 `[待确认]`）。
+  - **实现节流复用、5 ms 软预算降级与分帧全区导出**（`SnapshotThrottleTracker`、`FieldSnapshotCaptureController`）：5 秒内同目标重复 `GATE_REJECT` 复用拓扑快照引用不爆队列；超 5 ms 软预算自动降级立即入队核心证据、外围拓扑跨帧分片补采并记录耗时（不误判系统失败）；支持可配置抓拍半径与玩家主动分帧全加载区块导出。
+  - **实现有界队列高水位、写盘故障熔断、崩溃残缺识别与滚动保护**（`FaultGapBuffer`、`ArchiveRetentionManager`、`NioDiagnosticsFileSystem`）：队列按条数/字节数设上限并预留尾部通道，高水位或写盘失败时独立告警、停止接纳新动作并记录缺失序号区间，**绝不阻塞急停**，恢复后补记缺口且不自动续跑旧任务；重启自动识别未正常封存的残缺归档并标 `INCOMPLETE` 且禁止续写；滚动保留（默认 20 任务 / 100 MB）严格保护活动、导出中与未结故障/残缺目录。
+  - **落实本地留存与隐私边界**（`PrivacySanitizer`）：目录名仅使用本地安全时间戳与清洗 ID；不采集凭据/令牌/玩家聊天内容，原始坐标原样保存在本地且零网络依赖。
+- **前置门禁链排查结论**：不适用（新建诊断模块实现，未修改门禁或运行时逻辑）。
+- **清理/删除的旧代码或死逻辑**：无。
+- **宪法与边界自检**：
+  - [x] 未修改锁定的 [ARCHITECTURE_RULES.md](ARCHITECTURE_RULES.md)，仅修改 `modules/platform-diagnostics/` 与 `docs/CHANGELOG.md`
+  - [x] `platform-diagnostics` 仅依赖 `platform-api-public` 与 `gson:2.2.4`，零游戏对象、零业务词、零 `static` 可变集合/定位器，通过 `B01` 字节码校验
+  - [x] 职责单一，关键高水位、软预算降级与写盘故障均通过 `DIAGNOSTICS_HEALTH` 与独立健康告警留痕且不阻塞急停
+- **验证结果**：
+  - **文档审查**：已按 `AGENTS.md` 顺序核对 `ARCHITECTURE_RULES.md`、`MODULE_MAP.md`、`modules/platform-diagnostics/README.md`、`specs/platform-diagnostics.md`、`docs/ACCEPTANCE.md`（D01–D03、U02）及 `platform-api-public` 契约。
+  - **编译与字节码测试（`B01` 通过）**：`GRADLE_USER_HOME=D:\Antigravity\cache\gradle .\gradlew.bat verifyModuleBoundaries :platform-diagnostics:test :app-bootstrap:test check --rerun-tasks` 全量通过（10 模块物理依赖边界与无环检查通过；`BlackBoxDiagnosticsSink.class` 为 Java 8 字节码 `major=52`；`ArchitectureBoundaryB01Test` 12/12 通过）。
+  - **模拟单测（`D01`–`D03`、`U02` 通过）**：`platform-diagnostics` 新增 JUnit 5 单测 **11/11 通过**（`DiagnosticsD01WorldAndSummaryTest` 3/3、`DiagnosticsD02SnapshotBudgetThrottleTest` 3/3、`DiagnosticsD03FaultCircuitAndCrashTest` 4/4、`DiagnosticsU02PrivacyAndLayoutTest` 1/1）；全仓库 JUnit 5 合计 33/33 通过（0 失败 / 0 错误 / 0 跳过）。
+  - **GTNH 2.9 实机结果**：未执行（按规范未打正式包、未部署）。
+
 ## [2026-12-24] 离线原型改为横向合成工作区，补充仓库和设备视图
 - **提交 / 分支**　`main` / 待提交
 - **涉及模块**　`docs`（`platform-ui` 与 `feature-crafting` 界面评审）
