@@ -1,0 +1,389 @@
+package com.gtnhflow.platform.perception.adapter;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Supplier;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockChest;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.multiplayer.WorldClient;
+import net.minecraft.init.Blocks;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.client.multiplayer.ChunkProviderClient;
+import net.minecraft.world.World;
+import net.minecraft.world.chunk.Chunk;
+
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
+import com.gtnhflow.platform.perception.PerceptionClock;
+import com.gtnhflow.platform.perception.PhysicalBlockInfo;
+import com.gtnhflow.platform.perception.WorldPerceptionService;
+import com.gtnhflow.platform.perception.WorldProbeAccess;
+
+import cpw.mods.fml.common.registry.GameData;
+
+/**
+ * Minecraft 1.7.10 client main-thread implementation of {@link WorldProbeAccess} composing all
+ * isolated optional mod adapters (WAILA, HoloInventory, FindIt, GT5U, AE2, StorageDrawers, JABBA).
+ *
+ * <p>Strictly main-thread only: NEVER forces chunk loading, NEVER merges normal chests with
+ * trapped chests, and gracefully isolates any missing or signature-mismatched optional mod
+ * (ARCHITECTURE_RULES.md §3.1 & §8.2).
+ */
+public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
+
+    private final Mc1710ItemKeyAdapter itemKeyAdapter;
+    private final WailaAdapter wailaAdapter;
+    private final HoloInventoryAdapter holoInventoryAdapter;
+    private final FindItAdapter findItAdapter;
+    private final Gt5uPerceptionAdapter gt5uAdapter;
+    private final StorageDrawersAndJabbaAdapter storageDrawersAndJabbaAdapter;
+    private final Ae2PerceptionAdapter ae2Adapter;
+
+    private final Map<String, Supplier<PerceptionAdapterStatus>> adapterStatuses = new LinkedHashMap<>();
+
+    public Mc1710WorldProbeAccess(PerceptionClock clock) {
+        this.itemKeyAdapter = new Mc1710ItemKeyAdapter();
+        this.wailaAdapter = new WailaAdapter();
+        this.holoInventoryAdapter = new HoloInventoryAdapter(itemKeyAdapter);
+        this.findItAdapter = new FindItAdapter(clock);
+        this.gt5uAdapter = new Gt5uPerceptionAdapter(itemKeyAdapter);
+        this.storageDrawersAndJabbaAdapter = new StorageDrawersAndJabbaAdapter(itemKeyAdapter);
+        this.ae2Adapter = new Ae2PerceptionAdapter();
+
+        registerStatus(wailaAdapter::status);
+        registerStatus(holoInventoryAdapter::status);
+        registerStatus(findItAdapter::status);
+        registerStatus(gt5uAdapter::status);
+        registerStatus(storageDrawersAndJabbaAdapter::drawersStatus);
+        registerStatus(storageDrawersAndJabbaAdapter::jabbaStatus);
+        registerStatus(ae2Adapter::status);
+    }
+
+    private void registerStatus(Supplier<PerceptionAdapterStatus> status) {
+        adapterStatuses.put(status.get().adapterId(), status);
+    }
+
+    public Mc1710ItemKeyAdapter itemKeyAdapter() {
+        return itemKeyAdapter;
+    }
+
+    public WailaAdapter wailaAdapter() {
+        return wailaAdapter;
+    }
+
+    public HoloInventoryAdapter holoInventoryAdapter() {
+        return holoInventoryAdapter;
+    }
+
+    public FindItAdapter findItAdapter() {
+        return findItAdapter;
+    }
+
+    public Gt5uPerceptionAdapter gt5uAdapter() {
+        return gt5uAdapter;
+    }
+
+    public StorageDrawersAndJabbaAdapter storageDrawersAndJabbaAdapter() {
+        return storageDrawersAndJabbaAdapter;
+    }
+
+    public Ae2PerceptionAdapter ae2Adapter() {
+        return ae2Adapter;
+    }
+
+    @Override
+    public Iterable<String> adapterIds() {
+        return java.util.Collections.unmodifiableSet(adapterStatuses.keySet());
+    }
+
+    private PerceptionAdapterStatus adapterStatus(String id) {
+        Supplier<PerceptionAdapterStatus> status = adapterStatuses.get(id);
+        return status == null ? null : status.get();
+    }
+
+    @Override
+    public Optional<BlockPos3> playerPosition() {
+        Minecraft mc = currentClient();
+        if (mc == null || mc.thePlayer == null) {
+            return Optional.empty();
+        }
+        EntityClientPlayerMP player = mc.thePlayer;
+        return Optional.of(
+            new BlockPos3(
+                (int) Math.floor(player.posX),
+                (int) Math.floor(player.boundingBox != null ? player.boundingBox.minY : player.posY),
+                (int) Math.floor(player.posZ)));
+    }
+
+    @Override
+    public Optional<BlockPos3> crosshairBlockPosition() {
+        Minecraft mc = currentClient();
+        if (mc == null || mc.objectMouseOver == null) {
+            return Optional.empty();
+        }
+        MovingObjectPosition mop = mc.objectMouseOver;
+        if (mop.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) {
+            return Optional.empty();
+        }
+        return Optional.of(new BlockPos3(mop.blockX, mop.blockY, mop.blockZ));
+    }
+
+    @Override
+    public boolean isChunkLoaded(DimensionId dimensionId, int blockX, int blockZ) {
+        return loaded(matchingClientWorld(dimensionId), blockX, blockZ);
+    }
+
+    // 1.7.10 ChunkProviderClient.chunkExists always returns true. Its provideChunk performs
+    // a map lookup only and returns a blank placeholder on a miss. Never call loadChunk.
+    static boolean loaded(World world, int x, int z) {
+        if (!(world instanceof WorldClient) || !(world.getChunkProvider() instanceof ChunkProviderClient)) {
+            return false;
+        }
+        Chunk chunk = world.getChunkProvider().provideChunk(x >> 4, z >> 4);
+        return chunk != null && chunk.isChunkLoaded && !chunk.isEmpty();
+    }
+
+    @Override
+    public BlockTopologyState classifyBlock(DimensionId dimensionId, BlockPos3 pos) {
+        Objects.requireNonNull(pos, "pos");
+        WorldClient world = matchingClientWorld(dimensionId);
+        if (!loaded(world, pos.x(), pos.z())) {
+            return BlockTopologyState.UNLOADED;
+        }
+        if (pos.y() < 0 || pos.y() > 255) {
+            return BlockTopologyState.AIR;
+        }
+        if (world.isAirBlock(pos.x(), pos.y(), pos.z())) {
+            return BlockTopologyState.AIR;
+        }
+        Block block = world.getBlock(pos.x(), pos.y(), pos.z());
+        if (block == null || block == Blocks.air) {
+            return BlockTopologyState.AIR;
+        }
+        TileEntity te = world.getTileEntity(pos.x(), pos.y(), pos.z());
+        if (te != null && !te.isInvalid()) {
+            return BlockTopologyState.INTERACTABLE;
+        }
+        AxisAlignedBB collision = block.getCollisionBoundingBoxFromPool(world, pos.x(), pos.y(), pos.z());
+        if (collision == null) {
+            return BlockTopologyState.PASSABLE_NON_AIR;
+        }
+        return BlockTopologyState.SOLID;
+    }
+
+    @Override
+    public Optional<PhysicalBlockInfo> inspectBlock(DimensionId dimensionId, BlockPos3 pos) {
+        Objects.requireNonNull(pos, "pos");
+        WorldClient world = matchingClientWorld(dimensionId);
+        if (!loaded(world, pos.x(), pos.z())) {
+            return Optional.empty();
+        }
+        if (pos.y() < 0 || pos.y() > 255 || world.isAirBlock(pos.x(), pos.y(), pos.z())) {
+            return Optional.empty();
+        }
+        Block block = world.getBlock(pos.x(), pos.y(), pos.z());
+        if (block == null || block == Blocks.air) {
+            return Optional.empty();
+        }
+        int meta = world.getBlockMetadata(pos.x(), pos.y(), pos.z());
+        String regName = GameData.getBlockRegistry().getNameForObject(block);
+        if (regName == null) {
+            regName = block.getUnlocalizedName();
+        }
+
+        TileEntity te = world.getTileEntity(pos.x(), pos.y(), pos.z());
+        String tileTypeId = (te != null && !te.isInvalid()) ? wailaAdapter.extractTileEntityRegistrationId(te) : "";
+        long instanceToken = computeInstanceToken(block, meta, te);
+        PhysicalBlockInfo.ContainerCategory category = classifyContainerCategory(block, te);
+        String provenAe2NetId = (category == PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL && te != null)
+            ? ae2Adapter.provenNetworkId(te).orElse(null)
+            : null;
+        boolean adjacentStorageBus = ae2Adapter.hasAdjacentStorageBus(world, pos);
+        BlockTopologyState topoState = classifyBlock(dimensionId, pos);
+
+        return Optional.of(
+            PhysicalBlockInfo.builder(pos)
+                .blockRegistryName(regName)
+                .blockMeta(meta)
+                .tileTypeId(tileTypeId)
+                .instanceToken(instanceToken)
+                .category(category)
+                .provenAe2NetworkId(provenAe2NetId)
+                .adjacentSharedNetworkBus(adjacentStorageBus)
+                .topologyState(topoState)
+                .build());
+    }
+
+    @Override
+    public boolean sendActiveWailaRequest(DimensionId dimensionId, BlockPos3 pos) {
+        WorldClient world = matchingClientWorld(dimensionId);
+        if (world == null) {
+            return false;
+        }
+        return wailaAdapter.sendTileEntityRequest(world, pos);
+    }
+
+    @Override
+    public boolean isAdapterAvailable(String adapterId) {
+        PerceptionAdapterStatus status = adapterStatus(adapterId);
+        return status != null && status.available();
+    }
+
+    @Override
+    public Optional<String> adapterUnavailableReason(String adapterId) {
+        PerceptionAdapterStatus status = adapterStatus(adapterId);
+        if (status == null) {
+            return Optional.of("Unknown adapter: " + adapterId);
+        }
+        return status.available() ? Optional.<String>empty() : Optional.of(status.reasonCode() + ": " + status.detail());
+    }
+
+    /**
+     * Synchronizes passive client-visible HoloInventory display cache and direct client-synced
+     * containers (GT digital chests/tanks, StorageDrawers, JABBA barrels) into
+     * {@link WorldPerceptionService} on the client main thread.
+     */
+    public void syncClientVisibleInventories(WorldPerceptionService perceptionService) {
+        Objects.requireNonNull(perceptionService, "perceptionService");
+        DimensionId dim = perceptionService.currentDimensionId();
+        WorldClient world = matchingClientWorld(dim);
+        if (world == null) {
+            return;
+        }
+
+        // 1. Ingest HoloInventory display-only cache (always slotOrderTrusted = false).
+        if (holoInventoryAdapter.isAvailable()) {
+            List<HoloInventoryAdapter.HoloEntry> entries = holoInventoryAdapter.readDimensionDisplayCache(dim);
+            for (HoloInventoryAdapter.HoloEntry entry : entries) {
+                if (isChunkLoaded(dim, entry.position().x(), entry.position().z())) {
+                    perceptionService.ingestHoloInventoryCache(
+                        dim,
+                        entry.position(),
+                        entry.itemSlots(),
+                        entry.fluidSlots());
+                }
+            }
+        }
+
+        // 2. Ingest direct client-synced containers from loaded TileEntities (never loads chunks).
+        @SuppressWarnings("unchecked")
+        List<Object> loadedTiles = world.loadedTileEntityList;
+        if (loadedTiles == null) {
+            return;
+        }
+        for (int i = 0; i < loadedTiles.size(); i++) {
+            Object raw = loadedTiles.get(i);
+            if (!(raw instanceof TileEntity)) {
+                continue;
+            }
+            TileEntity te = (TileEntity) raw;
+            if (te.isInvalid()) {
+                continue;
+            }
+            BlockPos3 pos = new BlockPos3(te.xCoord, te.yCoord, te.zCoord);
+            if (!isChunkLoaded(dim, pos.x(), pos.z())) {
+                continue;
+            }
+
+            Optional<Gt5uPerceptionAdapter.DirectStorageRead> gtDirect = gt5uAdapter.readDirectStorage(te);
+            if (gtDirect.isPresent()) {
+                perceptionService.ingestClientWorldInventory(
+                    dim,
+                    pos,
+                    null,
+                    gtDirect.get().itemSlots(),
+                    gtDirect.get().fluidSlots());
+                continue;
+            }
+
+            Optional<List<SlotSnapshot>> drawerOrBarrel = storageDrawersAndJabbaAdapter.readDirectSlots(te);
+            if (drawerOrBarrel.isPresent()) {
+                perceptionService.ingestClientWorldInventory(
+                    dim,
+                    pos,
+                    null,
+                    drawerOrBarrel.get(),
+                    java.util.Collections.<FluidSlotSnapshot>emptyList());
+                continue;
+            }
+
+            Map<Integer, List<SlotSnapshot>> coverChests = gt5uAdapter.readItemHolderCovers(te);
+            for (Map.Entry<Integer, List<SlotSnapshot>> coverEntry : coverChests.entrySet()) {
+                perceptionService.ingestClientWorldInventory(
+                    dim,
+                    pos,
+                    "gt_cover_side_" + coverEntry.getKey(),
+                    coverEntry.getValue(),
+                    java.util.Collections.<FluidSlotSnapshot>emptyList());
+            }
+        }
+    }
+
+    private PhysicalBlockInfo.ContainerCategory classifyContainerCategory(Block block, TileEntity te) {
+        if (block instanceof BlockChest) {
+            // Strict separation: BlockChest.field_149956_a == 1 is trapped chest, 0 is normal chest.
+            int chestType = ((BlockChest) block).field_149956_a;
+            if (block == Blocks.trapped_chest || chestType == 1) {
+                return PhysicalBlockInfo.ContainerCategory.TRAPPED_CHEST;
+            }
+            return PhysicalBlockInfo.ContainerCategory.NORMAL_CHEST;
+        }
+        if (te == null || te.isInvalid()) {
+            return PhysicalBlockInfo.ContainerCategory.NONE;
+        }
+        if (ae2Adapter.isTerminalHost(te)) {
+            return PhysicalBlockInfo.ContainerCategory.AE2_TERMINAL;
+        }
+        Optional<PhysicalBlockInfo.ContainerCategory> gtCategory = gt5uAdapter.classifyTileEntity(te);
+        if (gtCategory.isPresent()) {
+            return gtCategory.get();
+        }
+        if (storageDrawersAndJabbaAdapter.isDirectStorageTile(te)) {
+            return PhysicalBlockInfo.ContainerCategory.DIRECT_STORAGE;
+        }
+        if (te instanceof IInventory) {
+            return PhysicalBlockInfo.ContainerCategory.OTHER_CONTAINER;
+        }
+        return PhysicalBlockInfo.ContainerCategory.NONE;
+    }
+
+    private static long computeInstanceToken(Block block, int meta, TileEntity te) {
+        long blockHash = (((long) System.identityHashCode(block)) << 32) ^ (meta & 0xFFFFL);
+        if (te != null && !te.isInvalid()) {
+            return blockHash ^ (((long) System.identityHashCode(te)) * 0x9E3779B97F4A7C15L);
+        }
+        return blockHash;
+    }
+
+    private final Thread clientThread = Thread.currentThread();
+
+    private Minecraft currentClient() {
+        if (Thread.currentThread() != clientThread) {
+            throw new IllegalStateException("World access requires the client thread");
+        }
+        return Minecraft.getMinecraft();
+    }
+
+    private WorldClient matchingClientWorld(DimensionId dimensionId) {
+        if (dimensionId == null) {
+            return null;
+        }
+        Minecraft mc = currentClient();
+        if (mc == null || mc.theWorld == null || mc.theWorld.provider == null) {
+            return null;
+        }
+        return mc.theWorld.provider.dimensionId == dimensionId.value() ? mc.theWorld : null;
+    }
+}

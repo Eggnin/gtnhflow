@@ -1,0 +1,423 @@
+package com.gtnhflow.platform.perception;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+import com.gtnhflow.api.internal.hook.TelemetryHookDecision;
+import com.gtnhflow.api.internal.hook.TelemetryPacketHook;
+import com.gtnhflow.api.internal.hook.TelemetryPacketPayload;
+import com.gtnhflow.api.internal.permit.ActionPermit;
+import com.gtnhflow.api.internal.probe.ActiveProbePort;
+import com.gtnhflow.api.internal.probe.ProbeCompletionListener;
+import com.gtnhflow.api.internal.probe.ProbeDispatchResult;
+import com.gtnhflow.api.internal.probe.ProbeQuotaDecision;
+import com.gtnhflow.api.publicapi.action.AccessCapability;
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.WorldKey;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.model.TelemetrySource;
+import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
+import com.gtnhflow.api.publicapi.perception.SparseTopologySnapshot;
+import com.gtnhflow.api.publicapi.perception.SpatialAccessDecision;
+import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
+import com.gtnhflow.api.publicapi.perception.WorldPerception;
+import com.gtnhflow.api.publicapi.service.ConfigScope;
+import com.gtnhflow.api.publicapi.service.ConfigService;
+import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
+import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
+
+/**
+ * Production facade for {@code platform-perception} implementing {@link WorldPerception},
+ * {@link ActiveProbePort}, {@link TelemetryPacketHook}, and {@link SessionLifecycleListener}.
+ *
+ * <p>Coordinates tiered evidence caching, physical container canonicalization (double chests,
+ * trapped chests, AE2 networks), single-flight serial WAILA probing, loaded-chunk sparse topology,
+ * and deny-wins / default-deny granular spatial authorization.
+ */
+public final class WorldPerceptionService
+    implements WorldPerception, ActiveProbePort, TelemetryPacketHook, SessionLifecycleListener {
+
+    private final PerceptionConfig config;
+    private final PerceptionClock clock;
+    private final WorldProbeAccess worldAccess;
+    private final ConfigService configService;
+    private final DiagnosticsSink diagnosticsSink;
+
+    private final PhysicalContainerResolver containerResolver;
+    private final EvidenceTierStore evidenceStore;
+    private final WailaActiveProbeController probeController;
+    private final SparseTopologyCache topologyCache;
+    private final SpatialAccessEvaluator spatialAccessEvaluator;
+
+    private SpatialAccessPolicy activeSpatialPolicy = SpatialAccessPolicy.empty();
+    private final java.util.Set<String> reportedAdapters = new java.util.HashSet<String>();
+    private long eventSequence;
+
+    public WorldPerceptionService(
+        PerceptionConfig config,
+        PerceptionClock clock,
+        WorldProbeAccess worldAccess,
+        ConfigService configService,
+        DiagnosticsSink diagnosticsSink) {
+        this.config = Objects.requireNonNull(config, "config");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.worldAccess = Objects.requireNonNull(worldAccess, "worldAccess");
+        this.configService = configService;
+        this.diagnosticsSink = diagnosticsSink;
+
+        this.containerResolver = new PhysicalContainerResolver(worldAccess);
+        this.evidenceStore = new EvidenceTierStore(clock, worldAccess, containerResolver);
+        this.probeController = new WailaActiveProbeController(
+            config,
+            clock,
+            worldAccess,
+            evidenceStore,
+            diagnosticsSink);
+        this.topologyCache = new SparseTopologyCache(config, clock, worldAccess);
+        this.spatialAccessEvaluator = new SpatialAccessEvaluator(containerResolver);
+    }
+
+    // -------------------------------------------------------------------------
+    //  SessionLifecycleListener
+    // -------------------------------------------------------------------------
+
+    @Override
+    public void onSessionStarted(SessionId sessionId, DimensionId dimensionId, long epochMillis) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(dimensionId, "dimensionId");
+        invalidateForSessionChange(sessionId, dimensionId);
+    }
+
+    @Override
+    public void onSessionInvalidated(SessionId previousSessionId, String reason, long epochMillis) {
+        if (Objects.equals(previousSessionId, currentSessionId())) {
+            invalidateForSessionChange(null, null);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    //  WorldPerception (Read-only Public Contract)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public SessionId currentSessionId() {
+        return evidenceStore.currentSessionId();
+    }
+
+    @Override
+    public DimensionId currentDimensionId() {
+        return evidenceStore.currentDimensionId();
+    }
+
+    @Override
+    public Optional<BlockPos3> playerPosition() {
+        return worldAccess.playerPosition();
+    }
+
+    @Override
+    public Optional<TargetRef> resolveTarget(DimensionId dimensionId, BlockPos3 position, String endpointId) {
+        return evidenceStore.resolveTarget(dimensionId, position, endpointId);
+    }
+
+    @Override
+    public Optional<ResourceKey> canonicalResourceKey(DimensionId dimensionId, BlockPos3 position) {
+        return evidenceStore.canonicalResourceKey(dimensionId, position);
+    }
+
+    @Override
+    public Optional<TargetTelemetrySnapshot> latestTelemetry(TargetRef targetRef) {
+        return evidenceStore.latestTelemetry(targetRef);
+    }
+
+    @Override
+    public Optional<ContainerInventorySnapshot> latestInventory(
+        TargetRef targetRef,
+        TelemetrySource minimumTrustSource) {
+        return evidenceStore.latestInventory(targetRef, minimumTrustSource);
+    }
+
+    @Override
+    public List<ContainerInventorySnapshot> knownInventories(DimensionId dimensionId) {
+        return evidenceStore.knownInventories(dimensionId);
+    }
+
+    @Override
+    public Optional<SparseTopologySnapshot> latestTopology(DimensionId dimensionId, BlockPos3 center, int radius) {
+        if (currentSessionId() == null || !currentDimensionId().equals(dimensionId)) {
+            return Optional.empty();
+        }
+        Optional<SparseTopologySnapshot> snapshotOpt =
+            topologyCache.latestTopology(currentSessionId(), dimensionId, center, radius);
+        if (snapshotOpt.isPresent() && snapshotOpt.get().degradedPartial()
+            && snapshotOpt.get().stamp().clientTick() == clock.clientTick()) {
+            Map<String, String> details = new LinkedHashMap<String, String>();
+            details.put("center", center.toString());
+            details.put("radius", String.valueOf(radius));
+            details.put("budgetNanos", String.valueOf(config.topologySoftBudgetNanos()));
+            recordPerceptionEvent(
+                DiagSeverity.WARN,
+                "TOPOLOGY_SOFT_BUDGET_DEGRADED",
+                "拓扑采样超过软预算，仅发布已确认范围，后续帧继续采集",
+                details);
+        }
+        return snapshotOpt;
+    }
+
+    @Override
+    public SpatialAccessDecision evaluateSpatialAccess(TargetRef targetRef, AccessCapability capability) {
+        if (!targetRef.sessionId().equals(currentSessionId()) || !targetRef.dimensionId().equals(currentDimensionId())) {
+            return new SpatialAccessDecision(capability, false, "SESSION_STALE", "session");
+        }
+        return spatialAccessEvaluator.evaluate(activeSpatialPolicy, targetRef, capability);
+    }
+
+    @Override
+    public boolean isAdapterAvailable(String adapterId) {
+        if (adapterId == null || adapterId.trim().isEmpty()) {
+            return false;
+        }
+        return worldAccess.isAdapterAvailable(adapterId.trim());
+    }
+
+    // -------------------------------------------------------------------------
+    //  ActiveProbePort & TelemetryPacketHook
+    // -------------------------------------------------------------------------
+
+    @Override
+    public void setCompletionListener(ProbeCompletionListener listener) {
+        probeController.setCompletionListener(listener);
+    }
+
+    @Override
+    public ProbeQuotaDecision evaluateProbeQuota(TargetRef targetRef, long nowMonotonicNanos) {
+        return probeController.evaluateProbeQuota(targetRef, nowMonotonicNanos);
+    }
+
+    @Override
+    public ProbeDispatchResult dispatchProbe(ActionPermit permit) {
+        return probeController.dispatchProbe(permit);
+    }
+
+    @Override
+    public void onClientTick(long nowMonotonicNanos) {
+        probeController.onClientTick(nowMonotonicNanos);
+        if (currentSessionId() != null) {
+            for (String id : worldAccess.adapterIds()) {
+                if (!worldAccess.isAdapterAvailable(id) && reportedAdapters.add(id)) {
+                    reportAdapterDegradation(id, "ADAPTER_UNAVAILABLE",
+                        worldAccess.adapterUnavailableReason(id).orElse("适配器不可用"));
+                }
+            }
+        }
+    }
+
+    @Override
+    public void invalidateForSessionChange(SessionId newSessionId, DimensionId newDimensionId) {
+        // Both the runtime probe port and the lifecycle listener may report the same transition.
+        if (Objects.equals(currentSessionId(), newSessionId) && Objects.equals(currentDimensionId(), newDimensionId)) {
+            return;
+        }
+        reportedAdapters.clear();
+        // A SessionId carries no world profile. Wait for the new profile's explicit binding.
+        activeSpatialPolicy = SpatialAccessPolicy.empty();
+        if (newSessionId != null && newDimensionId != null) {
+            evidenceStore.onSessionStarted(newSessionId, newDimensionId);
+        } else {
+            evidenceStore.onSessionInvalidated(currentSessionId());
+        }
+        topologyCache.invalidateForSessionChange();
+        probeController.invalidateForSessionChange(newSessionId, newDimensionId);
+    }
+
+    @Override
+    public TelemetryHookDecision onTelemetryPacketReceived(TelemetryPacketPayload payload) {
+        return probeController.onTelemetryPacketReceived(payload);
+    }
+
+    // -------------------------------------------------------------------------
+    //  Main-Thread Ingestion, Policy & World Mutation Entry Points
+    // -------------------------------------------------------------------------
+
+    public void setSpatialAccessPolicy(SpatialAccessPolicy policy) {
+        this.activeSpatialPolicy = policy == null ? SpatialAccessPolicy.empty() : policy;
+        if (this.activeSpatialPolicy.isParseDegradedFailClosed()) {
+            Map<String, String> details = new LinkedHashMap<String, String>();
+            details.put("error", this.activeSpatialPolicy.policyErrorDetail());
+            recordPerceptionEvent(
+                DiagSeverity.WARN,
+                "SPATIAL_POLICY_PARSE_ERROR",
+                "空间权限配置无效，已拒绝访问",
+                details);
+        }
+    }
+
+    public void reloadSpatialPolicyFromConfig(WorldKey worldKey) {
+        if (configService == null || worldKey == null || currentSessionId() == null) {
+            this.activeSpatialPolicy = SpatialAccessPolicy.empty();
+            return;
+        }
+        try {
+            ConfigSnapshot snapshot = configService.read(
+                ConfigScope.WORLD_PROFILE,
+                worldKey,
+                SpatialAccessPolicyCodec.CONFIG_NAMESPACE);
+            if (snapshot == null || snapshot.scope() != ConfigScope.WORLD_PROFILE
+                || !worldKey.equals(snapshot.worldKey().orElse(null))
+                || !SpatialAccessPolicyCodec.CONFIG_NAMESPACE.equals(snapshot.namespace())
+                || snapshot.formatVersion() != configService.currentFormatVersion(SpatialAccessPolicyCodec.CONFIG_NAMESPACE)) {
+                setSpatialAccessPolicy(SpatialAccessPolicy.failClosed("世界档案或配置格式不匹配"));
+                return;
+            }
+            setSpatialAccessPolicy(SpatialAccessPolicyCodec.decode(snapshot));
+        } catch (RuntimeException ex) {
+            setSpatialAccessPolicy(
+                SpatialAccessPolicy.failClosed(
+                    ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()));
+        }
+    }
+
+    public void ingestFindItHints(DimensionId dimensionId, ItemKey queriedItem, List<BlockPos3> candidatePositions) {
+        evidenceStore.recordFindItHints(dimensionId, queriedItem, candidatePositions, clock.monotonicNanos());
+    }
+
+    public List<FindItHintRecord> findItHintsFor(DimensionId dimensionId, ItemKey queriedItem) {
+        return evidenceStore.findItHintsFor(dimensionId, queriedItem);
+    }
+
+    public Optional<ContainerInventorySnapshot> ingestHoloInventoryCache(
+        DimensionId dimensionId,
+        BlockPos3 position,
+        List<SlotSnapshot> itemSlots,
+        List<FluidSlotSnapshot> fluidSlots) {
+        return evidenceStore.recordHoloInventoryCache(
+            dimensionId,
+            position,
+            itemSlots,
+            fluidSlots,
+            clock.monotonicNanos());
+    }
+
+    public Optional<ContainerInventorySnapshot> ingestClientWorldInventory(
+        DimensionId dimensionId,
+        BlockPos3 position,
+        String endpointId,
+        List<SlotSnapshot> itemSlots,
+        List<FluidSlotSnapshot> fluidSlots) {
+        return evidenceStore.recordClientWorldInventory(
+            dimensionId,
+            position,
+            endpointId,
+            itemSlots,
+            fluidSlots,
+            clock.monotonicNanos());
+    }
+
+    public Optional<ContainerInventorySnapshot> ingestAuthoritativeContainerSync(
+        TargetRef targetRef,
+        List<SlotSnapshot> itemSlots,
+        List<FluidSlotSnapshot> fluidSlots) {
+        return evidenceStore.recordAuthoritativeContainerSync(
+            targetRef,
+            itemSlots,
+            fluidSlots,
+            clock.monotonicNanos());
+    }
+
+    /** Call on the client thread on close, replacement or loss of window ownership. */
+    public void notifyWindowInvalidated() {
+        evidenceStore.invalidateContainerSync();
+    }
+
+    public void ingestClientWorldTelemetry(TargetTelemetrySnapshot snapshot) {
+        evidenceStore.recordClientWorldTelemetry(snapshot);
+    }
+
+    public ConservativeStockSummary summarizeConservativeStock(
+        DimensionId dimensionId,
+        TelemetrySource minimumTrustSource,
+        long maxFreshnessMs) {
+        return evidenceStore.summarizeConservativeStock(
+            dimensionId,
+            minimumTrustSource,
+            maxFreshnessMs,
+            clock.monotonicNanos());
+    }
+
+    public void notifyBlockChanged(DimensionId dimensionId, BlockPos3 position) {
+        evidenceStore.invalidatePosition(dimensionId, position);
+        topologyCache.invalidateOnWorldMutation();
+    }
+
+    public void notifyChunkUnloaded(DimensionId dimensionId, int chunkX, int chunkZ) {
+        evidenceStore.invalidateChunk(dimensionId, chunkX, chunkZ);
+        topologyCache.invalidateOnWorldMutation();
+    }
+
+    public boolean hasInFlightProbe() {
+        return probeController.hasInFlightProbe();
+    }
+
+    public boolean isInProbeDiscardWindow() {
+        return probeController.isInDiscardWindow(clock.monotonicNanos());
+    }
+
+    public void reportAdapterDegradation(String adapterId, String reasonCode, String detail) {
+        Map<String, String> details = new LinkedHashMap<String, String>();
+        details.put("adapterId", adapterId == null ? "" : adapterId);
+        details.put("detail", detail == null ? "" : detail);
+        recordPerceptionEvent(
+            DiagSeverity.WARN,
+            reasonCode == null || reasonCode.trim().isEmpty() ? "ADAPTER_UNAVAILABLE" : reasonCode,
+            "已停用不可用的感知适配器 " + adapterId,
+            details);
+    }
+
+    private void recordPerceptionEvent(
+        DiagSeverity severity,
+        String reasonCode,
+        String message,
+        Map<String, String> details) {
+        if (diagnosticsSink == null) {
+            return;
+        }
+        try {
+            long seq = ++eventSequence;
+            DiagnosticsEvent.Builder builder = DiagnosticsEvent.builder(
+                "perception-svc-" + seq,
+                "platform-perception",
+                DiagCategory.PERCEPTION_EVENT,
+                severity)
+                .sequenceNumber(seq)
+                .epochMillis(clock.epochMillis())
+                .monotonicNanos(clock.monotonicNanos())
+                .clientTick(clock.clientTick())
+                .reasonCode(reasonCode)
+                .message(message)
+                .details(details);
+            SessionId sessionId = currentSessionId();
+            DimensionId dimensionId = currentDimensionId();
+            if (sessionId != null) {
+                builder.sessionId(sessionId);
+            }
+            if (dimensionId != null) {
+                builder.dimensionId(dimensionId);
+            }
+            diagnosticsSink.record(builder.build());
+        } catch (RuntimeException ignored) {
+            // Diagnostics failure must never destabilize perception.
+        }
+    }
+}
