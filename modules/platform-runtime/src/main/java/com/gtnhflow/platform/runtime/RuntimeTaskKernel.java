@@ -463,8 +463,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     }
 
     /**
-     * Automatically clears an unresolved restriction when verified by trusted open-window
-     * {@code CONTAINER_SYNC} evidence (specs/platform-core.md §4, R02).
+     * Records the attempted reconciliation. A snapshot alone cannot establish the action outcome.
      */
     public boolean reconcileRestrictionWithTrustedSync(
         ResourceKey resourceKey,
@@ -473,24 +472,23 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         Objects.requireNonNull(syncSnapshot, "syncSnapshot");
         WorldKey worldKey = sessionManager.currentWorldKey().orElse(null);
         SessionId activeSession = sessionManager.currentSessionId().orElse(null);
-        Optional<UnresolvedRestriction> cleared = restrictionRegistry.clearWithTrustedSync(
-            worldKey,
-            activeSession,
-            resourceKey,
-            syncSnapshot);
-        if (!cleared.isPresent()) {
-            return false;
-        }
+        Optional<UnresolvedRestriction> pending = restrictionRegistry.getRestriction(worldKey, resourceKey);
+        UnresolvedRestrictionRegistry.SyncRejection rejection =
+            restrictionRegistry.syncRejection(pending, activeSession, syncSnapshot);
         Map<String, String> details = new LinkedHashMap<String, String>();
-        details.put("resourceKey", cleared.get().resourceKey().toString());
+        details.put("resourceKey", resourceKey.toString());
+        details.put("syncTarget", syncSnapshot.targetRef().toString());
         details.put("telemetrySource", syncSnapshot.stamp().telemetrySource().name());
+        details.put("capturedAtNanos", Long.toString(syncSnapshot.stamp().capturedAtMonotonicNanos()));
+        details.put("itemSlotCount", Integer.toString(syncSnapshot.itemSlots().size()));
+        pending.ifPresent(restriction -> details.put("originActionId", restriction.actionId().value()));
         recordGlobalEventWithDetails(
             DiagCategory.TASK_LIFECYCLE,
-            DiagSeverity.INFO,
-            "RESTRICTION_CLEARED_BY_SYNC",
-            "Unresolved restriction automatically cleared via trusted CONTAINER_SYNC",
+            DiagSeverity.WARN,
+            "RESTRICTION_SYNC_" + rejection.name(),
+            "拒绝自动解除未决限制：" + rejection.message,
             details);
-        return true;
+        return false;
     }
 
     @Override

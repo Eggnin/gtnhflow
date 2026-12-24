@@ -41,6 +41,7 @@ import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
+import com.gtnhflow.api.publicapi.model.ItemKey;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
@@ -300,8 +301,17 @@ final class RuntimeLifecycleAcceptanceTest {
                 EvidenceRequirement.NONE, null, null, 0L))));
         h.runtime.onClientTick();
         Assertions.assertEquals(permitsBeforeB + 2, h.motor.executedPermits.size());
+    }
 
-        // Clear via trusted CONTAINER_SYNC evidence (auto-reconcile path).
+    @Test
+    void r02InventorySnapshotsCannotProveTheOutcomeOfAnUnknownClick() {
+        RuntimeTestHarness h = new RuntimeTestHarness();
+        ResourceKey resB = new ResourceKey("container", RuntimeTestHarness.OVERWORLD, "20,64,20");
+        BlockPos3 pos = new BlockPos3(20, 64, 20);
+        TargetRef targetB = h.registerTarget(pos, 1L, resB);
+        SlotSnapshot occupied = SlotSnapshot.occupied(0, new ItemKey("test:item", 0), 8L);
+        ContainerInventorySnapshot before = inventorySync(h, targetB, 1L, occupied);
+        h.clock.advanceMs(50);
         h.motor.immediateAtomicState = ActionOutcomeState.UNKNOWN;
         TaskId tSyncUnknown = new TaskId("t-sync-unknown");
         h.runtime.taskKernel().submitTask(singleActionTask(tSyncUnknown, view ->
@@ -320,18 +330,61 @@ final class RuntimeLifecycleAcceptanceTest {
             false,
             Collections.<SlotSnapshot>emptyList(),
             Collections.<FluidSlotSnapshot>emptyList());
-        Assertions.assertFalse(h.runtime.runtimeTaskKernel().reconcileRestrictionWithTrustedSync(resB, holoSnap));
+        h.clock.advanceMs(50);
+        TargetRef replacement = new TargetRef(h.activeSession, RuntimeTestHarness.OVERWORLD, pos, null, 2L, resB);
+        TargetRef old = new TargetRef(new SessionId("previous"), RuntimeTestHarness.OVERWORLD, pos, null, 1L, resB);
+        ResourceKey other = new ResourceKey("container", RuntimeTestHarness.OVERWORLD, "21,64,20");
+        TargetRef adjacent = h.registerTarget(new BlockPos3(21, 64, 20), 1L, other);
+        ContainerInventorySnapshot fresh = inventorySync(h, targetB, 4L, occupied);
+        ContainerInventorySnapshot unordered = new ContainerInventorySnapshot(
+            targetB, fresh.stamp(), false, fresh.itemSlots(), fresh.fluidSlots());
+        UnresolvedRestriction original = h.runtime.taskKernel().unresolvedRestrictions().get(0);
+        assertSyncRejected(h, resB, holoSnap, "UNTRUSTED_SOURCE");
+        assertSyncRejected(h, resB, unordered, "UNTRUSTED_SLOT_ORDER");
+        assertSyncRejected(h, resB, inventorySync(h, targetB, 2L), "EMPTY_SNAPSHOT");
+        assertSyncRejected(h, resB, before, "STALE_SNAPSHOT");
+        assertSyncRejected(h, resB, inventorySync(h, old, 3L, occupied), "SESSION_MISMATCH");
+        assertSyncRejected(h, resB, inventorySync(h, adjacent, 3L, occupied), "RESOURCE_MISMATCH");
+        assertSyncRejected(h, resB, inventorySync(h, replacement, 3L, occupied), "MISSING_EFFECT_PROOF");
+        assertSyncRejected(h, resB, fresh, "MISSING_EFFECT_PROOF");
+        assertSyncRejected(h, resB, inventorySync(h, targetB, 5L, SlotSnapshot.empty(0)), "MISSING_EFFECT_PROOF");
+        Assertions.assertEquals(Collections.singletonList(original), h.runtime.taskKernel().unresolvedRestrictions());
 
-        // Trusted CONTAINER_SYNC clears restriction automatically.
-        ContainerInventorySnapshot syncSnap = new ContainerInventorySnapshot(
-            targetB,
-            new SnapshotStamp(h.activeSession, RuntimeTestHarness.OVERWORLD, TelemetrySource.CONTAINER_SYNC,
-                h.clock.monotonicNanos(), h.clock.clientTick(), 2L),
-            true,
-            Collections.<SlotSnapshot>emptyList(),
-            Collections.<FluidSlotSnapshot>emptyList());
-        Assertions.assertTrue(h.runtime.runtimeTaskKernel().reconcileRestrictionWithTrustedSync(resB, syncSnap));
+        TaskId blocked = new TaskId("blocked-after-sync");
+        h.runtime.taskKernel().submitTask(singleActionTask(blocked, view ->
+            Optional.of(RuntimeTestHarness.atomicRequest(
+                "blocked-click", blocked, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                ActionKind.CONTAINER_CLICK, targetB, AccessCapability.EXTRACT, null,
+                EvidenceRequirement.NONE, null, null, 0L))));
+        h.runtime.onClientTick();
+        GateDecision decision = h.runtime.runtimeTaskKernel().lastGateDecision(blocked).get();
+        Assertions.assertEquals(GateId.G03, decision.decidedAtGate());
+        Assertions.assertEquals("UNRESOLVED_EFFECT", decision.reason().get().reasonCode());
+        Assertions.assertEquals(1, h.motor.executedPermits.size());
+        Assertions.assertFalse(h.runtime.taskKernel().reconcileAndClearRestriction(resB, " "));
+        Assertions.assertTrue(h.runtime.taskKernel().reconcileAndClearRestriction(resB, "player checked"));
         Assertions.assertTrue(h.runtime.taskKernel().unresolvedRestrictions().isEmpty());
+        assertSyncRejected(h, resB, fresh, "NO_RESTRICTION");
+    }
+
+    private static void assertSyncRejected(
+        RuntimeTestHarness h, ResourceKey key, ContainerInventorySnapshot snapshot, String reason) {
+        h.diagnostics.clearEvents();
+        Assertions.assertFalse(h.runtime.runtimeTaskKernel().reconcileRestrictionWithTrustedSync(key, snapshot));
+        Assertions.assertEquals(1, h.diagnostics.events.size());
+        Assertions.assertEquals("RESTRICTION_SYNC_" + reason, h.diagnostics.events.get(0).reasonCode());
+        Assertions.assertTrue(h.diagnostics.events.get(0).message().startsWith("拒绝自动解除未决限制"));
+        Assertions.assertEquals("NO_RESTRICTION".equals(reason) ? null : "act-sync-unk",
+            h.diagnostics.events.get(0).details().get("originActionId"));
+    }
+
+    private static ContainerInventorySnapshot inventorySync(
+        RuntimeTestHarness h, TargetRef target, long version, SlotSnapshot... slots) {
+        return new ContainerInventorySnapshot(
+            target,
+            new SnapshotStamp(h.activeSession, RuntimeTestHarness.OVERWORLD, TelemetrySource.CONTAINER_SYNC,
+                h.clock.monotonicNanos(), h.clock.clientTick(), version),
+            true, Arrays.asList(slots), Collections.<FluidSlotSnapshot>emptyList());
     }
 
     @Test

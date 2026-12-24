@@ -113,35 +113,50 @@ public final class UnresolvedRestrictionRegistry {
         return Optional.ofNullable(removed);
     }
 
-    /**
-     * Automatically clears a restriction only when presented with trusted open-window sync evidence
-     * matching the active session, dimension, and canonical resource key (specs/platform-core.md §4).
-     */
-    public Optional<UnresolvedRestriction> clearWithTrustedSync(
-        WorldKey worldKey,
-        SessionId activeSessionId,
-        ResourceKey resourceKey,
-        ContainerInventorySnapshot syncSnapshot) {
-        Objects.requireNonNull(resourceKey, "resourceKey");
-        Objects.requireNonNull(syncSnapshot, "syncSnapshot");
-        if (activeSessionId == null) {
-            return Optional.empty();
+    enum SyncRejection {
+        NO_RESTRICTION("该资源没有待核对的操作"),
+        SESSION_MISMATCH("快照或目标不属于当前会话"),
+        RESOURCE_MISMATCH("快照的资源或维度与待核对资源不符"),
+        UNTRUSTED_SOURCE("证据并非容器同步记录"),
+        UNTRUSTED_SLOT_ORDER("无法确认同步槽位顺序"),
+        EMPTY_SNAPSHOT("同步记录没有槽位数据"),
+        STALE_SNAPSHOT("采样时间未晚于未决限制的建立时间"),
+        MISSING_EFFECT_PROOF("缺少开窗轮次及动作后槽位和光标的预期与实测对照，请玩家核对现场");
+
+        final String message;
+
+        SyncRejection(String message) {
+            this.message = message;
         }
-        if (syncSnapshot.stamp().telemetrySource() != TelemetrySource.CONTAINER_SYNC) {
-            return Optional.empty();
+    }
+
+    SyncRejection syncRejection(
+        Optional<UnresolvedRestriction> restriction, SessionId activeSessionId, ContainerInventorySnapshot sync) {
+        if (!restriction.isPresent()) {
+            return SyncRejection.NO_RESTRICTION;
         }
-        if (!syncSnapshot.slotOrderTrusted()) {
-            return Optional.empty();
+        if (!sync.stamp().sessionId().equals(activeSessionId) || !sync.targetRef().sessionId().equals(activeSessionId)) {
+            return SyncRejection.SESSION_MISMATCH;
         }
-        if (!syncSnapshot.stamp().sessionId().equals(activeSessionId)) {
-            return Optional.empty();
+        UnresolvedRestriction pending = restriction.get();
+        if (!pending.resourceKey().equals(lockManager.canonicalize(sync.targetRef().resourceKey()))
+            || !pending.dimensionId().equals(sync.stamp().dimensionId())
+            || !pending.dimensionId().equals(sync.targetRef().dimensionId())) {
+            return SyncRejection.RESOURCE_MISMATCH;
         }
-        ResourceKey canonicalRequested = lockManager.canonicalize(resourceKey);
-        ResourceKey canonicalSync = lockManager.canonicalize(syncSnapshot.targetRef().resourceKey());
-        if (!canonicalRequested.equals(canonicalSync)) {
-            return Optional.empty();
+        if (sync.stamp().telemetrySource() != TelemetrySource.CONTAINER_SYNC) {
+            return SyncRejection.UNTRUSTED_SOURCE;
         }
-        return clearExplicitly(worldKey, canonicalRequested);
+        if (!sync.slotOrderTrusted()) {
+            return SyncRejection.UNTRUSTED_SLOT_ORDER;
+        }
+        if (sync.itemSlots().isEmpty() && sync.fluidSlots().isEmpty()) {
+            return SyncRejection.EMPTY_SNAPSHOT;
+        }
+        if (sync.stamp().capturedAtMonotonicNanos() <= pending.createdAtMonotonicNanos()) {
+            return SyncRejection.STALE_SNAPSHOT;
+        }
+        return SyncRejection.MISSING_EFFECT_PROOF;
     }
 
     private Map<ResourceKey, UnresolvedRestriction> bucket(WorldKey worldKey, boolean create) {
