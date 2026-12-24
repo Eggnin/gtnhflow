@@ -28,7 +28,7 @@ class ViewerRailsTest implements PanelCanvas, ViewerSource {
     private final FlowConsoleTest host = new FlowConsoleTest() {
         @Override public void record(DiagnosticsEvent event) { events.add(event); }
     };
-    private final FlowConsole console = new FlowConsole(host);
+    private final FlowConsole console = new FlowConsole(host, () -> fail("Unexpected pause"));
     private final ConsoleRenderer renderer = new ConsoleRenderer();
     private final ViewerRails rails = new ViewerRails(this, renderer, console);
     private final UiEntryKey key = new UiEntryKey("sample", "one");

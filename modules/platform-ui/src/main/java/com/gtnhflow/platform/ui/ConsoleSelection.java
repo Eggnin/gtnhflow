@@ -51,7 +51,7 @@ final class ConsoleSelection {
             boolean resume = state == TaskState.PAUSED || state == TaskState.RECONCILING;
             ui.button(controls.column(0, 2, 4), resume ? "恢复任务" : "暂停任务",
                 state.isTerminal() || resume && m.stopped ? null : resume ? "resume" : "pause", "accent");
-            ui.button(controls.column(1, 2, 4), "取消任务", state.isTerminal() ? null : "cancel", "bad");
+            ui.button(controls.column(1, 2, 4), "取消任务", state == TaskState.PAUSED ? "cancel" : null, "bad");
         }
         details(m.page == Page.PLUGINS ? body : body.above(height + 4));
     }
@@ -88,7 +88,7 @@ final class ConsoleSelection {
         PanelIcon.valueOf(m.page.name()).paint(ui, center.top(28));
         String title = m.page == Page.TASKS ? "暂无活动任务"
             : m.page == Page.RESTRICTIONS ? "没有待核对的资源" : "暂无插件入口";
-        String help = m.page == Page.TASKS ? "任务开始后，可在这里暂停、恢复或取消。"
+        String help = m.page == Page.TASKS ? "可在这里暂停、恢复，暂停后可取消。"
             : m.page == Page.RESTRICTIONS ? "结果不明确的操作会在这里列出。" : "可从设置查看已注册的插件和工具。";
         ui.center(center.below(30).top(20), title, "white");
         ui.center(center.below(52), help, "pale");

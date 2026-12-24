@@ -48,7 +48,7 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
 
     @BeforeEach
     void setup() {
-        console = new FlowConsole(this);
+        console = new FlowConsole(this, () -> activeTasks().forEach(item -> pauseTask(item.taskId(), "pauseAll")));
         console.bind(this, this, this, () -> 15, () -> now, () -> workers.add(console.feedbackReceiver()));
     }
 
@@ -198,17 +198,21 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
     }
 
     @Test
-    void emergencyPreemptsDialogAndBrokenDiagnosticsAndResetExpires() {
+    void pausePreemptsDialogAndBrokenDiagnosticsAndSystemResetExpires() {
+        task = snapshot(TaskState.RUNNING, 1);
         restrictions.add(restriction("a"));
         console.open(true);
         console.dispatch("clear");
         broken = true;
-        console.dispatch("stop");
-        assertTrue(stopped);
+        console.dispatch("pauseAll");
+        assertEquals(TaskState.PAUSED, task.state());
+        assertFalse(stopped);
         assertFalse(console.model().health.canAcceptNewActions());
         console.dispatch("confirm");
         assertEquals(1, restrictions.size());
         broken = false;
+        triggerEmergencyStop("system");
+        console.tick();
         console.dispatch("reset");
         now += 30_000_000_000L;
         console.dispatch("confirm");
@@ -216,6 +220,26 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
         console.dispatch("reset");
         console.dispatch("confirm");
         assertFalse(stopped);
+    }
+
+    @Test
+    void escapePausesWithoutConfirmingAndCloseAloneDoesNotPause() {
+        task = snapshot(TaskState.RUNNING, 1);
+        console.open(false);
+        console.dispatch("close");
+        assertEquals(TaskState.RUNNING, task.state());
+        restrictions.add(restriction("a"));
+        console.open(true);
+        console.dispatch("clear");
+        console.dispatch("escape");
+        assertEquals(TaskState.PAUSED, task.state());
+        assertTrue(console.isOpen());
+        assertEquals("", console.model().confirm);
+        assertEquals(1, restrictions.size());
+        assertFalse(stopped);
+        console.dispatch("escape");
+        assertFalse(console.isOpen());
+        assertEquals(TaskState.PAUSED, task.state());
     }
 
     @Test
@@ -231,6 +255,9 @@ class FlowConsoleTest implements WorldPerception, TaskKernel, DiagnosticsSink, I
         assertEquals(TaskState.PAUSED, task.state());
         console.dispatch("resume");
         assertEquals(TaskState.RUNNING, task.state());
+        console.dispatch("cancel");
+        assertEquals("", console.model().confirm);
+        console.dispatch("pause");
         console.dispatch("cancel");
         assertNotNull(task);
         console.dispatch("confirm");

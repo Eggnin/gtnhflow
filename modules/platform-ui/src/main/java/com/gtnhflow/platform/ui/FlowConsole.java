@@ -50,6 +50,7 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
         @Override public List<UiSlotRegistration> entries(UiSlotKind kind) { return FlowConsole.this.entries(kind); }
     };
 
+    private final Runnable pauseAll;
     private TaskKernel kernel;
     private WorldPerception world;
     private I18nService language;
@@ -66,7 +67,8 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
     private long lastLog;
     private boolean auditFailed;
 
-    public FlowConsole(DiagnosticsSink diagnostics) {
+    public FlowConsole(DiagnosticsSink diagnostics, Runnable pauseAll) {
+        this.pauseAll = Objects.requireNonNull(pauseAll);
         this.diagnostics = Objects.requireNonNull(diagnostics);
         slots = new ConsoleSlots(kit, this::slotEvent);
         publish();
@@ -262,12 +264,17 @@ public final class FlowConsole implements UiSlotRegistry, UiKit {
     public void dispatch(String action, ConsoleModel drawn) {
         if (!open) return;
         try {
-            // Release always precedes clock reads, slot code, diagnostics and confirmation checks.
-            if ("stop".equals(action)) {
+            // No stale frame, dialog, logging failure or drag may delay a player pause.
+            if ("pauseAll".equals(action) || "escape".equals(action)) {
+                boolean closeAfterPause = "escape".equals(action) && state.confirm.isEmpty();
                 safety.disarm();
-                if (!kernel.isEmergencyStopped()) kernel.triggerEmergencyStop("玩家在控制台急停");
-                state.message = "已请求急停";
-                audit("stop", state.message, Collections.emptyMap(), false);
+                pauseAll.run();
+                state.message = "已请求全部暂停，请在任务队列手动恢复";
+                audit("pauseAll", state.message, Collections.singletonMap("source", action), false);
+                if (closeAfterPause) {
+                    close();
+                    return;
+                }
             } else if ("close".equals(action)) {
                 close();
                 return;

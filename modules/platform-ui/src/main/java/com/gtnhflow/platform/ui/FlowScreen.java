@@ -56,8 +56,8 @@ final class FlowScreen extends GuiScreen {
     @Override
     protected void mouseClicked(int x, int y, int button) {
         if (mc.currentScreen != this || !console.isOpen()) return;
-        if (keys.stopHeld() || button == 0 && drawn != null && "stop".equals(renderer.hit(x, y))) {
-            send("stop", null);
+        if (button == 0 && drawn != null && "pauseAll".equals(renderer.hit(x, y))) {
+            send("pauseAll", null);
             return;
         }
         if (drawn == null || rails.dragging() || renderer.drag().active() || panning != null) return;
@@ -114,8 +114,7 @@ final class FlowScreen extends GuiScreen {
             return;
         }
         if (button == 2 && panning != null) {
-            if (keys.stopHeld()) send("stop", null);
-            else if (panning == activeTree()) {
+            if (panning == activeTree()) {
                 panning.pan(x - lastX, y - lastY);
                 treeChanged("pan");
             }
@@ -123,11 +122,8 @@ final class FlowScreen extends GuiScreen {
             return;
         }
         if (button == 0 && rails.dragging()) {
-            if (keys.stopHeld()) send("stop", null);
-            else {
-                rails.release(x, y);
-                drawn = null;
-            }
+            rails.release(x, y);
+            drawn = null;
             return;
         }
         if (button == 0 && renderer.drag().active()) {
@@ -144,10 +140,6 @@ final class FlowScreen extends GuiScreen {
         if (wheel != 0 && !renderer.drag().active() && drawn != null && drawn.confirm.isEmpty()) {
             int x = Mouse.getEventX() * width / mc.displayWidth;
             int y = height - Mouse.getEventY() * height / mc.displayHeight - 1;
-            if (keys.stopHeld()) {
-                send("stop", null);
-                return;
-            }
             if (panning != null || rails.scroll(x, y, wheel > 0)) return;
             TreeViewport tree = activeTree();
             if (tree != null && tree.contains(x, y)) {
@@ -167,14 +159,16 @@ final class FlowScreen extends GuiScreen {
         }
         ConsoleModel model = console.model();
         String action = keys.shortcut(model.page, !model.confirm.isEmpty(), key, isShiftKeyDown());
-        if (action == null && key == Keyboard.KEY_HOME && !keys.stopHeld() && !rails.dragging()
+        if (action == null && key == Keyboard.KEY_HOME && !rails.dragging()
             && panning == null && activeTree() != null) {
             renderer.tree().reset();
             treeChanged("reset");
             return;
         }
-        if (rails.dragging() && "close".equals(action) && !keys.stopHeld()) {
+        if ("escape".equals(action) && Keyboard.isRepeatEvent()) return;
+        if (rails.dragging() && "escape".equals(action)) {
             rails.reset();
+            send("pauseAll", null);
             console.cancelDrop("escape");
             return;
         }
@@ -183,15 +177,11 @@ final class FlowScreen extends GuiScreen {
 
     private void send(String action, ConsoleModel frame) {
         if (mc.currentScreen != this || !console.isOpen()) return;
-        if (keys.stopHeld()) {
-            action = "stop";
-        }
         if (action == null || action.isEmpty()) return;
-        if ("stop".equals(action) && console.model().stopped && console.model().confirm.isEmpty()) return;
         renderer.drag().clear();
         panning = null;
         if (rails.dragging()) rails.reset();
-        if (frame == null || "stop".equals(action)) console.dispatch(action);
+        if (frame == null) console.dispatch(action);
         else console.dispatch(action, frame);
         drawn = null;
         updateScreen();

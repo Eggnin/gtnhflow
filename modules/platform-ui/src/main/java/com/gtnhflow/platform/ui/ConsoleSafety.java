@@ -36,7 +36,7 @@ final class ConsoleSafety {
             case "pause": case "resume": case "cancel":
                 if (!currentTask(drawn)) return false;
                 TaskSnapshot task = drawn.tasks.get(state.index);
-                if ("cancel".equals(id)) return arm(id, now, drawn);
+                if ("cancel".equals(id)) return task.state() == TaskState.PAUSED && arm(id, now, drawn);
                 if ("pause".equals(id)) {
                     if (task.state() == TaskState.PAUSED) return false;
                     kernel.pauseTask(task.taskId(), "玩家在控制台暂停");
@@ -45,7 +45,9 @@ final class ConsoleSafety {
                     if (kernel.isEmergencyStopped() || (task.state() != TaskState.PAUSED
                         && task.state() != TaskState.RECONCILING)) return false;
                     kernel.resumeTask(task.taskId());
-                    state.message = "已提交恢复请求，请查看任务状态";
+                    TaskSnapshot updated = kernel.taskSnapshot(task.taskId()).orElse(null);
+                    state.message = updated != null && updated.state() == TaskState.RUNNING
+                        ? "已恢复，关闭面板后继续执行" : "恢复未生效，请先核对未决资源";
                 }
                 return true;
             default: return false;

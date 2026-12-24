@@ -28,21 +28,21 @@ import com.gtnhflow.platform.ui.ConsoleModel.Page;
 
 class ConsoleClientTest {
     private static final ScreenKeys DEFAULTS =
-        new ScreenKeys(() -> Keyboard.KEY_END, () -> Keyboard.KEY_G, () -> Keyboard.KEY_R);
+        new ScreenKeys(() -> Keyboard.KEY_G, () -> Keyboard.KEY_R);
 
     @Test
-    void keyboardCannotConfirmAndEmergencyAlwaysWins() {
-        ScreenKeys custom = new ScreenKeys(() -> Keyboard.KEY_G, () -> Keyboard.KEY_F6, () -> Keyboard.KEY_INSERT);
-        assertEquals("stop", custom.shortcut(Page.DEVICES, true, Keyboard.KEY_END, false));
-        assertEquals("stop", custom.shortcut(Page.DEVICES, true, Keyboard.KEY_G, false));
+    void onlyEscapePausesAndKeyboardCannotConfirm() {
+        ScreenKeys custom = new ScreenKeys(() -> Keyboard.KEY_F6, () -> Keyboard.KEY_INSERT);
+        assertNull(custom.shortcut(Page.DEVICES, true, Keyboard.KEY_END, false));
+        assertNull(custom.shortcut(Page.DEVICES, true, Keyboard.KEY_G, false));
         assertEquals("close", custom.shortcut(Page.DEVICES, false, Keyboard.KEY_F6, false));
         assertEquals("page:RESTRICTIONS", custom.shortcut(Page.DEVICES, false, Keyboard.KEY_INSERT, false));
         assertEquals("page:RESTRICTIONS", custom.shortcut(Page.DEVICES, false, Keyboard.KEY_R, false));
-        ScreenKeys unbound = new ScreenKeys(() -> 0, () -> -99, () -> 0);
+        ScreenKeys unbound = new ScreenKeys(() -> -99, () -> 0);
         assertNull(unbound.shortcut(Page.DEVICES, false, 0, false));
         assertNull(unbound.shortcut(Page.DEVICES, false, -99, false));
-        assertEquals("back", key(Page.TASKS, true, Keyboard.KEY_ESCAPE));
-        assertEquals("close", key(Page.TASKS, false, Keyboard.KEY_ESCAPE));
+        assertEquals("escape", key(Page.TASKS, true, Keyboard.KEY_ESCAPE));
+        assertEquals("escape", key(Page.TASKS, false, Keyboard.KEY_ESCAPE));
         assertEquals("close", key(Page.TASKS, false, Keyboard.KEY_G));
         assertNull(key(Page.TASKS, true, Keyboard.KEY_RETURN));
         assertNull(key(Page.TASKS, true, Keyboard.KEY_R));
@@ -83,6 +83,9 @@ class ConsoleClientTest {
         state.tasks = Collections.singletonList(new TaskSnapshot(new TaskId("one"), TaskGeneration.INITIAL,
             "example", TaskState.WAITING, "", null, null, 0));
         assertTrue(ConsoleHud.label(new ConsoleModel(state)).contains("任务 1"));
+        state.tasks = Collections.singletonList(new TaskSnapshot(new TaskId("one"), TaskGeneration.INITIAL,
+            "example", TaskState.PAUSED, "", null, null, 0));
+        assertTrue(ConsoleHud.label(new ConsoleModel(state)).contains("已暂停 1"));
         state.health = new DiagnosticsHealthSnapshot(DiagnosticsHealthState.WRITE_FAILED, 0, 100, 2, "");
         assertTrue(ConsoleHud.label(new ConsoleModel(state)).contains("诊断异常"));
     }

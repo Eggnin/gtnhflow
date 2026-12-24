@@ -50,7 +50,7 @@ final class ConsoleCommand {
                     args.put("dz", Integer.toString(z));
                     break;
                 case "prev": case "next": case "pause": case "resume": case "cancel":
-                case "clear": case "reset": case "confirm": case "back": case "stop": case "logs":
+                case "clear": case "reset": case "confirm": case "back": case "logs":
                 case "theme": case "hud": case "close": case "lock": case "fill": case "defaults":
                     if (parts.length != 1) return null;
                     break;

@@ -59,55 +59,57 @@ class ConsolePreviewTest {
 
     private void gallery(int width, int height) throws IOException {
         State s = example();
-        render(width, height, "overview", s, "stop", "logs", "page:RESTRICTIONS", "task:0", "review:0");
+        render(width, height, "overview", s, "pauseAll", "logs", "page:RESTRICTIONS", "task:0", "review:0");
         hud(width, height, s);
         s.page = Page.STORAGE;
-        render(width, height, "storage", s, "page:OVERVIEW", "page:TASKS", "stop");
+        render(width, height, "storage", s, "page:OVERVIEW", "page:TASKS", "pauseAll");
         s.page = Page.OVERVIEW;
         s.layout = s.layout.toggleFill().resize("lower", 51).toggleLock();
-        render(width, height, "locked", s, "stop", "lock");
+        render(width, height, "locked", s, "pauseAll", "lock");
         s.layout = PanelPreferences.DEFAULT;
         s.page = Page.TASKS;
+        s.index = 1; // Only the paused task can be explicitly discarded.
         render(width, height, "tasks", s, "next", "resume", "cancel");
+        s.index = 0;
         s.page = Page.DIAGNOSTICS;
-        render(width, height, "diagnostics", s, "logs", "stop");
+        render(width, height, "diagnostics", s, "logs", "pauseAll");
         DiagnosticsHealthSnapshot healthy = s.health;
         s.health = new DiagnosticsHealthSnapshot(DiagnosticsHealthState.WRITE_FAILED, 98, 100, 8, "无法写入本地目录");
-        render(width, height, "fault", s, "logs", "stop");
+        render(width, height, "fault", s, "logs", "pauseAll");
         s.health = healthy;
         s.page = Page.DEVICES;
         render(width, height, "devices", s, "next", "select:0", "select:1");
         s.page = Page.RESTRICTIONS;
         render(width, height, "restrictions", s, "clear");
         s.confirm = "clear";
-        render(width, height, "confirm", s, "confirm", "back", "stop");
+        render(width, height, "confirm", s, "confirm", "back", "pauseAll");
         s.confirm = "";
         s.page = Page.SETTINGS;
         render(width, height, "settings", s, "theme", "hud");
         s.page = Page.OVERVIEW;
         s.theme = ConsoleThemes.byId("industrial");
-        render(width, height, "industrial", s, "stop", "page:SETTINGS");
+        render(width, height, "industrial", s, "pauseAll", "page:SETTINGS");
         s.theme = ConsoleThemes.byId("alloy");
-        render(width, height, "alloy", s, "stop", "page:SETTINGS");
+        render(width, height, "alloy", s, "pauseAll", "page:SETTINGS");
         s.theme = ConsoleThemes.next(s.theme.themeId());
         s.page = Page.DEVICES;
         render(width, height, "cryogenic", s, "prev", "next", "select:0");
         s.theme = ConsoleThemes.next(s.theme.themeId());
         s.page = Page.OVERVIEW;
-        render(width, height, "quartz", s, "stop", "logs");
+        render(width, height, "quartz", s, "pauseAll", "logs");
         State empty = example();
         empty.tasks = Collections.emptyList();
         empty.restrictions = Collections.emptyList();
         empty.inventories = Collections.emptyList();
-        render(width, height, "empty", empty, "stop", "page:TASKS");
+        render(width, height, "empty", empty, "pauseAll", "page:TASKS");
         empty.topology = null;
         empty.devices = Collections.emptyList();
         empty.page = Page.STORAGE;
-        render(width, height, "empty-storage", empty, "stop", "logs");
+        render(width, height, "empty-storage", empty, "pauseAll", "logs");
         empty.page = Page.DEVICES;
-        render(width, height, "waiting", empty, "stop", "logs");
+        render(width, height, "waiting", empty, "pauseAll", "logs");
         empty.page = Page.PLUGINS;
-        render(width, height, "empty-plugins", empty, "stop", "logs");
+        render(width, height, "empty-plugins", empty, "pauseAll", "logs");
     }
 
     // ConsoleClient suppresses the HUD while a screen is open, so capture it separately.
@@ -165,14 +167,14 @@ class ConsolePreviewTest {
             Rectangle bounds = hits.get(action);
             assertNotNull(bounds, name + " missing " + action + " in " + hits.keySet());
             assertTrue(bounds.width >= 6 && bounds.height >= 6, name + " tiny " + action + " " + bounds);
-            if (Arrays.asList("stop", "logs", "confirm", "back", "clear", "theme", "hud", "resume", "cancel")
+            if (Arrays.asList("pauseAll", "logs", "confirm", "back", "clear", "theme", "hud", "resume", "cancel")
                 .contains(action)) {
                 assertTrue(hasLabel(labels, action, bounds),
                     name + " missing full label inside " + action + " " + bounds);
             }
         }
         if (!s.confirm.isEmpty()) {
-            assertTrue(Arrays.asList("confirm", "back", "stop").containsAll(hits.keySet()),
+            assertTrue(Arrays.asList("confirm", "back", "pauseAll").containsAll(hits.keySet()),
                 name + " background controls still active: " + hits.keySet());
         }
     }

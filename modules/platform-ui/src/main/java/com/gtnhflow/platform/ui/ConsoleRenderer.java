@@ -94,12 +94,12 @@ public final class ConsoleRenderer {
     private void tools(PanelWidgets ui, ConsoleModel m, ConsoleLayout l, boolean modal) {
         PanelRect rack = l.tools;
         ui.box(rack, "shell", false);
-        PanelRect stop = rack.pad(3).top(l.key);
-        ui.box(stop, ui.over(stop) ? "bad" : "red", false);
-        PanelIcon.STOP.paint(ui, stop.above(10).pad(1, 0));
-        ui.center(stop.bottom(12).above(2), "急停", "white");
-        if (ui.over(stop)) ui.hint = "立即急停  END";
-        ui.target(stop, "stop");
+        PanelRect pause = rack.pad(3).top(l.key);
+        ui.box(pause, ui.over(pause) ? "bad" : "red", false);
+        PanelIcon.PAUSE.paint(ui, pause.above(10).pad(1, 0));
+        ui.center(pause.bottom(12).above(2), "暂停", "white");
+        if (ui.over(pause)) ui.hint = "暂停全部任务  Esc";
+        ui.target(pause, "pauseAll");
         PanelRect check = tabAt(rack, l.key, 1);
         boolean hasPending = !m.restrictions.isEmpty();
         ui.icon(check, hasPending ? PanelIcon.RESTRICTIONS : PanelIcon.SAFE,
@@ -175,7 +175,7 @@ public final class ConsoleRenderer {
         if (!message.isEmpty()) {
             ui.label(bar, message, "accent");
         } else if (modal) {
-            ui.label(bar, "Esc 返回   END 急停", "mid");
+            ui.label(bar, "Esc 暂停并返回", "mid");
         } else {
             boolean fault = !m.health.canAcceptNewActions();
             String note = m.stopped ? "已急停" : fault ? "诊断异常" : m.session == null ? "未连接" : "已就绪";

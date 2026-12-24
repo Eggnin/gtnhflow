@@ -8,26 +8,17 @@ import com.gtnhflow.platform.ui.ConsoleModel.Page;
 
 /** Suppliers follow changes made in Controls, including unbound shortcuts. */
 final class ScreenKeys {
-    private final IntSupplier emergency;
     private final IntSupplier panel;
     private final IntSupplier restrictions;
 
-    ScreenKeys(IntSupplier emergency, IntSupplier panel, IntSupplier restrictions) {
-        this.emergency = emergency;
+    ScreenKeys(IntSupplier panel, IntSupplier restrictions) {
         this.panel = panel;
         this.restrictions = restrictions;
     }
 
-    boolean stopHeld() {
-        int key = emergency.getAsInt();
-        return Keyboard.isKeyDown(Keyboard.KEY_END)
-            || (key > 0 && key < Keyboard.KEYBOARD_SIZE && Keyboard.isKeyDown(key));
-    }
-
     String shortcut(Page page, boolean confirming, int key, boolean shift) {
         if (key <= Keyboard.KEY_NONE || key >= Keyboard.KEYBOARD_SIZE) return null;
-        if (key == Keyboard.KEY_END || key == emergency.getAsInt()) return "stop";
-        if (key == Keyboard.KEY_ESCAPE) return confirming ? "back" : "close";
+        if (key == Keyboard.KEY_ESCAPE) return "escape";
         if (!confirming && (key == restrictions.getAsInt() || key == Keyboard.KEY_R)) return "page:RESTRICTIONS";
         if (key == panel.getAsInt()) return "close";
         if (confirming) return null;

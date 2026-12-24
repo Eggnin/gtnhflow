@@ -18,17 +18,12 @@ public final class ConsoleClient {
     private boolean hudFailed;
 
     public ConsoleClient(FlowConsole console) {
-        this(console, () -> Keyboard.KEY_END);
+        this(console, () -> Keyboard.KEY_G, () -> Keyboard.KEY_R);
     }
 
-    public ConsoleClient(FlowConsole console, IntSupplier emergencyKey) {
-        this(console, emergencyKey, () -> Keyboard.KEY_G, () -> Keyboard.KEY_R);
-    }
-
-    public ConsoleClient(FlowConsole console, IntSupplier emergencyKey, IntSupplier panelKey,
-        IntSupplier restrictionsKey) {
+    public ConsoleClient(FlowConsole console, IntSupplier panelKey, IntSupplier restrictionsKey) {
         this.console = console;
-        this.keys = new ScreenKeys(emergencyKey, panelKey, restrictionsKey);
+        this.keys = new ScreenKeys(panelKey, restrictionsKey);
     }
 
     public void open(boolean restrictions) {

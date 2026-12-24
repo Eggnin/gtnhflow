@@ -26,11 +26,11 @@ enum PanelIcon {
         "..kkkkkkkkkkkk..", "..kwllllllllmk..", "..kmkkkkkkkkmk..", "..kmbcccccbbmk..",
         "..kmbbbbbbbsmk..", "...kmmmmmmmsk...", "....ksggggsk....", ".....kkmmkk.....",
         "......kllk......", "......kssk..kk..", ".......kkkkkkk..", "................"),
-    STOP(
+    PAUSE(
         "....................", "......kkkkkkkk......", "......rrrrrrrr......", "...kkkhhhhhhhhkkk...",
-        "...kffhhhhhhhhffk...", "...kffffffffffffk...", ".krrffkkkkkkkkffrrk.", ".krrffkwwwwwwkffrrk.",
-        ".krrffkwwwwwwkffrrk.", ".krrffkwwwwwwkffrrk.", ".krrffkwwwwwwkffrrk.", ".krrffkwwwwwwkffrrk.",
-        ".krrffkwwwwwwkffrrk.", ".krrffkkkkkkkkffrrk.", "...kffffffffffffk...", "...krrrrrrrrrrrrk...",
+        "...kffhhhhhhhhffk...", "...kffffffffffffk...", ".krrffkkkkkkkkffrrk.", ".krrffkwwkkwwkffrrk.",
+        ".krrffkwwkkwwkffrrk.", ".krrffkwwkkwwkffrrk.", ".krrffkwwkkwwkffrrk.", ".krrffkwwkkwwkffrrk.",
+        ".krrffkwwkkwwkffrrk.", ".krrffkkkkkkkkffrrk.", "...kffffffffffffk...", "...krrrrrrrrrrrrk...",
         "...kkkrrrrrrrrkkk...", "......rrrrrrrr......", "......kkkkkkkk......", "...................."),
     RESTRICTIONS(
         "....................", "........kkkk........", "........kkkk........", "........kggk........",
