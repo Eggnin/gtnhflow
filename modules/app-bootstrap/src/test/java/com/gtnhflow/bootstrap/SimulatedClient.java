@@ -7,6 +7,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockFace;
@@ -16,11 +22,12 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.perception.BlockTopologyState;
 import com.gtnhflow.platform.motor.MotorPlayerController;
 import com.gtnhflow.platform.motor.MotorWorldTopology;
+import com.gtnhflow.platform.motor.adapter.Mc1710MotorPlayerController;
 import com.gtnhflow.platform.motor.nav.Rotation;
 import com.gtnhflow.platform.perception.PhysicalBlockInfo;
 import com.gtnhflow.platform.perception.WorldProbeAccess;
 
-/** Simulates only the game boundary. Sending a packet never mutates slots or invents receipts. */
+/** Vanilla chest layout and shift-click prediction. World, item identity and server events are simulated. */
 final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
 
     static final BlockPos3 CHEST = new BlockPos3(2, 64, 0);
@@ -35,21 +42,56 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     int window;
     int opens;
     int closes;
-    short transaction = 46;
+    short transaction;
+    BlockPos3 doorway;
+    final InventoryPlayer backpack = new InventoryPlayer(null);
+    final ContainerChest chest = new ContainerChest(backpack, new InventoryBasic("test", false, 27));
+    private final Item testItem = new Item();
     final List<Integer> clicks = new ArrayList<>();
     final EnumSet<SimulatedInput> inputs = EnumSet.noneOf(SimulatedInput.class);
     private Rotation rotation = new Rotation(0, 0);
-    List<SlotSnapshot> slots = Collections.singletonList(SlotSnapshot.occupied(0, ITEM, 1));
-    List<SlotSnapshot> inventory = inventory(SlotSnapshot.empty(0));
-    SlotSnapshot cursor = SlotSnapshot.empty(0);
+    List<SlotSnapshot> slots;
+    List<SlotSnapshot> inventory;
+    SlotSnapshot cursor;
 
-    static List<SlotSnapshot> inventory(SlotSnapshot first) {
-        List<SlotSnapshot> result = new ArrayList<>();
-        result.add(first);
-        for (int i = 1; i < 36; i++) {
-            result.add(SlotSnapshot.empty(i));
+    SimulatedClient() {
+        snapshotChest();
+    }
+
+    void openChest(int id, int source) {
+        window = chest.windowId = id;
+        chest.getSlot(source)
+            .putStack(new ItemStack(testItem));
+        snapshotChest();
+    }
+
+    void snapshotChest() {
+        List<SlotSnapshot> contents = new ArrayList<>();
+        for (int i = 0; i < chest.getLowerChestInventory()
+            .getSizeInventory(); i++) {
+            contents.add(
+                snapshot(
+                    i,
+                    chest.getSlot(i)
+                        .getStack()));
         }
-        return Collections.unmodifiableList(result);
+        slots = Collections.unmodifiableList(contents);
+        List<SlotSnapshot> playerSlots = new ArrayList<>();
+        for (int i = 0; i < 36; i++) {
+            playerSlots.add(snapshot(i, backpack.getStackInSlot(i)));
+        }
+        inventory = Collections.unmodifiableList(playerSlots);
+        cursor = snapshot(0, backpack.getItemStack());
+    }
+
+    private SlotSnapshot snapshot(int index, ItemStack stack) {
+        if (stack == null) {
+            return SlotSnapshot.empty(index);
+        }
+        if (stack.getItem() != testItem) {
+            throw new AssertionError("Unexpected item");
+        }
+        return SlotSnapshot.occupied(index, ITEM, stack.stackSize);
     }
 
     @Override
@@ -113,7 +155,7 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
 
     @Override
     public int playerWindowSlot(int windowId, int index) {
-        return windowId == window && index == 0 ? 54 : -1;
+        return window == 0 ? -1 : Mc1710MotorPlayerController.playerWindowSlot(chest, backpack, windowId, index);
     }
 
     @Override
@@ -197,7 +239,7 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
             instance++;
             replaceDuringPrecheck = false;
         }
-        return new OpenRoom();
+        return new OpenRoom(doorway);
     }
 
     @Override
@@ -260,7 +302,14 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
             throw new AssertionError("Wrong window");
         }
         clicks.add(slotIndex);
-        return ++transaction;
+        transaction = chest.getNextTransactionID(backpack);
+        if (mode == 1) {
+            if (button != 0 || chest.transferStackInSlot(null, slotIndex) == null) {
+                throw new AssertionError("Unexpected shift-click");
+            }
+            snapshotChest();
+        }
+        return transaction;
     }
 
     @Override
@@ -298,6 +347,17 @@ final class SimulatedClient implements MotorPlayerController, WorldProbeAccess {
     }
 
     private static final class OpenRoom implements MotorWorldTopology {
+
+        private final BlockPos3 doorway;
+
+        OpenRoom(BlockPos3 doorway) {
+            this.doorway = doorway;
+        }
+
+        @Override
+        public boolean isDoorOrGate(int x, int y, int z) {
+            return new BlockPos3(x, y, z).equals(doorway);
+        }
 
         @Override
         public boolean isLoaded(int x, int z) {

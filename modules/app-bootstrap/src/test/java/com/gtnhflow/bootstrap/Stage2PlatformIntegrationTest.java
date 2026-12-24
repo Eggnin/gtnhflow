@@ -23,7 +23,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.InventoryBasic;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
 import net.minecraft.network.play.server.S32PacketConfirmTransaction;
 
 import org.junit.jupiter.api.AfterEach;
@@ -315,6 +320,19 @@ final class Stage2PlatformIntegrationTest {
     }
 
     @Test
+    void g04InternalReplacementWithoutBlockUpdateStopsBeforeOpen() throws Exception {
+        start(AccessCapability.OPEN);
+        game.verifiedWindow = true;
+        WindowTask task = new WindowTask("silent-replacement", target(CHEST));
+        kernel.submitTask(task);
+        game.instance++;
+        ticks(2);
+        assertRejected(task, "G04", "TARGET_CHANGED");
+        assertEquals(0, game.opens);
+        assertTrue(game.clicks.isEmpty());
+    }
+
+    @Test
     void g05ReadOnlyPluginRejectionStopsBeforeTransport() throws Exception {
         start(AccessCapability.OPEN);
         WindowTask task = new WindowTask("filtered", target(CHEST));
@@ -382,11 +400,16 @@ final class Stage2PlatformIntegrationTest {
 
     /** Independent simulated server facts. No production path infers any of these from an open request. */
     private WindowTask open(int source, AccessCapability... access) {
+        return open(source, false, access);
+    }
+
+    private WindowTask open(int source, boolean shift, AccessCapability... access) {
         start(access);
         game.verifiedWindow = true;
         TargetRef chest = target(CHEST);
         WindowTask task = new WindowTask("transfer", chest);
         task.sourceSlot = source;
+        task.shift = shift;
         kernel.submitTask(task);
         ticks(1);
         assertEquals(1, game.opens);
@@ -394,7 +417,7 @@ final class Stage2PlatformIntegrationTest {
             1,
             platform.runtime.resourceLockManager()
                 .activeLockCount());
-        game.window = 7;
+        game.openChest(7, Math.max(0, source));
         assertEquals(
             ContainerHookDecision.SUPPRESS_GUI_OPEN,
             platform.motor.onWindowOpen(new ContainerWindowEvent(game.window, SimulatedClient.TYPE, CHEST, now)));
@@ -422,8 +445,10 @@ final class Stage2PlatformIntegrationTest {
     private WindowTask beginPickup() {
         WindowTask task = open(0, AccessCapability.OPEN, AccessCapability.EXTRACT);
         assertEquals(Collections.singletonList(0), game.clicks);
-        game.slots = Collections.singletonList(SlotSnapshot.empty(0));
-        game.cursor = SlotSnapshot.occupied(0, ITEM, 1);
+        game.backpack.setItemStack(
+            game.chest.getSlot(0)
+                .decrStackSize(1));
+        game.snapshotChest();
         return task;
     }
 
@@ -465,6 +490,68 @@ final class Stage2PlatformIntegrationTest {
         assertEquals(Collections.singletonList(0), game.clicks);
         assertEquals(0, game.closes);
         assertEquals(SlotSnapshot.occupied(0, ITEM, 1), game.cursor);
+    }
+
+    @Test
+    void vanillaChestMapsOnlyItsOwnMainInventoryAndHotbar() {
+        InventoryPlayer player = new InventoryPlayer(null);
+        for (int size : new int[] { 27, 54 }) {
+            ContainerChest chest = new ContainerChest(player, new InventoryBasic("test", false, size));
+            chest.windowId = 7;
+            for (int index = 0; index < 36; index++) {
+                int expected = size + (index < 9 ? 27 + index : index - 9);
+                assertEquals(expected, Mc1710MotorPlayerController.playerWindowSlot(chest, player, 7, index));
+            }
+            assertEquals(-1, Mc1710MotorPlayerController.playerWindowSlot(chest, player, 8, 0));
+            assertEquals(-1, Mc1710MotorPlayerController.playerWindowSlot(chest, player, 7, -1));
+            assertEquals(-1, Mc1710MotorPlayerController.playerWindowSlot(chest, player, 7, 36));
+            assertEquals(-1, Mc1710MotorPlayerController.playerWindowSlot(chest, new InventoryPlayer(null), 7, 0));
+        }
+    }
+
+    @Test
+    void extraOffhandAndDuplicateSlotsAreNeverClickTargets() {
+        InventoryPlayer player = new InventoryPlayer(null);
+        player.mainInventory = new ItemStack[37];
+        Container extended = new ContainerChest(player, new InventoryBasic("test", false, 27)) {
+
+            {
+                addSlotToContainer(new Slot(player, 36, 0, 0));
+                addSlotToContainer(new Slot(player, 0, 0, 0));
+            }
+        };
+        extended.windowId = 7;
+        assertEquals(55, Mc1710MotorPlayerController.playerWindowSlot(extended, player, 7, 1));
+        assertEquals(-1, Mc1710MotorPlayerController.playerWindowSlot(extended, player, 7, 36));
+        assertEquals(-1, Mc1710MotorPlayerController.playerWindowSlot(extended, player, 7, 0));
+    }
+
+    @Test
+    void vanillaShiftTransferNeedsMatchingSimulatedServerReceipt() {
+        WindowTask task = open(26, true, AccessCapability.OPEN, AccessCapability.EXTRACT);
+        assertEquals(Collections.singletonList(26), game.clicks);
+        assertEquals(1, game.transaction);
+        assertEquals(SlotSnapshot.empty(26), game.slots.get(26));
+        assertEquals(SlotSnapshot.occupied(8, ITEM, 1), game.inventory.get(8));
+        assertEquals(SlotSnapshot.empty(0), game.cursor);
+        receipt((short) 2, true);
+        ticks(2);
+        assertEquals(1, task.outcomes.size());
+        assertEquals(0, game.closes);
+        receipt(game.transaction, true);
+        ticks(3);
+        assertEquals(TaskState.SUCCEEDED, state(task));
+        assertEquals(3, task.outcomes.size());
+        assertEquals(
+            ActionOutcomeState.CONFIRMED,
+            task.outcomes.get(1)
+                .state());
+        assertEquals(
+            1,
+            task.outcomes.get(1)
+                .verifiedUnits());
+        assertEquals(Collections.singletonList(26), game.clicks);
+        assertEquals(1, game.closes);
     }
 
     @Test
@@ -512,8 +599,10 @@ final class Stage2PlatformIntegrationTest {
                 .containerSessionId(),
             task.outcomes.get(1)
                 .containerSessionId());
-        game.inventory = SimulatedClient.inventory(SlotSnapshot.occupied(0, ITEM, 1));
-        game.cursor = SlotSnapshot.empty(0);
+        game.chest.getSlot(game.clicks.get(1))
+            .putStack(game.backpack.getItemStack());
+        game.backpack.setItemStack(null);
+        game.snapshotChest();
         receipt(first, true);
         ticks(3);
         assertEquals(0, game.closes);
@@ -598,8 +687,10 @@ final class Stage2PlatformIntegrationTest {
         assertTrue(
             kernel.unresolvedRestrictions()
                 .isEmpty());
-        game.slots = Collections.singletonList(SlotSnapshot.occupied(0, ITEM, 1));
-        game.cursor = SlotSnapshot.empty(0);
+        game.chest.getSlot(0)
+            .putStack(game.backpack.getItemStack());
+        game.backpack.setItemStack(null);
+        game.snapshotChest();
         platform.motor.onWindowItemsSynced(game.window, game.slots, game.inventory, game.cursor, now);
         ticks(2);
         assertEquals(
@@ -675,9 +766,7 @@ final class Stage2PlatformIntegrationTest {
         assertPickupRestricted(task);
     }
 
-    @Test
-    void realLeaseRenewsAcrossTwentyTicksThenReleasesOnTakeover() throws Exception {
-        game.playerX = -12.5;
+    private TaskId submitMove() {
         start(AccessCapability.VIEW);
         TargetRef target = target(CHEST);
         TaskId id = new TaskId("lease");
@@ -702,6 +791,36 @@ final class Stage2PlatformIntegrationTest {
                                 AccessCapability.VIEW,
                                 EvidenceRequirement.NONE,
                                 Collections.emptyMap()))));
+        return id;
+    }
+
+    @Test
+    void visibleTargetInReachStillRequiresLeavingTheDoorway() {
+        game.doorway = game.playerFeet();
+        TaskId id = submitMove();
+        // Let the lease turn toward the first safe waypoint without simulating movement.
+        for (int i = 0; i < 16 && !game.inputs.contains(SimulatedInput.MOVE_FORWARD); i++) {
+            ticks(1);
+        }
+        assertEquals(
+            1,
+            platform.runtime.runtimePermitIssuer()
+                .activeLeaseCount());
+        assertTrue(game.inputs.contains(SimulatedInput.MOVE_FORWARD));
+        platform.manualInput(true);
+        ticks(1);
+        assertTrue(game.inputs.isEmpty());
+        assertEquals(
+            TaskState.CANCELLED,
+            kernel.taskSnapshot(id)
+                .get()
+                .state());
+    }
+
+    @Test
+    void realLeaseRenewsAcrossTwentyTicksThenReleasesOnTakeover() throws Exception {
+        game.playerX = -12.5;
+        TaskId id = submitMove();
         for (int i = 0; i < 25; i++) {
             ticks(1);
             if (game.inputs.contains(SimulatedInput.MOVE_FORWARD)) {

@@ -35,6 +35,7 @@ final class WindowTask implements FlowTask {
     private final TaskId id;
     private final TargetRef target;
     int sourceSlot;
+    boolean shift;
 
     WindowTask(String name, TargetRef target) {
         id = new TaskId(name);
@@ -81,12 +82,12 @@ final class WindowTask implements FlowTask {
         ActionOutcome previous = view.lastOutcome()
             .get();
         outcomes.add(previous);
-        if (previous.state() != ActionOutcomeState.CONFIRMED || outcomes.size() == 4) {
+        if (previous.state() != ActionOutcomeState.CONFIRMED || outcomes.size() == (shift ? 3 : 4)) {
             return Optional.empty();
         }
         ContainerSessionId window = previous.containerSessionId()
             .orElseThrow(() -> new AssertionError("Missing confirmed window for " + previous.actionId()));
-        if (outcomes.size() == 3) {
+        if (outcomes.size() == (shift ? 2 : 3)) {
             return request(
                 view,
                 "close",
@@ -97,9 +98,9 @@ final class WindowTask implements FlowTask {
         }
         boolean pickup = outcomes.size() == 1;
         Map<String, String> params = new LinkedHashMap<>();
-        params.put("operationDirection", pickup ? "PICKUP_TO_CURSOR" : "PLACE_FROM_CURSOR");
+        params.put("operationDirection", shift ? "SHIFT_TRANSFER" : pickup ? "PICKUP_TO_CURSOR" : "PLACE_FROM_CURSOR");
         params.put(pickup ? "sourceSlot" : "targetSlot", pickup ? String.valueOf(sourceSlot) : "0");
-        params.put("clickMode", "0");
+        params.put("clickMode", shift ? "1" : "0");
         params.put("expectedItemRegistry", "minecraft:iron_ingot");
         params.put("expectedDeltaUnits", "1");
         return request(
