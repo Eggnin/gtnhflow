@@ -1,0 +1,190 @@
+package com.gtnhflow.platform.motor.adapter;
+
+import java.util.Map;
+import java.util.Optional;
+
+import com.cleanroommc.modularui.factory.PosGuiData;
+import com.cleanroommc.modularui.screen.ModularContainer;
+import com.gtnewhorizons.modularui.common.internal.wrapper.ModularUIContainer;
+import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.platform.motor.MotorParameterKeys;
+import com.gtnhflow.platform.motor.MotorReasonCodes;
+import com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator;
+import com.gtnhflow.platform.motor.container.ProtocolAdapter;
+import com.gtnhflow.platform.motor.container.ProtocolChannelType;
+import com.gtnhflow.platform.motor.container.SlotDeltaVerifier;
+
+import gregtech.api.modularui2.CoverGuiData;
+import net.minecraft.inventory.Container;
+import net.minecraft.tileentity.TileEntity;
+
+/**
+ * Type B protocol adapter for GT5U ModularUI (MUI1) and ModularUI2 (MUI2) special slots
+ * (specs/platform-motor.md §3, M02).
+ *
+ * <p>Reuses verified GTNHRTS {@code PosGuiData}/{@code CoverGuiData} target coordinate matching
+ * so pop-up cover windows or unrelated machine GUIs are never mistaken for the target container.
+ */
+public final class ModularUiProtocolAdapter implements ProtocolAdapter {
+
+    public static final String ADAPTER_ID = "modularui";
+    public static final String ATTR_SERVER_SYNC_ACK = "muiServerSyncAck";
+    public static final String ATTR_PANEL_POPUP = "muiIsPopUp";
+
+    private final boolean available;
+    private final SlotDeltaVerifier slotDeltaVerifier = new SlotDeltaVerifier();
+
+    public ModularUiProtocolAdapter() {
+        this(false);
+    }
+
+    public ModularUiProtocolAdapter(boolean available) {
+        this.available = available;
+    }
+
+    @Override
+    public String adapterId() {
+        return ADAPTER_ID;
+    }
+
+    @Override
+    public ProtocolChannelType protocolType() {
+        return ProtocolChannelType.CUSTOM_PACKET_ADAPTER;
+    }
+
+    @Override
+    public boolean isAvailable() {
+        return available;
+    }
+
+    @Override
+    public boolean isPathVerified(Map<String, String> parameters) {
+        String direction = parameters.get(MotorParameterKeys.OPERATION_DIRECTION);
+        return available && (MotorParameterKeys.DIR_WITHDRAW.equalsIgnoreCase(direction) && parameters.containsKey(MotorParameterKeys.SOURCE_SLOT));
+    }
+
+    @Override
+    public Optional<ProtocolEvaluation> evaluateUpdate(ProtocolEvidence evidence) {
+        Map<String, String> attrs = evidence.protocolAttributes();
+        if ("true".equalsIgnoreCase(attrs.get(ATTR_PANEL_POPUP))) {
+            return Optional.of(new ProtocolEvaluation(
+                ActionOutcomeState.UNKNOWN,
+                0L,
+                MotorReasonCodes.WINDOW_TYPE_MISMATCH,
+                "MUI2 pop-up sub-panel cannot reuse standard container slot clicks",
+                false));
+        }
+
+        if (!"true".equalsIgnoreCase(attrs.get(ATTR_SERVER_SYNC_ACK))) {
+            return Optional.empty();
+        }
+
+        Integer sourceSlot = parseOptionalInt(evidence.parameters().get(MotorParameterKeys.SOURCE_SLOT));
+        Integer targetSlot = parseOptionalInt(evidence.parameters().get(MotorParameterKeys.TARGET_SLOT));
+        ItemKey expectedItem = AtomicExecutionCoordinator.parseItemKey(evidence.parameters());
+        long expectedUnits = parseLong(evidence.parameters().get(MotorParameterKeys.EXPECTED_DELTA_UNITS), 1L);
+        String direction = evidence.parameters().getOrDefault(
+            MotorParameterKeys.OPERATION_DIRECTION,
+            MotorParameterKeys.DIR_WITHDRAW);
+
+        SlotDeltaVerifier.TransferExpectation expectation = new SlotDeltaVerifier.TransferExpectation(
+            direction,
+            sourceSlot,
+            targetSlot,
+            expectedItem,
+            expectedUnits);
+
+        SlotDeltaVerifier.VerificationResult result = slotDeltaVerifier.verifyContainerClick(
+            expectation,
+            evidence.beforeTargetSlots(),
+            evidence.afterTargetSlots(),
+            evidence.beforePlayerSlots(),
+            evidence.afterPlayerSlots(),
+            evidence.beforeCursor(),
+            evidence.afterCursor(),
+            false);
+
+        String code = result.state() == ActionOutcomeState.CONFIRMED
+            ? MotorReasonCodes.CUSTOM_PROTOCOL_CONFIRMED
+            : result.reasonCode();
+        return Optional.of(new ProtocolEvaluation(
+            result.state(),
+            result.verifiedUnits(),
+            code,
+            "MUI protocol sync: " + result.message(),
+            result.unrelatedMutationObserved()));
+    }
+
+    /**
+     * Resolves the authoritative block coordinate from a live MUI2 {@code ModularContainer}
+     * (rejecting pop-up cover windows, ported from GTNHRTS {@code GtStorageTank}/{@code GtItemHolder}).
+     */
+    public static Optional<BlockPos3> extractTargetPosition(Object containerObj) {
+        return LiveMuiBridge.extractTargetPosition(containerObj);
+    }
+
+    public static boolean isModularUiContainer(Object containerObj) {
+        return LiveMuiBridge.isModularUiContainer(containerObj);
+    }
+
+    private static Integer parseOptionalInt(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static long parseLong(String raw, long fallback) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
+    private static final class LiveMuiBridge {
+
+        private LiveMuiBridge() {}
+
+        static boolean isModularUiContainer(Object obj) {
+            if (!(obj instanceof Container)) {
+                return false;
+            }
+            if (obj instanceof ModularContainer) {
+                return true;
+            }
+            return obj instanceof ModularUIContainer;
+        }
+
+        static Optional<BlockPos3> extractTargetPosition(Object obj) {
+            if (!(obj instanceof ModularContainer)) {
+                return Optional.empty();
+            }
+            ModularContainer mc = (ModularContainer) obj;
+            if (mc.getGuiData() instanceof CoverGuiData) {
+                CoverGuiData coverData = (CoverGuiData) mc.getGuiData();
+                if (coverData.isPopUp()) {
+                    return Optional.empty();
+                }
+                TileEntity te = coverData.getTileEntity();
+                return te == null
+                    ? Optional.<BlockPos3>empty()
+                    : Optional.of(new BlockPos3(te.xCoord, te.yCoord, te.zCoord));
+            }
+            if (mc.getGuiData() instanceof PosGuiData) {
+                PosGuiData posData = (PosGuiData) mc.getGuiData();
+                return Optional.of(new BlockPos3(posData.getX(), posData.getY(), posData.getZ()));
+            }
+            return Optional.empty();
+        }
+    }
+}

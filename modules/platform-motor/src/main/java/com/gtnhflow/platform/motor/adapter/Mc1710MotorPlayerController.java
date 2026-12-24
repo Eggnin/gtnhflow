@@ -1,0 +1,409 @@
+package com.gtnhflow.platform.motor.adapter;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Function;
+
+import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.model.BlockFace;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.ItemKey;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.platform.motor.MotorPlayerController;
+import com.gtnhflow.platform.motor.MotorWorldTopology;
+import com.gtnhflow.platform.motor.nav.Rotation;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.Slot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.MovementInput;
+import net.minecraft.util.Vec3;
+
+/**
+ * Live Minecraft 1.7.10 implementation of {@link MotorPlayerController}
+ * (specs/platform-motor.md §1–§3).
+ *
+ * <p>Movement inputs are layered over the player’s controls. Window and transfer transports
+ * remain disabled until their target identity and receipts have been verified in game.
+ */
+public final class Mc1710MotorPlayerController implements MotorPlayerController {
+
+    private final Map<SimulatedInput, Boolean> simulatedInputs =
+        new EnumMap<SimulatedInput, Boolean>(SimulatedInput.class);
+
+    private final Function<ItemStack, Optional<ItemKey>> itemIdentity;
+
+    public Mc1710MotorPlayerController(Function<ItemStack, Optional<ItemKey>> itemIdentity) {
+        this.itemIdentity = Objects.requireNonNull(itemIdentity, "itemIdentity");
+    }
+
+    private static Minecraft mc() {
+        return Minecraft.getMinecraft();
+    }
+
+    @Override
+    public boolean isWorldLoaded() {
+        Minecraft m = mc();
+        return m != null && m.theWorld != null && m.thePlayer != null;
+    }
+
+    @Override
+    public BlockPos3 playerFeet() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null) {
+            return new BlockPos3(0, 0, 0);
+        }
+        double feetY = p.boundingBox != null ? p.boundingBox.minY : (p.posY - p.yOffset);
+        int blockY = p.onGround ? (int) Math.floor(feetY + 0.52D) : (int) Math.floor(feetY);
+        return new BlockPos3((int) Math.floor(p.posX), blockY, (int) Math.floor(p.posZ));
+    }
+
+    @Override
+    public Vec3d playerExactPosition() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null) {
+            return new Vec3d(0.0D, 0.0D, 0.0D);
+        }
+        double feetY = p.boundingBox != null ? p.boundingBox.minY : (p.posY - p.yOffset);
+        return new Vec3d(p.posX, feetY, p.posZ);
+    }
+
+    @Override
+    public Vec3d playerEyePosition() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null) {
+            return new Vec3d(0.0D, 1.62D, 0.0D);
+        }
+        Vec3 eye = p.getPosition(1.0F);
+        return new Vec3d(eye.xCoord, eye.yCoord, eye.zCoord);
+    }
+
+    @Override
+    public Rotation playerRotation() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null) {
+            return new Rotation(0.0F, 0.0F);
+        }
+        return new Rotation(p.rotationYaw, p.rotationPitch);
+    }
+
+    @Override
+    public boolean isOnGround() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null && p.onGround;
+    }
+
+    @Override
+    public boolean isInWater() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null && p.isInWater();
+    }
+
+    @Override
+    public boolean isOnLadder() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null && p.isOnLadder();
+    }
+
+    @Override
+    public boolean isNativeFlying() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null && p.capabilities != null && p.capabilities.isFlying;
+    }
+
+    @Override
+    public boolean isJetpackEnabled() {
+        return false;
+    }
+
+    @Override
+    public boolean isHoverEnabled() {
+        return false;
+    }
+
+    @Override
+    public double motionX() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null ? p.motionX : 0.0D;
+    }
+
+    @Override
+    public double motionY() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null ? p.motionY : 0.0D;
+    }
+
+    @Override
+    public double motionZ() {
+        EntityPlayerSP p = mc().thePlayer;
+        return p != null ? p.motionZ : 0.0D;
+    }
+
+    @Override
+    public double blockReachDistance() {
+        Minecraft m = mc();
+        if (m != null && m.playerController != null) {
+            return m.playerController.getBlockReachDistance();
+        }
+        return 0.0D;
+    }
+
+    @Override
+    public boolean hasManualPlayerInput() {
+        Minecraft m = mc();
+        if (m == null || m.gameSettings == null) {
+            return false;
+        }
+        return m.gameSettings.keyBindForward.getIsKeyPressed()
+            || m.gameSettings.keyBindBack.getIsKeyPressed()
+            || m.gameSettings.keyBindLeft.getIsKeyPressed()
+            || m.gameSettings.keyBindRight.getIsKeyPressed()
+            || m.gameSettings.keyBindJump.getIsKeyPressed()
+            || m.gameSettings.keyBindSneak.getIsKeyPressed()
+            || m.gameSettings.keyBindSprint.getIsKeyPressed()
+            || m.gameSettings.keyBindAttack.getIsKeyPressed()
+            || m.gameSettings.keyBindUseItem.getIsKeyPressed()
+            || m.currentScreen != null;
+    }
+
+    @Override
+    public MotorWorldTopology captureTopologySnapshot(BlockPos3 targetHint, int chunkRadius) {
+        Minecraft m = mc();
+        return Mc1710WorldTopologyAdapter.capture(
+            m != null ? m.theWorld : null,
+            m != null ? m.thePlayer : null,
+            targetHint,
+            chunkRadius);
+    }
+
+    @Override
+    public void setSimulatedInput(SimulatedInput input, boolean active) {
+        if (active) {
+            simulatedInputs.put(input, Boolean.TRUE);
+        } else {
+            simulatedInputs.remove(input);
+        }
+        if (active) {
+            attachMovementWrapperIfNeeded();
+        }
+    }
+
+    @Override
+    public void applySmoothLook(Rotation targetRotation, float maxTurnDegreesPerTick) {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null || targetRotation == null) {
+            return;
+        }
+        Rotation current = new Rotation(p.rotationYaw, p.rotationPitch);
+        Rotation stepped = Rotation.stepTowards(current, targetRotation, maxTurnDegreesPerTick);
+        p.rotationYaw = Rotation.unwrapYawRelativeTo(p.prevRotationYaw, stepped.yaw());
+        p.rotationPitch = stepped.pitch();
+    }
+
+    @Override
+    public void releaseAllSimulatedInputs(String reason) {
+        simulatedInputs.clear();
+        Minecraft m = mc();
+        if (m != null && m.thePlayer != null && m.thePlayer.movementInput instanceof MotorMovementInput
+            && ((MotorMovementInput) m.thePlayer.movementInput).forced == simulatedInputs) {
+            m.thePlayer.movementInput = ((MotorMovementInput) m.thePlayer.movementInput).delegate;
+        }
+    }
+
+    @Override
+    public int currentOpenWindowId() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null || p.openContainer == null) {
+            return 0;
+        }
+        return p.openContainer.windowId;
+    }
+
+    @Override
+    public String currentOpenContainerType() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null || p.openContainer == null) {
+            return "";
+        }
+        return p.openContainer.getClass().getName();
+    }
+
+    @Override
+    public List<SlotSnapshot> readContainerSlots(int windowId) {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null || p.openContainer == null || p.openContainer.windowId != windowId) {
+            return Collections.emptyList();
+        }
+        Container container = p.openContainer;
+        @SuppressWarnings("unchecked")
+        List<Slot> slots = (List<Slot>) container.inventorySlots;
+        List<SlotSnapshot> out = new ArrayList<SlotSnapshot>(slots.size());
+        for (int i = 0; i < slots.size(); i++) {
+            Slot slot = slots.get(i);
+            if (slot == null || slot.inventory == p.inventory) {
+                continue;
+            }
+            out.add(toSlotSnapshot(slot.slotNumber, slot.getStack()));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    @Override
+    public List<SlotSnapshot> readPlayerInventorySlots() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null || p.inventory == null || p.inventory.mainInventory == null) {
+            return Collections.emptyList();
+        }
+        ItemStack[] main = p.inventory.mainInventory;
+        List<SlotSnapshot> out = new ArrayList<SlotSnapshot>(main.length);
+        for (int i = 0; i < main.length; i++) {
+            out.add(toSlotSnapshot(i, main[i]));
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    @Override
+    public SlotSnapshot readCursorSlot() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null || p.inventory == null) {
+            return SlotSnapshot.unknown(0);
+        }
+        return toSlotSnapshot(0, p.inventory.getItemStack());
+    }
+
+    @Override
+    public Optional<DirectStorageSnapshot> readDirectBlockStorage(BlockPos3 position) {
+        return Optional.empty();
+    }
+
+    private static UnsupportedOperationException unverified() {
+        return new UnsupportedOperationException("未验证真实交互协议，禁止发送");
+    }
+
+    @Override
+    public void sendOpenContainerRightClick(BlockPos3 position, BlockFace face, boolean forceSneak) {
+        throw unverified();
+    }
+
+    @Override
+    public short sendWindowClick(int windowId, int slotIndex, int button, int mode) {
+        throw unverified();
+    }
+
+    @Override
+    public void sendCloseWindow(int windowId) {
+        throw unverified();
+    }
+
+    @Override
+    public void sendRightClickBlock(BlockPos3 position, BlockFace face, boolean forceSneak) {
+        throw unverified();
+    }
+
+    @Override
+    public void sendSelectHotbarSlot(int hotbarSlot) {
+        throw unverified();
+    }
+
+    @Override
+    public void sendPlaceBlock(BlockPos3 position, BlockFace face, boolean forceSneak) {
+        throw unverified();
+    }
+
+    @Override
+    public String sendCustomProtocolTransfer(
+        String adapterId, int windowId, TargetRef targetRef, Map<String, String> parameters) {
+        throw unverified();
+    }
+
+    @Override
+    public void sendDirectBlockInteraction(
+        String adapterId, BlockPos3 position, BlockFace face, Map<String, String> parameters) {
+        throw unverified();
+    }
+
+    private void attachMovementWrapperIfNeeded() {
+        EntityPlayerSP p = mc().thePlayer;
+        if (p == null) {
+            return;
+        }
+        if (!(p.movementInput instanceof MotorMovementInput)) {
+            p.movementInput = new MotorMovementInput(p.movementInput, simulatedInputs);
+        }
+    }
+
+    private SlotSnapshot toSlotSnapshot(int slotIndex, ItemStack stack) {
+        if (stack == null) {
+            return SlotSnapshot.empty(slotIndex);
+        }
+        if (stack.stackSize < 0) {
+            return SlotSnapshot.unknown(slotIndex);
+        }
+        Optional<ItemKey> key;
+        try {
+            key = itemIdentity.apply(stack);
+        } catch (RuntimeException unavailable) {
+            return SlotSnapshot.unknown(slotIndex);
+        }
+        if (key == null || !key.isPresent()) {
+            return SlotSnapshot.unknown(slotIndex);
+        }
+        return stack.stackSize == 0 ? SlotSnapshot.zeroQuantity(slotIndex, key.get())
+            : SlotSnapshot.occupied(slotIndex, key.get(), stack.stackSize);
+    }
+
+    private static final class MotorMovementInput extends MovementInput {
+
+        private final MovementInput delegate;
+        private final Map<SimulatedInput, Boolean> forced;
+
+        MotorMovementInput(MovementInput delegate, Map<SimulatedInput, Boolean> forced) {
+            this.delegate = delegate;
+            this.forced = forced;
+        }
+
+        @Override
+        public void updatePlayerMoveState() {
+            if (delegate != null) {
+                delegate.updatePlayerMoveState();
+                this.moveStrafe = delegate.moveStrafe;
+                this.moveForward = delegate.moveForward;
+                this.jump = delegate.jump;
+                this.sneak = delegate.sneak;
+            } else {
+                this.moveStrafe = 0.0F;
+                this.moveForward = 0.0F;
+                this.jump = false;
+                this.sneak = false;
+            }
+            if (moveForward != 0 || moveStrafe != 0 || jump || sneak) {
+                return;
+            }
+            if (Boolean.TRUE.equals(forced.get(SimulatedInput.MOVE_FORWARD))) {
+                this.moveForward = 1.0F;
+            } else if (Boolean.TRUE.equals(forced.get(SimulatedInput.MOVE_BACK))) {
+                this.moveForward = -1.0F;
+            }
+            if (Boolean.TRUE.equals(forced.get(SimulatedInput.MOVE_LEFT))) {
+                this.moveStrafe = 1.0F;
+            } else if (Boolean.TRUE.equals(forced.get(SimulatedInput.MOVE_RIGHT))) {
+                this.moveStrafe = -1.0F;
+            }
+            if (Boolean.TRUE.equals(forced.get(SimulatedInput.JUMP))) {
+                this.jump = true;
+            }
+            if (Boolean.TRUE.equals(forced.get(SimulatedInput.SNEAK))) {
+                this.sneak = true;
+                this.moveStrafe = (float) (this.moveStrafe * 0.3D);
+                this.moveForward = (float) (this.moveForward * 0.3D);
+            }
+        }
+    }
+}

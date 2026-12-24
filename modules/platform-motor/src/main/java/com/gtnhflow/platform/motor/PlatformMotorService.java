@@ -1,0 +1,313 @@
+package com.gtnhflow.platform.motor;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.BiFunction;
+
+import com.gtnhflow.api.internal.hook.ContainerHookDecision;
+import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
+import com.gtnhflow.api.internal.hook.ContainerWindowHook;
+import com.gtnhflow.api.internal.motor.ControlLeaseReport;
+import com.gtnhflow.api.internal.motor.ControlLeaseState;
+import com.gtnhflow.api.internal.motor.MotorExecutionReport;
+import com.gtnhflow.api.internal.motor.MotorPrecheckResult;
+import com.gtnhflow.api.internal.motor.MotorReportListener;
+import com.gtnhflow.api.internal.motor.MotorService;
+import com.gtnhflow.api.internal.permit.ActionPermit;
+import com.gtnhflow.api.internal.permit.ControlLease;
+import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
+import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
+import com.gtnhflow.api.publicapi.action.ActionRequest;
+import com.gtnhflow.api.publicapi.action.ExecutionMode;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
+import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+import com.gtnhflow.api.publicapi.model.SlotSnapshot;
+import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
+import com.gtnhflow.platform.motor.container.AtomicExecutionCoordinator;
+import com.gtnhflow.platform.motor.container.ProtocolAdapter;
+import com.gtnhflow.platform.motor.nav.ContinuousLeaseController;
+import com.gtnhflow.platform.motor.nav.ReachabilityAnalyzer;
+
+/**
+ * Primary {@code platform-motor} service implementing {@link MotorService},
+ * {@link ContainerWindowHook}, and {@link SessionLifecycleListener}
+ * (specs/platform-motor.md, specs/platform-core.md §2/§4).
+ *
+ * <p>Executes exclusively on the client main thread, never self-authorizes, never retries business
+ * actions on its own, and submits purely factual before/after reports to {@code platform-runtime}.
+ */
+public final class PlatformMotorService implements MotorService, ContainerWindowHook, SessionLifecycleListener {
+
+    private final MotorClock clock;
+    private final ContinuousLeaseController leaseController;
+    private final AtomicExecutionCoordinator atomicCoordinator;
+    private final ReachabilityAnalyzer reachabilityAnalyzer;
+
+    private MotorReportListener reportListener;
+    private SessionId activeSessionId;
+    private DimensionId activeDimensionId;
+
+    public PlatformMotorService(
+        MotorClock clock,
+        MotorPlayerController playerController,
+        DiagnosticsSink diagnosticsSink,
+        BiFunction<ControlLease, Long, LeaseRenewalStatus> renewLease,
+        List<ProtocolAdapter> protocolAdapters) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        Objects.requireNonNull(playerController, "playerController");
+        this.reachabilityAnalyzer = new ReachabilityAnalyzer();
+        this.leaseController = new ContinuousLeaseController(
+            clock,
+            playerController,
+            reachabilityAnalyzer,
+            diagnosticsSink,
+            renewLease);
+        this.atomicCoordinator = new AtomicExecutionCoordinator(
+            clock,
+            playerController,
+            reachabilityAnalyzer,
+            diagnosticsSink,
+            protocolAdapters);
+    }
+
+    public ReachabilityAnalyzer reachabilityAnalyzer() {
+        return reachabilityAnalyzer;
+    }
+
+    @Override
+    public void setReportListener(MotorReportListener listener) {
+        this.reportListener = listener;
+    }
+
+    @Override
+    public MotorPrecheckResult evaluateFeasibility(ActionRequest request) {
+        Objects.requireNonNull(request, "request");
+        if (!isCurrent(request.targetRef())) {
+            return new MotorPrecheckResult(false, MotorReasonCodes.SESSION_STALE, "会话或维度已失效", Collections.emptyMap());
+        }
+        if (leaseController.hasActiveLease()) {
+            return new MotorPrecheckResult(false, MotorReasonCodes.LEASE_ACTIVE, "已有连续控制租约", Collections.emptyMap());
+        }
+        if (request.executionMode() == ExecutionMode.CONTINUOUS_LEASE) {
+            if (atomicCoordinator.blocksContinuousControl()) {
+                return new MotorPrecheckResult(false, MotorReasonCodes.WINDOW_CONFLICT,
+                    "窗口、光标或在途动作尚未释放", Collections.emptyMap());
+            }
+            return leaseController.evaluateFeasibility(request);
+        }
+        return atomicCoordinator.evaluateFeasibility(request);
+    }
+
+    @Override
+    public MotorExecutionReport executeAtomic(ActionPermit permit) {
+        Objects.requireNonNull(permit, "permit");
+        if (!isCurrent(permit.targetRef()) || !permit.sessionId().equals(activeSessionId)) {
+            return new MotorExecutionReport(permit.actionId(), ActionOutcomeState.NOT_SENT,
+                MotorReasonCodes.SESSION_STALE, "会话或维度已失效", 0L, null,
+                Collections.emptyList(), Collections.emptyList(), Collections.emptySet(), false, clock.monotonicNanos());
+        }
+        if (leaseController.hasActiveLease()) {
+            return new MotorExecutionReport(permit.actionId(), ActionOutcomeState.NOT_SENT,
+                MotorReasonCodes.LEASE_ACTIVE, "已有连续控制租约", 0L, null, Collections.emptyList(),
+                Collections.emptyList(), Collections.emptySet(), false, clock.monotonicNanos());
+        }
+        return atomicCoordinator.executeAtomic(permit);
+    }
+
+    @Override
+    public ControlLeaseReport startOrContinueLease(ControlLease lease) {
+        Objects.requireNonNull(lease, "lease");
+        if (!isCurrent(lease.targetRef()) || !lease.sessionId().equals(activeSessionId)) {
+            return new ControlLeaseReport(lease.leaseId(), lease.taskId(), lease.generation(), lease.actionKind(),
+                ControlLeaseState.BLOCKED, MotorReasonCodes.SESSION_STALE, "会话或维度已失效",
+                null, null, null, null, Collections.emptyMap(), clock.monotonicNanos());
+        }
+        if (atomicCoordinator.blocksContinuousControl()) {
+            return new ControlLeaseReport(lease.leaseId(), lease.taskId(), lease.generation(), lease.actionKind(),
+                ControlLeaseState.BLOCKED, MotorReasonCodes.WINDOW_CONFLICT, "窗口、光标或在途动作尚未释放",
+                null, null, null, null, Collections.emptyMap(), clock.monotonicNanos());
+        }
+        return leaseController.startOrContinueLease(lease);
+    }
+
+    private boolean isCurrent(TargetRef target) {
+        return target.sessionId().equals(activeSessionId) && target.dimensionId().equals(activeDimensionId);
+    }
+
+    @Override
+    public void onClientTick(long nowMonotonicNanos) {
+        ControlLeaseReport leaseReport = leaseController.onClientTick(nowMonotonicNanos);
+        if (leaseReport != null) {
+            deliverLeaseReport(leaseReport);
+        }
+        MotorExecutionReport atomicReport = atomicCoordinator.onClientTick(nowMonotonicNanos);
+        if (atomicReport != null) {
+            deliverAtomicReport(atomicReport);
+        }
+    }
+
+    @Override
+    public void releaseAllSimulatedInputs(String reason) {
+        // Emergency stop & player takeover MUST immediately release all simulated inputs and
+        // preserve cursor items / player windows without depending on diagnostics or network.
+        ControlLeaseReport leaseReport = leaseController.releaseAllSimulatedInputs(reason);
+        MotorExecutionReport atomicReport = atomicCoordinator.onEmergencyOrTakeover(reason);
+        if (atomicReport != null) {
+            deliverAtomicReport(atomicReport);
+        }
+        if (leaseReport != null) {
+            deliverLeaseReport(leaseReport);
+        }
+    }
+
+    @Override
+    public Optional<ContainerSessionId> activeContainerSession() {
+        return atomicCoordinator.activeContainerSession();
+    }
+
+    // --- ContainerWindowHook ---
+
+    @Override
+    public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
+        if (leaseController.hasActiveLease()) {
+            releaseAllSimulatedInputs(MotorReasonCodes.PLAYER_TAKEOVER);
+        }
+        List<MotorExecutionReport> reports = new ArrayList<MotorExecutionReport>(1);
+        ContainerHookDecision decision = atomicCoordinator.onWindowOpen(event, reports);
+        for (MotorExecutionReport report : reports) {
+            deliverAtomicReport(report);
+        }
+        return decision;
+    }
+
+    @Override
+    public void onWindowClosed(int windowId, long closedAtMonotonicNanos) {
+        MotorExecutionReport report = atomicCoordinator.onWindowClosed(windowId, closedAtMonotonicNanos);
+        if (report != null) {
+            deliverAtomicReport(report);
+        }
+    }
+
+    @Override
+    public void onTransactionConfirmed(
+        int windowId,
+        short actionNumber,
+        boolean accepted,
+        long receivedAtMonotonicNanos) {
+        MotorExecutionReport report = atomicCoordinator.onTransactionConfirmed(
+            windowId,
+            actionNumber,
+            accepted,
+            receivedAtMonotonicNanos);
+        if (report != null) {
+            deliverAtomicReport(report);
+        }
+    }
+
+    // --- Main-thread sync feeds for S30/S2F, Type B custom packets, and Type C direct blocks ---
+
+    public void onWindowItemsSynced(
+        int windowId,
+        List<SlotSnapshot> containerSlots,
+        List<SlotSnapshot> playerSlots,
+        SlotSnapshot cursorSlot,
+        long receivedAtMonotonicNanos) {
+        MotorExecutionReport report = atomicCoordinator.onWindowItemsSynced(
+            windowId,
+            containerSlots,
+            playerSlots,
+            cursorSlot,
+            receivedAtMonotonicNanos);
+        if (report != null) {
+            deliverAtomicReport(report);
+        }
+    }
+
+    public void onCustomProtocolUpdate(
+        String adapterId,
+        int windowId,
+        List<SlotSnapshot> containerSlots,
+        List<SlotSnapshot> playerSlots,
+        SlotSnapshot cursorSlot,
+        Map<String, String> protocolAttributes,
+        long receivedAtMonotonicNanos) {
+        MotorExecutionReport report = atomicCoordinator.onCustomProtocolUpdate(
+            adapterId,
+            windowId,
+            containerSlots,
+            playerSlots,
+            cursorSlot,
+            protocolAttributes,
+            receivedAtMonotonicNanos);
+        if (report != null) {
+            deliverAtomicReport(report);
+        }
+    }
+
+    public void onDirectBlockStorageSynced(
+        BlockPos3 targetPosition,
+        MotorPlayerController.DirectStorageSnapshot afterStorage,
+        List<SlotSnapshot> afterPlayerSlots,
+        long receivedAtMonotonicNanos) {
+        MotorExecutionReport report = atomicCoordinator.onDirectBlockStorageSynced(
+            targetPosition,
+            afterStorage,
+            afterPlayerSlots,
+            receivedAtMonotonicNanos);
+        if (report != null) {
+            deliverAtomicReport(report);
+        }
+    }
+
+    // --- SessionLifecycleListener ---
+
+    @Override
+    public void onSessionStarted(SessionId sessionId, DimensionId dimensionId, long epochMillis) {
+        this.activeSessionId = Objects.requireNonNull(sessionId, "sessionId");
+        this.activeDimensionId = Objects.requireNonNull(dimensionId, "dimensionId");
+        leaseController.onSessionInvalidated("NEW_SESSION_STARTED");
+        atomicCoordinator.onSessionInvalidated("NEW_SESSION_STARTED");
+    }
+
+    @Override
+    public void onSessionInvalidated(SessionId previousSessionId, String reason, long epochMillis) {
+        if (!Objects.equals(previousSessionId, activeSessionId)) {
+            return;
+        }
+        this.activeSessionId = null;
+        this.activeDimensionId = null;
+        String effective = reason == null ? MotorReasonCodes.SESSION_STALE : reason;
+        leaseController.onSessionInvalidated(effective);
+        atomicCoordinator.onSessionInvalidated(effective);
+    }
+
+    public Optional<SessionId> activeSessionId() {
+        return Optional.ofNullable(activeSessionId);
+    }
+
+    public Optional<DimensionId> activeDimensionId() {
+        return Optional.ofNullable(activeDimensionId);
+    }
+
+    private void deliverAtomicReport(MotorExecutionReport report) {
+        MotorReportListener listener = this.reportListener;
+        if (listener != null) {
+            listener.onAtomicExecutionReport(report);
+        }
+    }
+
+    private void deliverLeaseReport(ControlLeaseReport report) {
+        MotorReportListener listener = this.reportListener;
+        if (listener != null) {
+            listener.onControlLeaseReport(report);
+        }
+    }
+}
