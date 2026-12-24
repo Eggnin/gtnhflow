@@ -4,3 +4,10 @@
 - **允许依赖**：仅 `platform-api`（必要公共值 + 受限钩子契约）与 `compileOnly` 目标类。
 - **核心禁区**：严禁写缓存策略、业务判断、任务状态或插件引用；网络回调不得访问世界或 GUI 对象；未绑定或目标缺失时保留玩家原行为。
 - **主规格与验收**：[specs/platform-core.md](../../specs/platform-core.md) · [specs/platform-perception.md](../../specs/platform-perception.md) · [docs/ACCEPTANCE.md](../../docs/ACCEPTANCE.md)
+
+## 接线与验证
+
+- 装配在客户端主线程构造 `PlatformMixinHookBinding(diagnostics::record)`，进入会话时绑定，退出或更换会话先解绑。诊断接收端须能从网络线程接收不可变事件。早期加载器由装配清单声明，晚期加载器由 UniMixins 的 `@LateMixin` 发现。
+- MC 1.7.10 的 `displayGuiScreen` 在 Forge 事件通过后才写入 `currentScreen`。原版箱的 S2D 不带坐标，窗口号在显示返回后才赋值。此处只通知实际观察值，不取消 GUI、不填充推测身份。S32 只在原处理返回后转交。
+- WAILA 仅在客户端匹配已核验版本时加载。只对 `Message0x02TENBTData` 的单次 `setNBTData` 写入应用即时决定，字段归属和证据判定由感知模块负责。版本变更须复核发送端字段和回包写入点。
+- 运行 `gradlew.bat --offline :platform-mixins:test` 检查钩子、依赖字节码及生成的 refmap 和 SRG。再运行 `gradlew.bat --offline :app-bootstrap:test --tests "*ArchitectureBoundaryB01Test"` 检查模块边界。整合包中的实际加载、其他注入的影响和 HUD 显示仍需实机验证。

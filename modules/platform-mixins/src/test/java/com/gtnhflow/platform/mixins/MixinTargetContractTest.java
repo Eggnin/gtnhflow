@@ -1,0 +1,183 @@
+package com.gtnhflow.platform.mixins;
+
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityClientPlayerMP;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.play.server.S32PacketConfirmTransaction;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.spongepowered.asm.lib.ClassReader;
+import org.spongepowered.asm.lib.Opcodes;
+import org.spongepowered.asm.lib.Type;
+import org.spongepowered.asm.lib.tree.AbstractInsnNode;
+import org.spongepowered.asm.lib.tree.ClassNode;
+import org.spongepowered.asm.lib.tree.FieldInsnNode;
+import org.spongepowered.asm.lib.tree.MethodInsnNode;
+import org.spongepowered.asm.lib.tree.MethodNode;
+import org.spongepowered.asm.lib.tree.VarInsnNode;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.gtnhflow.api.internal.hook.TelemetryHookDecision;
+import com.gtnhflow.platform.mixins.early.MixinClientScreen;
+import com.gtnhflow.platform.mixins.early.MixinEntityClientPlayerMP;
+import com.gtnhflow.platform.mixins.early.MixinNetHandlerPlayClient;
+import com.gtnhflow.platform.mixins.late.waila.MixinWailaMessage0x02TENBTData;
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+
+import cpw.mods.fml.common.Mod;
+import mcp.mobius.waila.Waila;
+import mcp.mobius.waila.api.impl.DataAccessorCommon;
+import mcp.mobius.waila.network.Message0x02TENBTData;
+
+/** Optional injection must still match the pinned client. Inspect class files without starting the game. */
+final class MixinTargetContractTest {
+
+    @Test
+    void clientTargetsResolveInPatchedMcAndInBothGeneratedRefmapContexts() throws Exception {
+        JsonObject refmap = new Gson().fromJson(
+            MixinLoaderAndConfigTest.readResource("/mixins.gtnhflow.refmap.json"), JsonObject.class);
+        JsonObject mappings = refmap.getAsJsonObject("mappings");
+        Assertions.assertEquals(mappings, refmap.getAsJsonObject("data").getAsJsonObject("searge"));
+        Assertions.assertEquals(3, mappings.entrySet().size());
+
+        Inject display = MixinClientScreen.class.getDeclaredMethod("gtnhflow$onDisplayGuiScreen",
+            GuiScreen.class, CallbackInfo.class).getAnnotation(Inject.class);
+        assertTarget(mappings, MixinClientScreen.class, Minecraft.class, display, "func_147108_a", "FIELD");
+        At write = display.at()[0];
+        Assertions.assertEquals(Opcodes.PUTFIELD, write.opcode());
+        Assertions.assertEquals(0, write.ordinal());
+        String screenMixin = Type.getInternalName(MixinClientScreen.class);
+        Assertions.assertEquals("Lnet/minecraft/client/Minecraft;field_71462_r:Lnet/minecraft/client/gui/GuiScreen;",
+            mappings.getAsJsonObject(screenMixin).get(write.target()).getAsString());
+        String shadows = MixinLoaderAndConfigTest.readResource("/mixins.gtnhflow.srg");
+        Assertions.assertTrue(shadows.contains("FD: " + screenMixin + "/currentScreen " + screenMixin + "/field_71462_r"));
+        Assertions.assertTrue(shadows.contains("FD: " + screenMixin + "/thePlayer " + screenMixin + "/field_71439_g"));
+
+        Inject close = MixinEntityClientPlayerMP.class.getDeclaredMethod("gtnhflow$onCloseScreenNoPacket",
+            CallbackInfo.class).getAnnotation(Inject.class);
+        assertTarget(mappings, MixinEntityClientPlayerMP.class, EntityClientPlayerMP.class,
+            close, "func_92015_f", "HEAD");
+        Inject tx = MixinNetHandlerPlayClient.class.getDeclaredMethod("gtnhflow$onConfirmTransaction",
+            S32PacketConfirmTransaction.class, CallbackInfo.class).getAnnotation(Inject.class);
+        assertTarget(mappings, MixinNetHandlerPlayClient.class, NetHandlerPlayClient.class,
+            tx, "func_147239_a", "RETURN");
+    }
+
+    @Test
+    void forgeCancellationReturnsAndReplacementUpdatesArgumentBeforeOnlyScreenWrite() throws Exception {
+        MethodNode display = target(Minecraft.class, "displayGuiScreen(Lnet/minecraft/client/gui/GuiScreen;)V");
+        int cancelledReturn = -1;
+        int replacement = -1;
+        int writes = 0;
+        for (AbstractInsnNode insn : display.instructions) {
+            if (insn.getOpcode() == Opcodes.RETURN && writes == 0) {
+                cancelledReturn = display.instructions.indexOf(insn);
+            }
+            if (insn instanceof FieldInsnNode) {
+                FieldInsnNode field = (FieldInsnNode) insn;
+                if (field.getOpcode() == Opcodes.GETFIELD && field.owner.endsWith("/GuiOpenEvent")
+                    && "gui".equals(field.name)) {
+                    replacement = display.instructions.indexOf(insn);
+                    Assertions.assertEquals(Opcodes.ASTORE, insn.getNext().getOpcode());
+                    Assertions.assertEquals(1, ((VarInsnNode) insn.getNext()).var);
+                }
+                if (field.getOpcode() == Opcodes.PUTFIELD && "currentScreen".equals(field.name)) {
+                    Assertions.assertTrue(cancelledReturn >= 0 && replacement > cancelledReturn);
+                    writes++;
+                }
+            }
+        }
+        Assertions.assertEquals(1, writes);
+    }
+
+    @Test
+    void wailaWrapsOnlyTheTypedHandlersSingleHudWrite() throws Exception {
+        Mod mod = Waila.class.getAnnotation(Mod.class);
+        Assertions.assertEquals(GtnhFlowLateMixinLoader.WAILA_MOD_ID, mod.modid());
+        Assertions.assertEquals(GtnhFlowLateMixinLoader.WAILA_VERSION, mod.version());
+        WrapWithCondition wrap = hudHandler().getAnnotation(WrapWithCondition.class);
+        Assertions.assertEquals(0, wrap.require());
+        Assertions.assertFalse(wrap.remap());
+        Assertions.assertEquals("INVOKE", wrap.at()[0].value());
+        Assertions.assertEquals(0, wrap.at()[0].ordinal());
+        MethodNode method = target(Message0x02TENBTData.class, wrap.method()[0]);
+        Assertions.assertEquals(0, method.access & (Opcodes.ACC_BRIDGE | Opcodes.ACC_STATIC));
+        int writes = 0;
+        for (AbstractInsnNode insn : method.instructions) {
+            if (insn.getOpcode() == Opcodes.INVOKEVIRTUAL) {
+                MethodInsnNode call = (MethodInsnNode) insn;
+                String selector = "L" + call.owner + ";" + call.name + call.desc;
+                if (wrap.at()[0].target().equals(selector)) {
+                    writes++;
+                }
+            }
+        }
+        Assertions.assertEquals(1, writes);
+        Assertions.assertEquals(void.class, DataAccessorCommon.class.getMethod("setNBTData", NBTTagCompound.class)
+            .getReturnType());
+    }
+
+    @Test
+    void actualConditionAllowsUnboundInvalidExceptionalAndPassivePackets() throws Exception {
+        Method handler = hudHandler();
+        handler.setAccessible(true);
+        Object mixin = new MixinWailaMessage0x02TENBTData() {};
+        NBTTagCompound packet = new NBTTagCompound();
+        packet.setInteger("WailaX", 0);
+        packet.setInteger("WailaY", 64);
+        packet.setInteger("WailaZ", -3);
+        packet.setString("WailaID", "tile");
+        AtomicInteger failures = new AtomicInteger();
+        PlatformMixinHookBinding binding = new PlatformMixinHookBinding(event -> failures.incrementAndGet());
+        try {
+            Assertions.assertEquals(Boolean.TRUE, handler.invoke(mixin, null, packet));
+            binding.bindTelemetryHook(payload -> TelemetryHookDecision.PASS_THROUGH);
+            Assertions.assertEquals(Boolean.TRUE, handler.invoke(mixin, null, packet));
+            binding.bindTelemetryHook(payload -> TelemetryHookDecision.SUPPRESS_HUD_UPDATE);
+            Assertions.assertEquals(Boolean.FALSE, handler.invoke(mixin, null, packet));
+            Assertions.assertEquals(Boolean.TRUE, handler.invoke(mixin, null, new NBTTagCompound()));
+            binding.bindTelemetryHook(payload -> { throw new IllegalArgumentException(); });
+            Assertions.assertEquals(Boolean.TRUE, handler.invoke(mixin, null, packet));
+            Assertions.assertEquals(2, failures.get());
+        } finally {
+            binding.unbindAll();
+        }
+    }
+
+    private static Method hudHandler() throws Exception {
+        return MixinWailaMessage0x02TENBTData.class.getDeclaredMethod("gtnhflow$allowHudWrite",
+            DataAccessorCommon.class, NBTTagCompound.class);
+    }
+
+    private static void assertTarget(JsonObject mappings, Class<?> mixin, Class<?> owner,
+        Inject inject, String srgName, String at) throws Exception {
+        Assertions.assertFalse(inject.cancellable());
+        Assertions.assertEquals(0, inject.require());
+        Assertions.assertEquals(at, inject.at()[0].value());
+        String selector = inject.method()[0];
+        MethodNode method = target(owner, selector);
+        String mapped = "L" + Type.getInternalName(owner) + ";" + srgName + method.desc;
+        Assertions.assertEquals(mapped, mappings.getAsJsonObject(Type.getInternalName(mixin)).get(selector).getAsString());
+    }
+
+    private static MethodNode target(Class<?> owner, String selector) throws Exception {
+        ClassNode node = new ClassNode();
+        try (InputStream bytes = owner.getResourceAsStream("/" + Type.getInternalName(owner) + ".class")) {
+            Assertions.assertNotNull(bytes);
+            new ClassReader(bytes).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        }
+        return node.methods.stream().filter(method -> selector.equals(method.name + method.desc)).findFirst()
+            .orElseThrow(() -> new AssertionError(owner.getName() + "." + selector));
+    }
+}

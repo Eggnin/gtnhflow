@@ -104,6 +104,11 @@ dependencies {
 
     testImplementation(platform("org.junit:junit-bom:$junitVersion"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation(rfgMcClasspath)
+    testImplementation("io.github.legacymoddingmc:unimixins:$unimixinsVersion:dev") { isTransitive = false }
+    testImplementation("com.github.GTNewHorizons:waila:$wailaVersion:dev") { isTransitive = false }
+    // Test the annotation processor outputs used by the merged artifact without running reobfJar.
+    testRuntimeOnly(files(mixinGeneratedDir).builtBy(tasks.named("compileJava")))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
