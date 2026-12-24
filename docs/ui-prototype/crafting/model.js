@@ -41,6 +41,10 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
   const orders = [
     {id:142,item:'circuit',count:32,done:20,state:'运行中',gen:1},
     {id:143,item:'cable',count:16,done:0,state:'排队中',gen:1},
+    {id:140,item:'wire',count:24,done:0,state:'排队中',gen:1},
+    {id:139,item:'alloy',count:6,done:0,state:'排队中',gen:1},
+    {id:138,item:'resistor',count:12,done:0,state:'排队中',gen:1},
+    {id:137,item:'raw',count:4,done:0,state:'排队中',gen:1},
     {id:141,item:'alloy',count:8,done:3,state:'已取消',gen:1}
   ]
   const live = o=>['排队中','运行中','已暂停'].includes(o.state)

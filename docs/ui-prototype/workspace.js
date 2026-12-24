@@ -11,10 +11,10 @@ function createWorkspace(game, preview, prefs, record) {
       <button data-act="layout:${side}+" aria-label="增加${labels[side]}留位">+</button>
     </div></div>`
   const settings=()=>`<div class="stack box fit-settings">
-    <div class="spread"><h4>NEI 留位</h4><button class="link small" data-act="layout:reset">恢复默认</button></div>
+    <div class="spread"><h4>面板与 NEI 留位</h4><button class="link small" data-act="layout:reset">恢复默认布局</button></div>
     ${stepper('left')}${stepper('right')}
     <button class="btn" data-act="layout:fill"><span></span><kbd>O</kbd></button>
-    <small class="mid">拖动两边的金属把手可按列调节。单侧调到 0 列即可收起。</small>
+    <small class="mid">外框按列为 NEI 留位，内部分隔条调整面板大小。双击分隔条复位，右下角的锁可防止误拖。</small>
   </div>`
   let sizes, shown, drag, blocked=false
   function measure() {
@@ -39,18 +39,21 @@ function createWorkspace(game, preview, prefs, record) {
   const maxFor=side=>Math.min(sizes.limit,sizes.capacity-shown[other(side)])
   function sync(inDialog=blocked) {
     blocked=inDialog
+    const locked=app.classList.contains('layout-locked')
+    const reset=app.querySelector('[data-act="layout:reset"]')
+    if(reset) reset.disabled=locked
     const full=shown.left+shown.right===0
     for (const button of app.querySelectorAll('[data-act="layout:fill"]')) {
       const caption=full?'恢复 NEI':'铺满'
       button.querySelector('span').textContent=caption
       button.setAttribute('aria-label',caption)
       button.title=full?'恢复上次的 NEI 留位 (O)':'铺满窗口，收起两侧 NEI (O)'
-      button.disabled=!sizes.capacity
+      button.disabled=!sizes.capacity||locked
     }
     for (const side of Object.keys(labels)) {
       const count=shown[side], max=maxFor(side)
       const grip=handles[side]
-      grip.hidden=!sizes.capacity || blocked
+      grip.hidden=!sizes.capacity || blocked || locked
       grip.classList.toggle('flush',count===0)
       grip.setAttribute('aria-valuenow',count)
       grip.setAttribute('aria-valuemax',max)
@@ -59,8 +62,8 @@ function createWorkspace(game, preview, prefs, record) {
       const output=app.querySelector(`[data-cols="${side}"]`)
       if (output) {
         output.value=count+' 列'
-        output.previousElementSibling.disabled=count===0
-        output.nextElementSibling.disabled=count>=max
+        output.previousElementSibling.disabled=locked||count===0
+        output.nextElementSibling.disabled=locked||count>=max
       }
     }
     preview.inert(blocked)

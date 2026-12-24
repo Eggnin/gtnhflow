@@ -1,4 +1,4 @@
-function createKit() {
+function createKit(pack) {
   const paths = {
     width: 'M2 4v16M22 4v16M5 12h14M9 8l-4 4 4 4M15 8l4 4-4 4',
     split: 'M3 4h18v16H3zM15 4v16',
@@ -36,21 +36,9 @@ function createKit() {
     shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8.5 11.5 11 14l5-5',
     star:'M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z'
   }
-  const masks={
-    hammer:'M6 1h4v1h1v1h2v1h1v2h1v2h-1v2h-2V9h-1V8H9v1H8v1H7v1H6v1H5v1H4v1H3v1H1v-3h1v-1h1v-1h1V9h1V8h1V7h1V6H6V5H5V2h1Z',
-    layers:'M1 4h1V3h2V2h8v1h2v1h1v5h-1v3h-2v1h-2v1H6v-1H4v-1H2V9H1ZM2 6v2h2v1h2v1h1V8H6V7H4V6ZM14 6h-2v1h-2v1H9v2h1V9h2V8h2Z',
-    tree:'M6 1h4v4H9v2h5v4h1v4h-4v-4h1V9H9v2h1v4H6v-4h1V9H4v2h1v4H1v-4h1V7h5V5H6Z',
-    queue:'M3 2h3V1h4v1h3v1h1v11h-1v1H3v-1H2V3h1ZM5 5v2h6V5ZM5 8v1h6V8ZM5 11v1h4v-1Z',
-    machine:'M1 2h14v12H1ZM3 4v5h10V4ZM4 5h1v3H4Zm3 0h2v3H7Zm4 0h1v3h-1ZM3 11v1h4v-1Zm8 0v1h2v-1Z',
-    log:'M4 1h10v13H4v1H2V3h1V2h1ZM5 3v9h1V3ZM8 4v2h4V4ZM8 8v1h3V8Z',
-    gear:'M6 1h4v2h1V2h2v1h1v2h-1v1h2v4h-2v1h1v2h-1v1h-2v-1h-1v2H6v-2H5v1H3v-1H2v-2h1v-1H1V6h2V5H2V3h1V2h2v1h1ZM6 5v1H5v4h1v1h4v-1h1V6h-1V5Z',
-    width:'M1 2h2v12H1ZM13 2h2v12h-2ZM6 5h1v2h2V5h1v1h1v1h1v2h-1v1h-1v1H9V9H7v2H6v-1H5V9H4V7h1V6h1Z',
-    plus:'M6 2h4v4h4v4h-4v4H6v-4H2V6h4Z',
-    warn:'M7 1h2v2h1v2h1v2h1v2h1v2h1v2h1v2H1v-2h1v-2h1V9h1V7h1V5h1V3h1ZM7 6v4h2V6ZM7 11v2h2v-2Z',
-    shield:'M1 3h3V2h3V1h2v1h3v1h3v5h-1v3h-2v2h-2v1H9v1H7v-1H6v-1H4v-2H2V8H1Z',
-    stop:'M5 1h6v1h2v1h1v2h1v6h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2ZM5 5v6h6V5Z'
-  }
-  const glyph = id=>masks[id] ? `<svg class="glyph" shape-rendering="crispEdges" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="${masks[id]}"/></svg>` : icon(id)
+  const glyph=id=>pack(id)||icon(id)
+  const divider=(id,label,horizontal=false)=>
+    `<div class="divider" role="separator" data-divider="${id}" aria-orientation="${horizontal?'horizontal':'vertical'}" aria-label="${label}" title="${label} · 双击恢复默认"><i></i></div>`
   const icon = (id, cls='') => `<svg aria-hidden="true" viewBox="0 0 24 24" class="icon ${cls}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[id]}"/></svg>`
   const square = (id, title, action, cls='') =>
     `<button class="square ${cls}" title="${title}" aria-label="${title}" data-act="${action}">${icon(id)}</button>`
@@ -64,5 +52,5 @@ function createKit() {
     }
     return object
   }
-  return Object.freeze({ glyph, icon, square, toggle, bar, freeze })
+  return Object.freeze({ divider, glyph, icon, square, toggle, bar, freeze })
 }

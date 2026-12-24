@@ -1,0 +1,99 @@
+/* Dividers live on both sides of the main view. They do not handle canvas gestures. */
+.divider { position:relative; flex:none; z-index:2; display:grid; place-items:center; touch-action:none;
+  background:var(--steel); cursor:col-resize; width:8px; box-shadow:inset 1px 0 #ffffff55,inset -1px 0 #10112040 }
+.divider::after {content:"";position:absolute;inset:0 -2px}
+.divider i { width:5px;height:35px;background:repeating-linear-gradient(0deg,var(--rim) 0 2px,#eef2ff 2px 4px,var(--edge) 4px 6px) }
+.divider[aria-orientation=horizontal] { width:100%;height:9px;cursor:row-resize;
+  box-shadow:inset 0 1px #ffffff66,inset 0 -1px #10112040}
+.divider[aria-orientation=horizontal]::after {inset:-2px 0}
+.divider[aria-orientation=horizontal] i {width:35px;height:5px;background:repeating-linear-gradient(90deg,var(--rim) 0 2px,#eef2ff 2px 4px,var(--edge) 4px 6px)}
+.divider:hover,.divider.resizing {background:var(--accent)}
+.layout-locked .divider {cursor:default;pointer-events:none;box-shadow:none;background:var(--shell)}
+.layout-locked .divider i {opacity:.18}
+[data-act="layout:lock"][aria-pressed=true] {background:#ffe2aa;border-color:#996544}
+.utilities .glyph {width:17px;height:17px;filter:none}
+.compact-cost {color:#f2f2f2}
+.focus-mode .canvas-foot .legend {display:none}
+.viewport.upright .stage {inset:0}
+.upright .stage .node {translate:-50% 0;width:min(29cqw,196px);right:auto}
+.upright .stage .node-top {height:min(13cqh,68px)}
+.upright .stage .process .node-top,.upright .stage .output .node-top {height:min(15cqh,78px)}
+.rotated .icon {transform:rotate(90deg)}
+@container (width < 540px) {
+  .upright .stage .source .node-top {flex-direction:row;gap:3px}
+  .upright .stage .machine {flex-wrap:nowrap}
+  .upright .stage .alternates {width:auto}
+  .upright .stage .machine>.icon {display:none}
+  .upright .stage .node-top .sprite {width:25px;height:25px}
+  .upright .stage .count {font-size:11px}
+}
+@container (width < 405px) {
+  .upright .stage .node-top {flex-direction:column!important;height:auto}
+  .upright .stage .node-top .sprite {width:22px;height:22px}
+  .upright .stage .machine .alternates {display:none}
+}
+@container frame (width < 940px) {
+  .canvas-head .row {gap:3px}
+  .canvas-head .square {width:28px}
+  .canvas-head .group button {padding-inline:5px}
+  .canvas-head .group .icon {display:none}
+}
+@container frame (width < 685px) {
+  .plan .cost>.spread:nth-child(-n+2) {display:flex;font-size:11px}
+  .plan .cost .icon {display:none}
+  .canvas-head .search {max-width:130px}
+}
+@container frame (685px <= width < 820px) {
+  .material,.material .row {gap:3px}
+  .material .mono {gap:3px}
+}
+@container frame (width < 365px) {
+  .canvas-head .search {font-size:0;width:33px;flex:none;padding:0 7px;gap:0}
+  .plan .cost>.spread:nth-child(-n+2),.plan .cost .mid {font-size:10px;white-space:nowrap;gap:1px}
+  .plan .cost .mono {font-size:10px}
+  .plan .cost .missing {font-size:10px}
+  .node .item-copy b {font-size:10px}
+  .node .node-top {padding-inline:0}
+  .node .node-top .sprite {height:19px;width:19px}
+  .node .count {line-height:1.1}
+}
+.utilities button {padding:0 4px;height:25px}
+.side-button .glyph {width:84%;height:84%;filter:drop-shadow(1px 2px #0003)}
+.side-button[data-act="stop"] {background:#9f5662}
+.side-button[data-act="stop"]::before,.side-button .tag {z-index:1;text-shadow:1px 1px #241621,-1px -1px #241621}
+.side-button.active {background:var(--high);outline:2px solid var(--accent);outline-offset:-4px}
+[data-split-grid]>.divider {display:none}
+@container frame (width >= 685px) {
+  .terminal[data-split-grid]:not(.focus-mode) {grid-template-columns:minmax(0,1fr) 8px var(--last-pane,25%)}
+  [data-split-grid]>.divider[data-divider=right] {display:grid}
+  .plan {border:0}
+}
+@container frame (width >= 785px) {
+  .terminal[data-split-grid]:not(.focus-mode):not(.map-wide) {grid-template-columns:var(--first-pane,23%) 8px minmax(0,1fr) 8px var(--last-pane,25%)}
+  [data-split-grid]:not(.map-wide)>.divider[data-divider=left] {display:grid}
+  .supply {gap:5px;padding:6px;container:stock / inline-size}
+  .supply-grid {min-height:48px}
+  .supply .slot-caption {padding:0;border:0;font-size:11px}
+  .short-queue {display:flex;flex-direction:column;overflow-y:auto;flex:0 0 clamp(42px,var(--split-queue,21%),calc(100% - 199px))}
+  .short-queue .row {display:flex;min-height:41px;flex:none}
+  .short-queue .spread {gap:3px}
+  .supply .supply-title {height:25px}
+  .supply .supply-title b {font-size:14px}
+}
+@container stock (width < 201px) {
+  .short-queue small {display:none}
+  .short-queue .row {font-size:12px;padding-inline:4px}
+  .short-queue .sprite {width:25px;height:25px}
+  .supply-title span {font-size:11px}
+  .supply .supply-title b {font-size:13px}
+}
+@container stock (width >= 220px) {
+  .short-queue small {display:inline}
+}
+@container machine (width < 440px) {
+  footer .grow {display:none}
+  footer {justify-content:space-between;gap:3px;padding:0}
+  footer .utilities {margin:0;gap:2px}
+  footer .utilities button {padding:0;width:21px;min-width:21px}
+  footer .pip {display:none}
+}

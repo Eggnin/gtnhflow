@@ -48,9 +48,6 @@
   .short-queue button {padding:10px;gap:9px;font-size:14px}
   .short-queue small,.short-queue code {font-size:12px}
 }
-@media (max-height:700px) {
-  .short-queue button:nth-child(n+2) {display:none}
-}
 [data-theme="alloy"] .blueprint {
   --canvas:#202832;--grid:#424f58;--ok:#66c8a0;--accent:#ffb858;--bad:#ff7a72;
   box-shadow: inset 3px 3px 0 #10131e,inset -3px -3px #f2f2f2

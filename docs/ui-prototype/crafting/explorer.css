@@ -87,6 +87,7 @@
 .sample-target .small {margin-top:2px}
 .chosen-node {background:var(--well);box-shadow:var(--inset);padding:9px 10px}
 .chosen-node .spread:nth-child(2) {font-size:12px;margin-top:4px}
+.chosen-node .spread:nth-child(2) b {white-space:nowrap}
 .issue-title {font-size:14px;margin:5px 2px 0}
 .issue-scroll {min-height:65px;overflow:auto; flex:1}
 .issue-item {display:grid;grid-template-columns:28px 1fr 28px 32px;gap:5px;width:100%;height:clamp(32px,5.1cqh,52px);padding:0 7px 0 4px;text-align:left;
@@ -157,4 +158,80 @@
 }
 @container frame (width < 785px) {
   .map-head [data-ui=wide] {display:none}
+}
+.map-modes select,.trail .branch-depth {font-size:12px;padding:0 4px;height:28px;box-shadow:none;
+  background:#202a38;color:#d7e8fc;border:1px solid #627892;flex:none}
+.trail .branch-depth {height:25px;width:75px}
+.map-count {font-size:11px;white-space:nowrap}
+.map-side {padding:7px;gap:6px}
+.map-side>.sample-target {padding:2px 0}
+.map-side .chosen-node {padding:8px 9px}
+.map-side .chosen-node .spread {font-size:12px;gap:3px}
+.map-side .chosen-node .spread:first-child {font-size:14px;margin-bottom:3px}
+.map-side .chosen-node .mono {margin-top:3px;font-size:12px}
+.totals {font-size:13px;display:grid;gap:4px;padding:5px 4px;border-top:2px groove var(--steel)}
+.totals .icon {margin-right:4px}
+.totals b {font-family:var(--mono);font-weight:600}
+.issue-item {height:clamp(30px,4.4cqh,49px)}
+.navigator {flex:0 0 clamp(75px,var(--split-map,19%),38%);min-height:0;display:flex;flex-direction:column}
+.navigator .mini {flex:1;min-height:0;height:auto}
+.mini-toggle {width:100%;padding:0 3px}
+.map-closed .mini,.map-closed [data-divider=map],.list-mode .navigator,.list-mode .map-controls {display:none}
+.map-closed .navigator {flex:0 0 22px}
+.step-list {overflow:auto;position:relative;scrollbar-color:#627488 #222b39}
+.step-list>div {display:grid;grid-template-columns:25px 1fr;align-items:center;border-bottom:1px solid #425061;padding-left:6px}
+.step-list .step-name {height:auto;box-shadow:none;color:#e2ebf7;background:transparent;border:none;text-align:left;justify-content:start;gap:7px;padding-block:5px}
+.step-list .step-name:hover,.step-list .current {background:#36475a;color:white}
+.step-name small {display:block;color:#afc3d7;font-size:11px}
+.step-name strong {margin-left:auto;font-size:11px;color:#ffc689}
+.step-name code {color:#a1bdd8;width:24px}
+.step-list .current {box-shadow:inset 3px 0 #ffc670}
+.vertical-mode .overview-key {top:2%;left:3%;padding:2px;font-size:11px}
+.vertical-mode .overview-key strong,.vertical-mode .overview-key span {display:none}
+.vertical-mode .branch-index {display:none}
+@container frame (width < 360px) {
+  .map-side .sample-target .sprite {display:none}
+  .map-side .totals .spread {font-size:10px}
+  .map-side .totals b {white-space:nowrap}
+  .map-side .chosen-node {padding:4px}
+  .map-side .chosen-node .spread:first-child {gap:0;flex-wrap:wrap}
+}
+@container (width < 400px) {
+  .map-count {display:none}
+  .map-modes .graph-style {margin-left:auto}
+  .map-modes {gap:2px}
+  .map-body .map-modes button {padding-inline:4px}
+  .map-body .map-head .switch-recipe {padding-inline:3px}
+  .trail .branch-depth {width:65px;padding-inline:1px}
+}
+@container (width < 313px) {
+  .map-modes,.trail {flex-wrap:wrap}
+  .trail [data-ui=root] {display:none}
+  .map-body .trail button {padding-inline:2px}
+  .map-modes .graph-style {width:69px;padding-inline:0}
+  .map-modes .grow {display:none}
+  .map-modes button,.map-modes select {font-size:11px}
+  .step-name strong {display:none}
+}
+@container frame (width < 685px) {
+  .map-side {grid-template-rows:auto auto minmax(55px,1fr);height:clamp(168px,31cqh,240px)}
+  .map-side>.sample-target {grid-area:1/1}
+  .map-side .chosen-node {display:block;grid-area:1/2/3/3;padding:4px 6px}
+  .map-side .chosen-node .spread,.map-side .chosen-node .mono {font-size:10px;flex-wrap:wrap}
+  .map-side .chosen-node .spread:first-child {font-size:12px}
+  .map-side .chosen-node .parent-link {display:none}
+  .map-side .totals {grid-area:2/1;font-size:11px;padding:0 2px;gap:0}
+  .map-side .totals .icon,.map-side .issue-title,.map-side .divider {display:none}
+  .map-side .totals .spread {gap:2px}
+  .map-side .issue-scroll {grid-area:3/1;min-height:0}
+  .map-side .navigator {grid-area:3/2;min-height:0}
+  .navigator .mini-toggle {display:none}
+  .map-closed:not(.list-mode) .mini {display:block}
+  .list-mode .issue-scroll {grid-column:1/-1}
+  .issue-item {height:28px}
+}
+@media(max-height:760px) {
+  .map-side {gap:4px}
+  .map-side .totals {gap:1px;padding-block:3px}
+  .chosen-node .parent-link {margin-top:3px}
 }

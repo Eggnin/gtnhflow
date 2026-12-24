@@ -17,6 +17,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
   const prefs = id => {
     const key = 'flow.demo.world-01.' + id
     return {
+      child(name) {return prefs(id+'.'+name)},
       read() {
         try { return JSON.parse(localStorage.getItem(key)) }
         catch { log('DIAGNOSTICS_HEALTH','无法读取演示偏好，使用初始值') }
@@ -63,6 +64,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
     <div id="layer"></div><div id="toast" role="status"></div>`
   const main = root.querySelector('main')
   const layer = root.querySelector('#layer')
+  const panes=createSplitters(root,prefs('panes'),message=>log('UI_ACTION',message))
   const frame = createFrame(prefs('layout'), message=>log('UI_ACTION',message))
   const tool=(id,label,op,extra='')=>`<button class="side-button" data-act="${op}" title="${label}" aria-label="${label}">${glyph(id)}${extra}</button>`
   function render() {
@@ -98,9 +100,10 @@ function mountPrototype(root, kit, plugins, createFrame) {
       <span class="row ${fault||stopped?'bad':'good'}"><i class="pip"></i>${stopped?'已急停':fault?'诊断异常':'就绪'}</span>
       <span class="grow"></span>${blocks('hud')}
       <div class="utilities" role="group" aria-label="平台工具">
-        <button data-act="open:logs:dir" class="${fault?'bad':''}" title="黑匣子 · 本地日志" aria-label="黑匣子 · 本地日志">${icon('log')}<span class="label">${fault?'写入异常':'黑匣子'}</span></button>
-        <button data-act="open:settings" title="设置" aria-label="设置">${icon('gear')}</button>
-        <button data-act="layout:fill" aria-keyshortcuts="O">${icon('width')}<span hidden></span></button>
+        <button data-act="open:logs:dir" class="${fault?'bad':''}" title="黑匣子 · 本地日志" aria-label="黑匣子 · 本地日志">${glyph('log')}<span class="label">${fault?'写入异常':'黑匣子'}</span></button>
+        <button data-act="open:settings" title="设置" aria-label="设置">${glyph('gear')}</button>
+        <button data-act="layout:fill" aria-keyshortcuts="O">${glyph('width')}<span hidden></span></button>
+        <button data-act="layout:lock">${glyph(panes.locked?'locked':'unlock')}</button>
       </div>`
     const dialog = modal && (modal.owner
       ? registry.get(modal.owner)?.dialog(views.find(v=>v.id===modal.owner).vm, modal.name)
@@ -110,10 +113,11 @@ function mountPrototype(root, kit, plugins, createFrame) {
       <div class="dialog-body stack">${dialog.body}</div></section>` : ''
     main.inert = !!dialog
     root.querySelector('footer').inert = !!dialog
+    panes.apply()
     frame.sync(!!dialog)
     if (dialog) (layer.querySelector('[autofocus]')||layer.querySelector('button'))?.focus({preventScroll:true})
     if (active) registry.get(active.owner).afterDraw?.(main,active.vm)
-    if (modal?.owner) registry.get(modal.owner).afterDialog?.(layer)
+    if (modal?.owner) registry.get(modal.owner).afterDialog?.(layer,views.find(v=>v.id===modal.owner).vm)
   }
 
   function platformDialog(name,settings) {
@@ -172,7 +176,18 @@ function mountPrototype(root, kit, plugins, createFrame) {
     const [op,...parts] = action.split(':')
     const key = parts.join(':')
     if (op==='stop') return emergency()
-    if (op==='layout') return frame.change(key)
+    if (op==='layout') {
+      if(key==='lock') {
+        panes.toggle()
+        root.querySelector('[data-act="layout:lock"]').innerHTML=glyph(panes.locked?'locked':'unlock')
+        frame.sync(!!modal)
+        notify(panes.locked?'布局已锁定 · 仍可浏览配方图':'布局已解锁 · 拖动分隔条调整大小')
+        return
+      }
+      if(panes.locked) return notify('请先点击右下角的锁，解锁布局')
+      if(key==='reset') panes.reset()
+      return frame.change(key)
+    }
     if (!op && !registry.has(owner)) return
     const before = modal
     const oldPage = current
@@ -244,7 +259,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
     if (e.key==='Escape' && modal) act('close')
     if (e.key.toLowerCase()==='o' && !e.isComposing && !e.target.matches('input,select,textarea')) {
       e.preventDefault()
-      frame.change('fill')
+      act('layout:fill')
     }
     if (!modal && e.key==='/' && !e.target.matches('input,select,textarea')) {
       const trigger = root.querySelector('[aria-keyshortcuts="/"]')

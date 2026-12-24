@@ -68,6 +68,20 @@ function createSampleTree(freeze) {
       nodes[n.parent].issues+=n.issues
     }
   }
-  return freeze({nodes,depth:Math.max(...nodes.map(n=>n.depth)),
+  // Mock total processing time at 20 ticks/s, assuming sequential work.
+  const tiers=['LV','MV','HV','EV','IV']
+  let seconds=0,energy=0
+  for(const n of nodes) {
+    if (!n.operation) continue
+    const band=n.depth<3?4:n.depth<7?3:n.depth<14?2:n.depth<24?1:0
+    n.tier=tiers[band]
+    n.voltage=32*4**band
+    n.eu=n.voltage*3/4
+    n.seconds=[8,12,15,20,24,30][n.id%6]
+    n.energy=n.seconds*20*n.eu
+    seconds+=n.seconds
+    energy+=n.energy
+  }
+  return freeze({nodes,seconds,energy,depth:Math.max(...nodes.map(n=>n.depth)),
     shortages:nodes.filter(n=>n.lack).sort((a,b)=>b.depth-a.depth)})
 }

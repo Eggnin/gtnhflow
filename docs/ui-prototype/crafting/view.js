@@ -5,13 +5,15 @@ function craftingPlugin(art, modelFactory, schematic) {
     const {icon, square, bar} = kit
     model ??= modelFactory(kit.freeze,prefs)
     model.mount()
+    const picker=targetPicker(kit,art,prefs.child("picker"))
     const warehouse = warehouseView(kit,art)
     const management = managementView(kit,art,schematic)
     const supply = supplyView(kit,art)
-    const explorer = recipeExplorer(kit,art,supply,createSampleTree(kit.freeze))
+    const time = s => s>=60 ? Math.floor(s/60)+' 分 '+String(s%60).padStart(2,'0')+' 秒':s+' 秒'
+    const energy = eu => eu>=1e6 ? +(eu/1e6).toFixed(2)+' MEU' : eu>=1000 ? +(eu/1000).toFixed(2)+' kEU' : eu+' EU'
+    const explorer = recipeExplorer(kit,art,supply,createSampleTree(kit.freeze),{time,energy},prefs.child('diagram'))
+    const power=r=>r.eu===0?'手动':r.eu<=32?'LV · 32 V':r.eu<=128?'MV · 128 V':'HV · 512 V'
     let large=true
-    const time = s => (s>=60?Math.floor(s/60)+' 分 ':'')+(s%60?s%60+' 秒': '')
-    const energy = eu => eu>=1000 ? +(eu/1000).toFixed(2)+' kEU' : eu+' EU'
     const label = o => '#0'+o.id
     const percent = o => Math.floor(o.done/o.count*100)
     const title = (v,k) => `<b>${v.names[k]}</b><span class="tag ${v.tier[k]==='MV'?'info':'good'}">${v.tier[k]}</span>`
@@ -26,7 +28,7 @@ function craftingPlugin(art, modelFactory, schematic) {
     }
 
     // The background and the nodes share a single pan / zoom transform.
-    let zoom=1, dx=0, dy=0, observer
+    let zoom=1, dx=0, dy=0, observer, vertical=false
     function graph(v) {
       const levels = v.tree.children.some(c=>c.children.length)?3:2
       const columns = Array.from({length:levels},()=>[])
@@ -35,13 +37,14 @@ function craftingPlugin(art, modelFactory, schematic) {
         node.children.forEach(c=>layout(c,depth+1))
       }
       layout(v.tree)
-      return `<div class="viewport" aria-label="配方树，拖动平移，滚轮缩放">
+      return `<div class="viewport ${vertical?'upright':''}" aria-label="配方树，拖动平移，滚轮缩放">
         <div class="stage" style="--levels:${levels}"><svg class="wires" aria-hidden="true"></svg>
         ${columns.map((column,depth)=>column.map((n,i)=>{
           const root = depth===0, raw = !n.children.length
           const type = root?'output':raw?'source':'process'
           const hue = n.lack||n.blocked?'bad':raw?'good':root?'accent':'info'
-          const where = `top:${100*(i+.5)/column.length}%`
+          const where = vertical?`top:${depth===0?14:depth===1&&levels===3?44:levels===3?71+(i%2)*18:64}%;left:${100*((column.length>3?Math.floor(i/2):i)+.5)/Math.min(3,column.length)}%`:
+            `top:${100*(i+.5)/column.length}%`
           const op = raw?'stock':'route'
           return `<button class="node ${type} ${n.lack||n.blocked?'short':''}" style="${where}" data-node="${n.key}" ${root?'data-item-drop="drop"':''}
             data-act=":open:${op}:${n.key}" title="${raw?'查看库存与需求':'查看工艺与可用路线'}">
@@ -63,17 +66,26 @@ function craftingPlugin(art, modelFactory, schematic) {
       const svg=stage.querySelector('svg')
       const at = node=>{
         const el=stage.querySelector(`[data-node="${node.key}"]`)
-        return {left:el.offsetLeft,right:el.offsetLeft+el.offsetWidth,y:el.offsetTop}
+        return {left:el.offsetLeft,right:el.offsetLeft+el.offsetWidth,y:el.offsetTop,h:el.offsetHeight}
       }
       function links(parent) {
         const end=at(parent)
-        return parent.children.map(child=>{
+        return parent.children.map((child,index)=>{
           const start=at(child)
           const x=start.right, y=start.y, b=end.left, t=end.y
           const mid=Math.round((x+b)/2), s=Math.sign(t-y)
           const r=Math.min(12,(b-x)/4,Math.abs(t-y)/2)
           const wire = `M${x} ${y} H${mid-r} Q${mid} ${y} ${mid} ${y+s*r} V${t-s*r} Q${mid} ${t} ${mid+r} ${t} H${b}`
           const hue=child.lack?'bad':child.children.length?'accent':'good'
+          if(vertical) {
+            const from=start.y-start.h/2,to=end.y+end.h/2
+            const bend=to+Math.max(5,(from-to)*.42)
+            const side=child.children.length===0&&tree!==parent&&index===1
+            const route=side?`M${start.left} ${from}v-6H${start.left-(start.right-start.left)/2-6}V${to+10}H${end.left}V${to}`:
+              `M${start.left} ${from}V${bend}H${end.left}V${to}`
+            return `<g class="${hue}"><path class="wire" d="${route}"/><circle cx="${start.left}" cy="${from}" r="3"/>
+              <path d="M${end.left-4} ${to+9}l4 -7 4 7z" fill="currentColor"/></g>`+links(child)
+          }
           return `<g class="${hue}"><path class="wire" d="${wire}"/>
             <path class="runner" d="${wire}"/><circle cx="${x}" cy="${y}" r="4"/>
             <path d="M${b-15} ${t-4}l6 4 -6 4z" fill="currentColor"/>
@@ -146,19 +158,21 @@ function craftingPlugin(art, modelFactory, schematic) {
 
     function terminal(v) {
       if (large) return explorer.draw(v)
-      return `<div class="terminal ${v.compact?'focus-mode':''}">
-        ${v.compact?'':supply.draw(v)}
+      return `<div class="terminal ${v.compact?'focus-mode':''}" data-split-grid="small">
+        ${v.compact?'':supply.draw(v)+kit.divider('left','调整仓库宽度')}
         <section class="blueprint">
           <div class="canvas-head spread">
-            <button class="search" aria-keyshortcuts="/" data-act=":open:search" data-item-drop="drop">${icon('search')} 选择目标 <kbd>/</kbd></button>
+            <button class="search" aria-label="选择合成目标" aria-keyshortcuts="/" data-act=":open:search" data-item-drop="drop">${icon('search')} 选择目标 <kbd>/</kbd></button>
             <div class="row">
               <div class="group"><button class="${v.table?'':'active'}" data-act=":table:no">${icon('tree')}配方树</button>
                 <button class="${v.table?'active':''}" data-act=":table:yes">${icon('list')}物料表</button></div>
+              ${v.table?'':square('tree',vertical?'切换为横向树':'切换为纵向树',':direction',vertical?'rotated':'')}
               ${square('split',v.compact?'显示仓库和合成计划':'只看配方树',':compact')}
             </div>
           </div>
           ${v.table?bill(v):graph(v)}
           ${v.table?'':`<div class="canvas-foot spread">
+            ${v.compact?`<small class="compact-cost">${time(v.seconds)} · ${energy(v.energy)}</small>`:''}
             <div class="legend row"><span><i class="pip good"></i>库存充足</span><span><i class="pip bad"></i>缺料</span>
               <span><i class="pip accent"></i>合成目标</span></div>
             <button class="sample-return" data-act=":sample:open">复杂示例</button>
@@ -167,12 +181,12 @@ function craftingPlugin(art, modelFactory, schematic) {
               <button class="zoom-value mono" data-act=":zoom:reset" title="重置缩放">100%</button>${square('plus','放大',':zoom:in','ghost')}</div>
               ${square('fit','适应画布',':zoom:reset')}
             </div></div>`}
-        </section>${v.compact?'':panel(v)}
+        </section>${v.compact?'':kit.divider('right','调整计划宽度')+panel(v)}
       </div>`
     }
     function panel(v) {
       const rows=v.onlyMissing?v.missing:v.rows
-      return `<aside class="plan">
+      return `<aside class="plan" data-pane="right">
         <section class="goal" data-item-drop="drop">
           <div class="spread"><h3>合成目标</h3>
             ${v.previous?`<button class="small link" data-act=":previous" title="返回 ${v.names[v.previous.target]} × ${v.previous.qty}">${icon('reset','small')} 返回上个计划</button>`:
@@ -198,6 +212,7 @@ function craftingPlugin(art, modelFactory, schematic) {
         <section class="cost">
           <div class="spread"><span class="row mid">${icon('clock','small')}预计耗时</span><b>${time(v.seconds)}</b></div>
           <div class="spread"><span class="row mid">${icon('bolt','small')}预计耗电</span><b class="mono">${energy(v.energy)}</b></div>
+          <div class="spread small"><span>末步</span><code>${power(v.choices[v.target][v.tree.index])} · ${v.choices[v.target][v.tree.index].eu} EU/t</code></div>
           ${v.tree.blocked?`<button class="row warn" data-act=":device:visit:${v.blockId}">${icon('warn','small')} 检查设备或仓储 ${icon('next','small')}</button>`:
             !v.max?`<button class="missing" data-act=":inspect:${v.missing[0].key}">库存不足，查看仓库 ${icon('next','small')}</button>`:
             v.missing.length?`<button class="missing" data-act=":max">${icon('warn','small')} ${v.missing.length} 种物料不足 <span class="grow"></span>调整为 ${v.max} 件 ${icon('next','small')}</button>`:
@@ -233,12 +248,7 @@ function craftingPlugin(art, modelFactory, schematic) {
     }
     function dialog(v,name) {
       const [kind,key]=name.split(':')
-      if (kind==='search') return {title:'选择合成目标',body:`
-        <label class="search field">${icon('search')}<input type="search" placeholder="按物品名称或电压等级筛选" aria-label="搜索物品" autofocus></label>
-        <div class="catalog">${Object.keys(v.choices).map(k=>`<button class="spread" data-act=":target:${k}">${artRow(v,k)}
-          ${v.target===k?icon('check','accent'):icon('next','dim')}</button>`).join('')}
-          <p class="empty" hidden>没有匹配的演示物品</p></div>
-          <small class="dim">示例配方仅用于界面评审，数量和工时均为模拟值。</small>`}
+      if (kind==='search') return picker.draw()
       if (kind==='stock') {
         const r=v.rows.find(row=>row.key===key)
         return {title:'物料详情',body:`
@@ -258,7 +268,7 @@ function craftingPlugin(art, modelFactory, schematic) {
           <div class="spread"><b>${r.name}</b>${r.reason?'<span class="tag dim">已淘汰</span>':`<span class="row small accent">${r.pin?'已钉选':r.selected?'当前路线':''}</span>`}</div>
           ${r.reason?`<p class="small">${r.reason}</p>`:`
           <p class="small">${Object.entries(r.inputs).map(([id,n])=>v.names[id]+' × '+n).join('　')}</p>
-          <div class="spread"><code>${r.seconds} s　${r.eu} EU/t</code>
+          <div class="spread wrap"><code>${power(r)}　${r.seconds} s　${r.eu} EU/t</code>
           <small class="${r.missing?'bad':'good'}">全单缺料 ${r.missing} 种</small></div>
           <div class="spread"><button class="link small" data-act=":pin:${key}:${r.index}">${icon('pin','small')} ${r.pin?'取消钉选':'钉选到此档案'}</button>
           ${r.selected?'':`<button class="btn" data-act=":select:${key}:${r.index}">使用路线</button>`}</div>`}
@@ -296,32 +306,20 @@ function craftingPlugin(art, modelFactory, schematic) {
       settings:[{id:'preferences',draw:v=>`<div class="spread box"><span class="mid">已钉选路线 · ${Object.values(v.choices).flat().filter(r=>r.pin).length}</span>
         <button class="link" data-act=":unpin">清除偏好</button></div>`}],
       read:model.read, dialog, afterDraw,
-      afterDialog(layer) {
-        const search=layer.querySelector('input[type="search"]')
-        if (!search) return
-        search.oninput=()=>{
-          const text=search.value.trim().toLowerCase()
-          for (const item of layer.querySelectorAll('.catalog button')) {
-            item.hidden=!item.textContent.toLowerCase().includes(text)
-          }
-          layer.querySelector('.catalog p').hidden=!!layer.querySelector('.catalog button:not([hidden])')
-        }
-        search.onkeydown=e=>{
-          if (e.key==='Enter' && !e.isComposing) {
-            e.preventDefault()
-            layer.querySelector('.catalog button:not([hidden])')?.click()
-          }
-        }
-      },
+      afterDialog(layer,v) {picker.bind(layer,v)},
       suspend(reason) {model.suspend(); if (reason==='停用') { observer?.disconnect(); explorer.detach() }},
       command(parts,flags) {
         const [op,key,arg] = parts
         if (op==='sample') {large=key==='open';return {page:'terminal'}}
+        if (op==='direction') {vertical=!vertical;scale('reset');return}
         if (op==='page') return {page:key}
         if (op==='open') return {open:parts.slice(1).join(':')}
         if (op==='zoom') {scale(key);return {local:true}}
         const result=model.command(parts,flags)
-        if (result?.page==='terminal') {large=false;scale('reset')}
+        if (result?.page==='terminal') {
+          if (['target','drop','plan'].includes(op)) picker.remember(key)
+          large=false;scale('reset')
+        }
         if (op==='inspect' && result?.page) warehouse.reset()
         if (op==='store') {warehouse.reset(key);return {page:'warehouse'}}
         if (arg==='cancel') return {...result,close:true}

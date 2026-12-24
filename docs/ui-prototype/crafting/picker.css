@@ -1,0 +1,26 @@
+.picker {display:grid;gap:12px;container-type:inline-size}
+.picker .search {height:38px}
+.recents,.pick-groups {display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.recents small {margin-right:7px;color:var(--mid)}
+.recents button {width:36px;height:36px;background:var(--well);box-shadow:var(--inset)}
+.pick-groups button {min-width:48px;padding:5px 10px;font-size:13px;box-shadow:var(--raised);background:var(--tile)}
+.pick-groups button[aria-pressed=true] {color:var(--accent);background:var(--well);box-shadow:var(--inset);font-weight:bold}
+.picker-items {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.picker-items>div {display:flex;align-items:center;min-width:0;background:var(--tile);box-shadow:var(--raised)}
+.picker-items .empty {grid-column:1/-1;justify-content:center}
+.pick-target {padding:9px 0 9px 8px;flex:1;justify-content:start;text-align:left;font-size:13px}
+.pick-target small {display:block;color:var(--dim);font-family:var(--mono)}
+.pin-item {width:27px;height:42px;margin-right:3px}
+.pin-item[aria-pressed=true] svg {fill:#ffcd58;stroke:#884d12}
+.picker-items>div:has(.pick-target:hover),.recents button:hover,.pick-groups button:hover {background:var(--high)}
+@container (width < 620px) {
+  .picker-items {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .pick-target {gap:4px;font-size:12px}
+  .pick-target svg {width:30px;height:30px}
+}
+@container (width < 425px) {
+  .picker-items {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pick-groups button {min-width:38px;padding-inline:5px}
+  .pick-target {white-space:normal}
+  .pin-item {width:21px}
+}
