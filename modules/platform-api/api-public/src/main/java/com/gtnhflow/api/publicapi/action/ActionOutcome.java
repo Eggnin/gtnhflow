@@ -3,9 +3,11 @@ package com.gtnhflow.api.publicapi.action;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 import com.gtnhflow.api.publicapi.id.ActionId;
+import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 
 /**
@@ -21,6 +23,7 @@ public final class ActionOutcome {
     private final long verifiedUnits;
     private final Set<ResourceKey> affectedResources;
     private final long recordedAtMonotonicNanos;
+    private final ContainerSessionId containerSessionId;
 
     public ActionOutcome(
         ActionId actionId,
@@ -30,8 +33,28 @@ public final class ActionOutcome {
         long verifiedUnits,
         Set<ResourceKey> affectedResources,
         long recordedAtMonotonicNanos) {
+        this(actionId, state, reasonCode, message, verifiedUnits, affectedResources, recordedAtMonotonicNanos, null);
+    }
+
+    /**
+     * @param containerSessionId verified window identity for a confirmed result, or null if absent
+     * @throws IllegalArgumentException if an unconfirmed result carries a window identity
+     */
+    public ActionOutcome(
+        ActionId actionId,
+        ActionOutcomeState state,
+        String reasonCode,
+        String message,
+        long verifiedUnits,
+        Set<ResourceKey> affectedResources,
+        long recordedAtMonotonicNanos,
+        ContainerSessionId containerSessionId) {
         this.actionId = Objects.requireNonNull(actionId, "actionId");
         this.state = Objects.requireNonNull(state, "state");
+        if (containerSessionId != null && state != ActionOutcomeState.CONFIRMED) {
+            throw new IllegalArgumentException("Only a CONFIRMED outcome may carry a containerSessionId");
+        }
+        this.containerSessionId = containerSessionId;
         this.reasonCode = reasonCode == null ? "" : reasonCode;
         this.message = message == null ? "" : message;
         if (verifiedUnits < 0L) {
@@ -70,6 +93,13 @@ public final class ActionOutcome {
         return recordedAtMonotonicNanos;
     }
 
+    /**
+     * Window identity verified at settlement. Subsequent requests must pass the live binding checks again.
+     */
+    public Optional<ContainerSessionId> containerSessionId() {
+        return Optional.ofNullable(containerSessionId);
+    }
+
     private static Set<ResourceKey> copyResources(Set<ResourceKey> input) {
         if (input == null || input.isEmpty()) {
             return Collections.emptySet();
@@ -96,12 +126,15 @@ public final class ActionOutcome {
             && state == other.state
             && reasonCode.equals(other.reasonCode)
             && message.equals(other.message)
-            && affectedResources.equals(other.affectedResources);
+            && affectedResources.equals(other.affectedResources)
+            && Objects.equals(containerSessionId, other.containerSessionId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(actionId, state, reasonCode, message, verifiedUnits, affectedResources, recordedAtMonotonicNanos);
+        return Objects.hash(
+            actionId, state, reasonCode, message, verifiedUnits, affectedResources, recordedAtMonotonicNanos,
+            containerSessionId);
     }
 
     @Override
@@ -110,6 +143,7 @@ public final class ActionOutcome {
             + ", state=" + state
             + ", reasonCode='" + reasonCode + "'"
             + ", verifiedUnits=" + verifiedUnits
+            + (containerSessionId == null ? "" : ", containerSessionId=" + containerSessionId)
             + "}";
     }
 }

@@ -18,6 +18,7 @@
 - **`StepId` / `ActionId`**：每次原子尝试分配唯一 `ActionId`（重试另分配并关联前次），禁止用时间戳替代唯一号。
 - **`TargetRef` / `ResourceKey`**：`TargetRef` 绑定会话、维度、坐标/端点与实例版本；`ResourceKey` 归并共享物理资源（如大箱两半共用同一 `ResourceKey`）用于锁与未决限制。
 - **`ContainerSessionId`**：开窗确认后分配，绑定任务、目标、`windowId` 与本次开窗序号；换窗立即作废，防止服务器复用 `windowId`。
+- **窗口身份交接**　任务通过 `TaskExecutionView.lastOutcome()` 读取 `ActionOutcome.containerSessionId()`。只有已确认且仍与当前任务和目标匹配的有效窗口才能随结果返回。关窗或未确认的结果不提供窗口身份。后续点击、关窗仍须用该身份重新过门，历史回执不授予下一次操作权限。
 - **`ItemKey` / `FluidKey`**：按注册名 + meta + 影响等价性的 NBT 精确比较（未知标签按全内容比对，禁止按显示名合并）；数量与身份分离，非负防溢出，严格区分未知、空槽与零数量。
 - **异步计算版本号**：规划、索引等后台异步计算必须携带单调请求号，旧版本结果返回时一律丢弃，严禁反盖最新 UI 或状态。
 

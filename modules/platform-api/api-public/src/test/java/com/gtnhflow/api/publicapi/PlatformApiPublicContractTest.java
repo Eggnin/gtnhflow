@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.action.ActionOutcome;
+import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.action.EvidenceRequirement;
 import com.gtnhflow.api.publicapi.action.ExecutionMode;
@@ -180,6 +182,54 @@ final class PlatformApiPublicContractTest {
                 null,
                 null,
                 1_000_000L));
+    }
+
+    @Test
+    void confirmedOutcomePreservesWindowIdentityAndDistinguishesReusedWindowIds() {
+        DimensionId dim = new DimensionId(0);
+        ResourceKey resource = new ResourceKey("container", dim, "10,64,20");
+        TargetRef target = new TargetRef(new SessionId("session"), dim, new BlockPos3(10, 64, 20), null, 1L, resource);
+        TaskId task = new TaskId("task");
+        ContainerSessionId window = new ContainerSessionId(task, target, 3, 1L);
+        ActionId action = new ActionId("open");
+        Set<ResourceKey> resources = new HashSet<ResourceKey>(Collections.singleton(resource));
+        ActionOutcome outcome = new ActionOutcome(
+            action, ActionOutcomeState.CONFIRMED, "OK", "", 1L, resources, 100L, window);
+        resources.clear();
+
+        Assertions.assertEquals(window, outcome.containerSessionId().get());
+        Assertions.assertEquals(Collections.singleton(resource), outcome.affectedResources());
+        Assertions.assertThrows(UnsupportedOperationException.class, () -> outcome.affectedResources().clear());
+        ActionOutcome same = new ActionOutcome(
+            action, ActionOutcomeState.CONFIRMED, "OK", "", 1L, Collections.singleton(resource), 100L,
+            new ContainerSessionId(task, target, 3, 1L));
+        Assertions.assertEquals(outcome, same);
+        Assertions.assertEquals(outcome.hashCode(), same.hashCode());
+        Assertions.assertNotEquals(outcome, new ActionOutcome(
+            action, ActionOutcomeState.CONFIRMED, "OK", "", 1L, Collections.singleton(resource), 100L,
+            new ContainerSessionId(task, target, 3, 2L)));
+        ActionOutcome withoutWindow = new ActionOutcome(
+            action, ActionOutcomeState.CONFIRMED, "OK", "", 1L, Collections.singleton(resource), 100L);
+        Assertions.assertFalse(withoutWindow.containerSessionId().isPresent());
+        Assertions.assertNotEquals(outcome, withoutWindow);
+    }
+
+    @Test
+    void unconfirmedOutcomesRejectWindowIdentityAndRemainValidWithoutIt() {
+        DimensionId dim = new DimensionId(0);
+        ResourceKey resource = new ResourceKey("container", dim, "10,64,20");
+        TargetRef target = new TargetRef(new SessionId("session"), dim, new BlockPos3(10, 64, 20), null, 1L, resource);
+        ContainerSessionId window = new ContainerSessionId(new TaskId("task"), target, 3, 1L);
+        for (ActionOutcomeState state : ActionOutcomeState.values()) {
+            if (state == ActionOutcomeState.CONFIRMED) {
+                continue;
+            }
+            ActionId action = new ActionId(state.name());
+            Assertions.assertThrows(IllegalArgumentException.class, () -> new ActionOutcome(
+                action, state, "", "", 0L, Collections.singleton(resource), 100L, window), state.name());
+            ActionOutcome outcome = new ActionOutcome(action, state, "", "", 0L, Collections.singleton(resource), 100L);
+            Assertions.assertFalse(outcome.containerSessionId().isPresent(), state.name());
+        }
     }
 
     @Test
