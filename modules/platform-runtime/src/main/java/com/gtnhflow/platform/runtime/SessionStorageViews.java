@@ -1,0 +1,90 @@
+package com.gtnhflow.platform.runtime;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
+import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.model.BlockPos3;
+
+/** Main-thread, session-only VIEW grants. Persistent access policy remains independent. */
+public final class SessionStorageViews {
+
+    private final SessionManager sessions;
+    private final RuntimeClock clock;
+    private final RuntimeIdGenerator ids;
+    private final DiagnosticsSink diagnostics;
+    private final Map<BlockPos3, Set<TargetRef>> grants = new HashMap<>();
+    private SessionId invalidated;
+
+    SessionStorageViews(SessionManager sessions, RuntimeClock clock, RuntimeIdGenerator ids, DiagnosticsSink diagnostics) {
+        this.sessions = sessions;
+        this.clock = clock;
+        this.ids = ids;
+        this.diagnostics = diagnostics;
+        sessions.addInvalidationHook((previous, reason) -> {
+            // The manager may still expose the old identity during later teardown callbacks.
+            invalidated = previous;
+            grants.clear();
+        });
+    }
+
+    /** Cheap candidate filter only. Authorization always requires contains on the resolved instance. */
+    public boolean hasPosition(BlockPos3 pos) {
+        return grants.containsKey(pos);
+    }
+
+    public boolean contains(TargetRef ref) {
+        return eligible(ref) && grants.getOrDefault(ref.position(), Collections.emptySet()).contains(ref);
+    }
+
+    public void change(TargetRef ref, boolean allow) {
+        if (!eligible(ref)) {
+            record(ref, "SESSION_VIEW_INVALID_TARGET", DiagSeverity.WARN);
+            return;
+        }
+        if (allow) {
+            grants.computeIfAbsent(ref.position(), pos -> new HashSet<>()).add(ref);
+        } else {
+            Set<TargetRef> atPosition = grants.get(ref.position());
+            if (atPosition != null && atPosition.remove(ref) && atPosition.isEmpty()) {
+                grants.remove(ref.position());
+            }
+        }
+        record(ref, allow ? "SESSION_VIEW_GRANTED" : "SESSION_VIEW_REVOKED", DiagSeverity.INFO);
+    }
+
+    private boolean eligible(TargetRef ref) {
+        return ref != null && !ref.endpointId().isPresent()
+            && !ref.sessionId().equals(invalidated) && sessions.isSessionActive(ref.sessionId())
+            && ref.dimensionId().equals(sessions.currentDimensionId().orElse(null))
+            && ref.dimensionId().equals(ref.resourceKey().dimensionId());
+    }
+
+    private void record(TargetRef ref, String code, DiagSeverity severity) {
+        try {
+            long sequence = ids.nextEventSequence();
+            DiagnosticsEvent.Builder event = DiagnosticsEvent.builder(
+                ids.nextEventId(sequence), "platform-runtime", DiagCategory.UI_ACTION, severity)
+                .sequenceNumber(sequence)
+                .epochMillis(clock.epochMillis())
+                .monotonicNanos(clock.monotonicNanos())
+                .clientTick(clock.clientTick())
+                .reasonCode(code)
+                .message(code)
+                .details(Collections.singletonMap("target", String.valueOf(ref)));
+            sessions.currentSessionId().ifPresent(event::sessionId);
+            sessions.currentDimensionId().ifPresent(event::dimensionId);
+            diagnostics.record(event.build());
+        } catch (RuntimeException ignored) {
+            // A failed diagnostic must never undo a player's revocation.
+        }
+    }
+}

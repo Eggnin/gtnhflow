@@ -8,6 +8,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
+import com.gtnhflow.api.publicapi.action.ActionKind;
+import com.gtnhflow.api.publicapi.action.ActionRequest;
+import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.id.TaskGeneration;
@@ -19,6 +22,9 @@ import com.gtnhflow.api.publicapi.perception.WorldPerception;
  * release (ARCHITECTURE_RULES.md §6.2, specs/platform-core.md §3, R04).
  */
 public final class ResourceLockManager {
+
+    // Restrictions are bucketed by player profile. Its cursor follows the player across dimensions.
+    static final ResourceKey PLAYER_CURSOR = new ResourceKey("player", new DimensionId(0), "cursor");
 
     private final RuntimeIdGenerator idGenerator;
     private final Map<ResourceKey, ResourceLockHandle> activeLocks =
@@ -54,11 +60,9 @@ public final class ResourceLockManager {
         return current;
     }
 
-    public Set<ResourceKey> canonicalizeGroup(
-        TargetRef targetRef,
-        Set<ResourceKey> requiredResources,
-        WorldPerception perception) {
-        Objects.requireNonNull(targetRef, "targetRef");
+    public Set<ResourceKey> canonicalizeGroup(ActionRequest request, WorldPerception perception) {
+        TargetRef targetRef = request.targetRef();
+        Set<ResourceKey> requiredResources = request.requiredResources();
         ResourceKey targetCanonical = targetRef.resourceKey();
         if (perception != null) {
             Optional<ResourceKey> perceivedCanonical =
@@ -78,6 +82,12 @@ public final class ResourceLockManager {
                 } else {
                     group.add(canonicalize(raw));
                 }
+            }
+        }
+        if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
+            String direction = request.parameters().get("operationDirection");
+            if ("PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)) {
+                group.add(PLAYER_CURSOR);
             }
         }
         return Collections.unmodifiableSet(group);

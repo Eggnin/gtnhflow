@@ -68,6 +68,33 @@ final class RuntimeWindowAuthorizationTest {
     }
 
     @Test
+    void cancellingPendingOpenDetachesBeforeMotorCleanup() {
+        start(request(ActionKind.OPEN_CONTAINER, null));
+        h.motor.onReleaseHook = () -> settle(ActionOutcomeState.CONFIRMED, window);
+        h.runtime.taskKernel().cancelTask(task, "cancel");
+        assertEquals(Collections.singletonList("cancel"), h.motor.releasedInputReasons);
+        assertEquals(TaskState.CANCELLED, h.runtime.taskKernel().taskSnapshot(task).get().state());
+        assertEquals(1, h.runtime.taskKernel().unresolvedRestrictions().size());
+        assertIdle();
+    }
+
+    @Test
+    void pauseReleasesOnlyTheOwningTasksConfirmedWindow() {
+        start(request(ActionKind.OPEN_CONTAINER, null));
+        h.motor.activeWindow = window;
+        settle(ActionOutcomeState.CONFIRMED, window);
+        TaskId queued = new TaskId("unrelated");
+        h.runtime.taskKernel().submitTask(new RuntimeTestHarness.ScriptedTask(queued, DEFAULT_PLUGIN_ID,
+            null, null, view -> Optional.empty()));
+        h.runtime.taskKernel().cancelTask(queued, "skip");
+        assertTrue(h.motor.releasedInputReasons.isEmpty());
+        h.runtime.taskKernel().pauseTask(task, "pause");
+        assertEquals(Collections.singletonList("pause"), h.motor.releasedInputReasons);
+        assertTrue(h.runtime.taskKernel().unresolvedRestrictions().isEmpty());
+        assertIdle();
+    }
+
+    @Test
     void confirmedOpenAndClickCarryVerifiedIdentityThroughFreshGatesAndCloseDropsIt() {
         start(request(ActionKind.OPEN_CONTAINER, null));
         h.motor.activeWindow = window;

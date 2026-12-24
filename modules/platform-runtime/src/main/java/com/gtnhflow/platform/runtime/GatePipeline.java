@@ -195,10 +195,7 @@ public final class GatePipeline {
             passed.add(GateId.G02);
 
             // === G03: Resource alias canonicalization, unresolved restrictions, atomic group lock ===
-            Set<ResourceKey> canonicalResources = lockManager.canonicalizeGroup(
-                request.targetRef(),
-                request.requiredResources(),
-                perception);
+            Set<ResourceKey> canonicalResources = lockManager.canonicalizeGroup(request, perception);
             WorldKey worldKey = runtimeContext.activeWorldKey().orElse(null);
 
             Optional<UnresolvedRestriction> activeRestriction =

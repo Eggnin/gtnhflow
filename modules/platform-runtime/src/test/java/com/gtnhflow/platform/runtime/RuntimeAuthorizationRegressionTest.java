@@ -5,6 +5,7 @@ import static com.gtnhflow.platform.runtime.RuntimeTestHarness.OVERWORLD;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Collections;
@@ -43,6 +44,9 @@ import com.gtnhflow.api.publicapi.model.SnapshotStamp;
 import com.gtnhflow.api.publicapi.model.TelemetrySource;
 import com.gtnhflow.api.publicapi.perception.ContainerInventorySnapshot;
 import com.gtnhflow.api.publicapi.perception.TargetTelemetrySnapshot;
+import com.gtnhflow.api.publicapi.service.ConfigScope;
+import com.gtnhflow.api.publicapi.service.ConfigService;
+import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
 import com.gtnhflow.api.publicapi.task.TaskState;
 
 /** Exercise live submissions, including callbacks that arrive before the next client tick. */
@@ -80,6 +84,69 @@ final class RuntimeAuthorizationRegressionTest {
         assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
         assertTrue(h.diagnostics.activeReservations.isEmpty());
         assertTrue(h.motor.executedPermits.isEmpty());
+    }
+
+    @Test
+    void configurationIsBoundToRegistrationAndCannotGrantSpatialAccess() {
+        String id = "local";
+        ConfigService old = h.registerSimplePlugin(id).capturedContext.configService();
+        ConfigSnapshot profile = new ConfigSnapshot(1, ConfigScope.PLUGIN_PROFILE, RuntimeTestHarness.DEFAULT_WORLD,
+            id, Collections.singletonMap("enabled", "true"));
+        old.write(profile);
+        ConfigSnapshot policy = new ConfigSnapshot(1, ConfigScope.WORLD_PROFILE, RuntimeTestHarness.DEFAULT_WORLD,
+            "platform.spatial_access", Collections.singletonMap("allow", "true"));
+        assertThrows(SecurityException.class, () -> old.write(policy));
+        assertThrows(SecurityException.class, () -> old.read(ConfigScope.GLOBAL, null, id));
+        assertThrows(SecurityException.class, () -> old.read(ConfigScope.PLUGIN_PROFILE,
+            RuntimeTestHarness.DEFAULT_WORLD, DEFAULT_PLUGIN_ID));
+        h.runtime.pluginLifecycleHost().unregisterPlugin(id);
+        ConfigService fresh = h.registerSimplePlugin(id).capturedContext.configService();
+        assertThrows(SecurityException.class, () -> old.write(profile));
+        assertThrows(SecurityException.class, () -> old.write(policy));
+        assertEquals(profile.entries(), fresh.read(ConfigScope.PLUGIN_PROFILE,
+            RuntimeTestHarness.DEFAULT_WORLD, id).entries());
+        assertTrue(h.runtime.configService().read(policy.scope(), RuntimeTestHarness.DEFAULT_WORLD,
+            policy.namespace()).entries().isEmpty());
+        assertEquals(5, h.diagnostics.gateRejectEvents().size());
+        h.perception.putAccess(target, AccessCapability.OPEN, false, "DENIED");
+        submit(owner, open(owner, DEFAULT_PLUGIN_ID, "denied", target));
+        rejected(owner, GateId.G02, "ACCESS_DENIED");
+        idle();
+    }
+
+    private void click(TaskId task, TargetRef ref, String direction) {
+        submit(task, RuntimeTestHarness.atomicRequest(task.value(), task, TaskGeneration.INITIAL, "click",
+            DEFAULT_PLUGIN_ID, ActionKind.CONTAINER_CLICK, ref, AccessCapability.EXTRACT, null, null, null,
+            Collections.singletonMap("operationDirection", direction), 0L));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cursorIsSharedEvenIfMotorOnlyReportsTheTarget(boolean stop) {
+        h.motor.immediateAtomicState = stop ? ActionOutcomeState.PENDING : ActionOutcomeState.UNKNOWN;
+        click(owner, target, "PICKUP_TO_CURSOR");
+        if (stop) {
+            assertEquals(2, h.runtime.resourceLockManager().activeLockCount());
+            h.motor.onReleaseHook = () -> h.motor.listener.onAtomicExecutionReport(new MotorExecutionReport(
+                new ActionId(owner.value()), ActionOutcomeState.CONFIRMED, "OK", "", 1L, null, null, null,
+                Collections.singleton(target.resourceKey()), false, h.clock.monotonicNanos()));
+            h.runtime.taskKernel().triggerEmergencyStop("stop");
+            assertTrue(h.runtime.taskKernel().resetEmergencyStop("verified"));
+        }
+        assertEquals(2, h.runtime.taskKernel().unresolvedRestrictions().size());
+        assertTrue(h.runtime.taskKernel().reconcileAndClearRestriction(target.resourceKey(), "target checked"));
+        TaskId blocked = new TaskId("blocked");
+        click(blocked, targetAt(2), "place_from_cursor");
+        rejected(blocked, GateId.G03, "UNRESOLVED_EFFECT");
+        assertEquals(1, h.motor.executedPermits.size());
+        assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
+        assertTrue(h.diagnostics.activeReservations.isEmpty());
+        h.motor.immediateAtomicState = ActionOutcomeState.CONFIRMED;
+        click(new TaskId("shift"), targetAt(3), "SHIFT_TRANSFER");
+        assertEquals(2, h.motor.executedPermits.size());
+        assertTrue(h.runtime.taskKernel().reconcileAndClearRestriction(ResourceLockManager.PLAYER_CURSOR, "checked"));
+        click(new TaskId("next"), targetAt(4), "PICKUP_TO_CURSOR");
+        assertEquals(3, h.motor.executedPermits.size());
     }
 
     @Test

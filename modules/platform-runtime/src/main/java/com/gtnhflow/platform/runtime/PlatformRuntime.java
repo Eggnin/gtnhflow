@@ -32,6 +32,7 @@ public final class PlatformRuntime {
     private final UnresolvedRestrictionRegistry restrictionRegistry;
     private final ActionSupportPolicy actionSupportPolicy;
     private final SessionManager sessionManager;
+    private final SessionStorageViews storageViews;
     private final RuntimePermitIssuer permitIssuer;
     private final GatePipeline gatePipeline;
     private final RuntimeTaskKernel taskKernel;
@@ -64,6 +65,7 @@ public final class PlatformRuntime {
         this.restrictionRegistry = new UnresolvedRestrictionRegistry(lockManager);
         this.actionSupportPolicy = new ActionSupportPolicy();
         this.sessionManager = new SessionManager(clock, idGenerator, diagnosticsSink, activeProbePort);
+        this.storageViews = new SessionStorageViews(sessionManager, clock, idGenerator, diagnosticsSink);
         this.permitIssuer = new RuntimePermitIssuer(clock, idGenerator, runtimeConfig, motorService, diagnosticsSink);
         this.gatePipeline = new GatePipeline(
             clock,
@@ -140,6 +142,10 @@ public final class PlatformRuntime {
 
     public SessionManager sessionManager() {
         return sessionManager;
+    }
+
+    public SessionStorageViews storageViews() {
+        return storageViews;
     }
 
     public ConfigService configService() {

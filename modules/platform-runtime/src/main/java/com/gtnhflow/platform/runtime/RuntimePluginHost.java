@@ -20,8 +20,11 @@ import com.gtnhflow.api.publicapi.gate.GateCheck;
 import com.gtnhflow.api.publicapi.gate.GateDecision;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.TaskId;
+import com.gtnhflow.api.publicapi.id.WorldKey;
 import com.gtnhflow.api.publicapi.perception.WorldPerception;
+import com.gtnhflow.api.publicapi.service.ConfigScope;
 import com.gtnhflow.api.publicapi.service.ConfigService;
+import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
 import com.gtnhflow.api.publicapi.service.I18nService;
 import com.gtnhflow.api.publicapi.task.FlowPlugin;
 import com.gtnhflow.api.publicapi.task.FlowPluginContext;
@@ -105,7 +108,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             view,
             worldPerception,
             diagnosticsSink,
-            configService,
+            new PluginConfig(view, configService),
             i18nService,
             new PluginUiSlots(pluginId, () -> view.active, uiSlotRegistry,
                 (code, ex) -> recordEvent(code, "插件界面操作失败 " + ex.getClass().getSimpleName(),
@@ -242,6 +245,45 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         return trimmed;
     }
 
+    /** A registration can only access its own profile, even after a same-ID reload. */
+    private static final class PluginConfig implements ConfigService {
+
+        private final PublicTaskKernelView owner;
+        private final ConfigService profiles;
+
+        private PluginConfig(PublicTaskKernelView owner, ConfigService profiles) {
+            this.owner = owner;
+            this.profiles = profiles;
+        }
+
+        private void check(ConfigScope scope, String namespace) {
+            if (owner.active && scope == ConfigScope.PLUGIN_PROFILE && owner.pluginId.equals(namespace)) {
+                return;
+            }
+            String code = owner.active ? "CONFIG_SCOPE_DENIED" : "PLUGIN_UNREGISTERED";
+            owner.delegate.recordPluginDenial(owner.pluginId, code, "插件只能访问本次注册对应的专属配置");
+            throw new SecurityException(code);
+        }
+
+        @Override
+        public ConfigSnapshot read(ConfigScope scope, WorldKey worldKey, String namespace) {
+            check(scope, namespace);
+            return profiles.read(scope, worldKey, namespace);
+        }
+
+        @Override
+        public void write(ConfigSnapshot snapshot) {
+            check(snapshot.scope(), snapshot.namespace());
+            profiles.write(snapshot);
+        }
+
+        @Override
+        public int currentFormatVersion(String namespace) {
+            check(ConfigScope.PLUGIN_PROFILE, namespace);
+            return profiles.currentFormatVersion(namespace);
+        }
+    }
+
     /**
      * Strictly public capability facade passed to plugins. Holds zero references to restricted
      * {@code api-internal} ports so reflection or downcasting cannot bypass isolation (B03).
@@ -318,7 +360,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         private final RuntimeTaskKernel delegate;
         private final String pluginId;
         private final FlowPlugin plugin;
-        private boolean active = true;
+        private volatile boolean active = true;
 
         private PublicTaskKernelView(RuntimeTaskKernel delegate, String pluginId, FlowPlugin plugin) {
             this.delegate = delegate;

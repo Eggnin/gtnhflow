@@ -165,7 +165,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             }
         }
         for (TaskId taskId : toCancel) {
-            cancelTaskInternal(taskId, "PLUGIN_UNREGISTERED", true);
+            cancelTaskInternal(taskId, "PLUGIN_UNREGISTERED");
         }
     }
 
@@ -311,7 +311,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             return;
         }
         if (!isPluginRegistered(task.pluginId)) {
-            cancelTaskInternal(taskId, "PLUGIN_UNREGISTERED", true);
+            cancelTaskInternal(taskId, "PLUGIN_UNREGISTERED");
             return;
         }
         if (task.state == TaskState.RECONCILING
@@ -338,30 +338,18 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     public void cancelTask(TaskId taskId, String reason) {
         Objects.requireNonNull(taskId, "taskId");
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "TASK_CANCELLED" : reason.trim();
-        cancelTaskInternal(taskId, effectiveReason, true);
+        cancelTaskInternal(taskId, effectiveReason);
     }
 
     @Override
     public void triggerEmergencyStop(String reason) {
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "EMERGENCY_STOPPED" : reason.trim();
 
-        // 1. Latch emergency stop and immediately revoke all leases & simulated inputs (never depends on diagnostics).
+        // Latch emergency stop and immediately revoke all leases & simulated inputs (never depends on diagnostics).
         emergencyStopped = true;
-        permitIssuer.revokeAll(effectiveReason);
+        stopTasks(null, "EMERGENCY_STOPPED", effectiveReason);
 
-        // 2. Revoke all active tasks, preserve reconciliation for PENDING actions, release locks.
-        List<ManagedTask> snapshot = new ArrayList<ManagedTask>(tasks.values());
-        for (ManagedTask task : snapshot) {
-            if (!task.state.isTerminal()) {
-                terminateTaskOnGlobalStop(task, "EMERGENCY_STOPPED", effectiveReason);
-            }
-        }
-
-        // 3. Ensure zero leaked locks or waiting probes remain.
-        cancelAllPendingProbesAndPassiveWaits(effectiveReason);
-        lockManager.releaseAll();
-
-        // 4. Best-effort diagnostics record (never blocks stop).
+        // Best-effort diagnostics record (never blocks stop).
         recordGlobalEvent(DiagCategory.TASK_LIFECYCLE, DiagSeverity.CRITICAL, "EMERGENCY_STOPPED", effectiveReason);
     }
 
@@ -400,17 +388,8 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     public void triggerPlayerTakeover(String reason) {
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "PLAYER_TAKEOVER" : reason.trim();
         playerTakeoverActive = true;
-        permitIssuer.revokeAll(effectiveReason);
+        stopTasks(null, "PLAYER_TAKEOVER", effectiveReason);
 
-        List<ManagedTask> snapshot = new ArrayList<ManagedTask>(tasks.values());
-        for (ManagedTask task : snapshot) {
-            if (!task.state.isTerminal()) {
-                terminateTaskOnGlobalStop(task, "PLAYER_TAKEOVER", effectiveReason);
-            }
-        }
-
-        cancelAllPendingProbesAndPassiveWaits(effectiveReason);
-        lockManager.releaseAll();
         recordGlobalEvent(DiagCategory.TASK_LIFECYCLE, DiagSeverity.WARN, "PLAYER_TAKEOVER", effectiveReason);
     }
 
@@ -599,9 +578,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         pendingAtomics.remove(actionId);
         settledActionIds.add(actionId);
         task.inFlightAtomicActionId = null;
-        lockManager.release(pending.lockHandle);
-        safeReleaseDiagnosticsReservation(actionId);
-
         Set<ResourceKey> affected = resolveAffectedResources(report.affectedResources(), pending.canonicalResources);
         if (report.state() == ActionOutcomeState.UNKNOWN) {
             raiseRestrictionsForResources(
@@ -616,6 +592,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 affected,
                 report.completedAtMonotonicNanos());
         }
+
+        lockManager.release(pending.lockHandle);
+        safeReleaseDiagnosticsReservation(actionId);
 
         ActionOutcome outcome = new ActionOutcome(
             actionId,
@@ -1233,40 +1212,71 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "SESSION_INVALIDATED" : reason.trim();
 
         // Immediately revoke permits, leases, and simulated inputs.
-        permitIssuer.revokeAll(effectiveReason);
-
-        List<ManagedTask> snapshot = new ArrayList<ManagedTask>(tasks.values());
-        for (ManagedTask task : snapshot) {
-            if (!task.state.isTerminal() && task.sessionId.equals(previousSessionId)) {
-                terminateTaskOnGlobalStop(task, "SESSION_STALE", effectiveReason);
-            }
-        }
-        cancelAllPendingProbesAndPassiveWaits(effectiveReason);
-        lockManager.releaseAll();
+        stopTasks(previousSessionId, "SESSION_STALE", effectiveReason);
     }
 
-    private void cancelTaskInternal(TaskId taskId, String reason, boolean raiseRestrictionsForPending) {
+    private void cancelTaskInternal(TaskId taskId, String reason) {
         ManagedTask task = tasks.get(taskId);
         if (task == null || task.state.isTerminal()) {
             return;
         }
         task.generationRevoked = true;
-        revokeInFlightExecutionForTask(task, reason, raiseRestrictionsForPending);
+        revokeInFlightExecutionForTask(task, reason, true);
         finishTaskTerminal(task, TaskState.CANCELLED, reason, reason);
     }
 
-    private void terminateTaskOnGlobalStop(ManagedTask task, String terminalCode, String detail) {
-        task.generationRevoked = true;
-        revokeInFlightExecutionForTask(task, terminalCode, true);
-        finishTaskTerminal(task, TaskState.CANCELLED, terminalCode, detail);
+    private void stopTasks(SessionId session, String code, String reason) {
+        // Motor cleanup may synchronously report a result. Invalidate generations before callbacks.
+        List<ManagedTask> stopping = new ArrayList<>();
+        for (ManagedTask task : tasks.values()) {
+            if (!task.state.isTerminal() && (session == null || session.equals(task.sessionId))) {
+                task.generationRevoked = true;
+                stopping.add(task);
+            }
+        }
+        permitIssuer.revokeAll(reason);
+        for (ManagedTask task : stopping) {
+            revokeInFlightExecutionForTask(task, code, false);
+            finishTaskTerminal(task, TaskState.CANCELLED, code, reason);
+        }
+        cancelAllPendingProbesAndPassiveWaits();
+        lockManager.releaseAll();
     }
 
-    private void revokeInFlightExecutionForTask(
-        ManagedTask task,
-        String reason,
-        boolean raiseRestrictionsForPending) {
+    private boolean ownsActiveWindow(ManagedTask task) {
+        try {
+            return motorService.activeContainerSession().filter(window -> task.taskId.equals(window.taskId())).isPresent();
+        } catch (RuntimeException ex) {
+            recordTaskUncaughtError(task, "WINDOW_LOOKUP_FAILED", ex);
+            return false;
+        }
+    }
+
+    private void revokeInFlightExecutionForTask(ManagedTask task, String reason, boolean individualStop) {
         long now = clock.monotonicNanos();
         permitIssuer.revokeAllForTask(task.taskId, reason);
+        PendingAtomicAttempt pending = task.inFlightAtomicActionId == null
+            ? null : pendingAtomics.remove(task.inFlightAtomicActionId);
+        task.inFlightAtomicActionId = null;
+        if (individualStop && (pending != null || ownsActiveWindow(task))) {
+            safeReleaseSimulatedInputs(reason);
+        }
+
+        if (pending != null) {
+            raiseRestrictionsForResources(
+                task.worldKey,
+                task.taskId,
+                pending.request.actionId(),
+                reason,
+                "In-flight atomic action interrupted while PENDING: " + pending.request.actionKind().name(),
+                "Interrupted by " + reason + "; reconciliation required before reuse",
+                pending.request.targetRef().dimensionId(),
+                pending.request.targetRef().position(),
+                pending.canonicalResources,
+                now);
+            lockManager.release(pending.lockHandle);
+            safeReleaseDiagnosticsReservation(pending.request.actionId());
+        }
 
         // Cancel active lease tracking for this task.
         if (task.activeLeaseId != null) {
@@ -1295,33 +1305,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             }
         }
 
-        // Detach the interrupted action before cleanup. Late reports belong only in the world log.
-        if (task.inFlightAtomicActionId != null) {
-            PendingAtomicAttempt pending = pendingAtomics.remove(task.inFlightAtomicActionId);
-            if (pending != null) {
-                if (raiseRestrictionsForPending) {
-                    raiseRestrictionsForResources(
-                        task.worldKey,
-                        task.taskId,
-                        pending.request.actionId(),
-                        reason,
-                        "In-flight atomic action interrupted while PENDING: " + pending.request.actionKind().name(),
-                        "Interrupted by " + reason + "; reconciliation required before reuse",
-                        pending.request.targetRef().dimensionId(),
-                        pending.request.targetRef().position(),
-                        pending.canonicalResources,
-                        now);
-                }
-                lockManager.release(pending.lockHandle);
-                safeReleaseDiagnosticsReservation(pending.request.actionId());
-            }
-            task.inFlightAtomicActionId = null;
-        }
-
         lockManager.releaseAllForTask(task.taskId);
     }
 
-    private void cancelAllPendingProbesAndPassiveWaits(String reason) {
+    private void cancelAllPendingProbesAndPassiveWaits() {
         pendingPassiveWaits.clear();
         List<PendingProbeAttempt> snapshot = new ArrayList<PendingProbeAttempt>(pendingProbes.values());
         pendingProbes.clear();
@@ -1380,6 +1367,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         Set<ResourceKey> canonical = new LinkedHashSet<ResourceKey>();
         for (ResourceKey key : source) {
             canonical.add(lockManager.canonicalize(key));
+        }
+        // A target-only motor report cannot establish the state of the shared cursor.
+        if (fallback.contains(ResourceLockManager.PLAYER_CURSOR)) {
+            canonical.add(ResourceLockManager.PLAYER_CURSOR);
         }
         return Collections.unmodifiableSet(canonical);
     }
