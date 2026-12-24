@@ -11,6 +11,7 @@ import java.util.function.BiFunction;
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.hook.ContainerWindowHook;
+import com.gtnhflow.api.internal.hook.WindowItemCounts;
 import com.gtnhflow.api.internal.motor.ControlLeaseReport;
 import com.gtnhflow.api.internal.motor.ControlLeaseState;
 import com.gtnhflow.api.internal.motor.MotorExecutionReport;
@@ -50,6 +51,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
     private final ContinuousLeaseController leaseController;
     private final AtomicExecutionCoordinator atomicCoordinator;
     private final ReachabilityAnalyzer reachabilityAnalyzer;
+    private final WindowObserver observations;
 
     private MotorReportListener reportListener;
     private SessionId activeSessionId;
@@ -64,6 +66,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         this.clock = Objects.requireNonNull(clock, "clock");
         Objects.requireNonNull(playerController, "playerController");
         this.reachabilityAnalyzer = new ReachabilityAnalyzer();
+        this.observations = new WindowObserver(clock, diagnosticsSink);
         this.leaseController = new ContinuousLeaseController(
             clock,
             playerController,
@@ -176,6 +179,31 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
     // --- ContainerWindowHook ---
 
     @Override
+    public void onBlockUseObserved(BlockPos3 position, int face, long time) {
+        observations.blockUse(position, face, time);
+    }
+
+    @Override
+    public void onWindowIdObserved(int windowId, int windowType, int containerSlots, long time) {
+        observations.open(windowId, windowType, containerSlots, time);
+    }
+
+    @Override
+    public void onWindowItemsObserved(int windowId, WindowItemCounts counts, long time) {
+        observations.items(windowId, counts, time);
+    }
+
+    @Override
+    public void onSlotUpdateObserved(int windowId, int slotIndex, int count, long time) {
+        observations.slot(windowId, slotIndex, count, time);
+    }
+
+    @Override
+    public void onWindowClickObserved(int windowId, int slotIndex, int button, int mode, short actionNumber, long time) {
+        observations.click(windowId, slotIndex, button, mode, actionNumber, time);
+    }
+
+    @Override
     public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
         if (leaseController.hasActiveLease()) {
             releaseAllSimulatedInputs(MotorReasonCodes.PLAYER_TAKEOVER);
@@ -190,9 +218,13 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public void onWindowClosed(int windowId, long closedAtMonotonicNanos) {
-        MotorExecutionReport report = atomicCoordinator.onWindowClosed(windowId, closedAtMonotonicNanos);
-        if (report != null) {
-            deliverAtomicReport(report);
+        try {
+            observations.close(windowId, closedAtMonotonicNanos);
+        } finally {
+            MotorExecutionReport report = atomicCoordinator.onWindowClosed(windowId, closedAtMonotonicNanos);
+            if (report != null) {
+                deliverAtomicReport(report);
+            }
         }
     }
 
@@ -202,13 +234,17 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         short actionNumber,
         boolean accepted,
         long receivedAtMonotonicNanos) {
-        MotorExecutionReport report = atomicCoordinator.onTransactionConfirmed(
-            windowId,
-            actionNumber,
-            accepted,
-            receivedAtMonotonicNanos);
-        if (report != null) {
-            deliverAtomicReport(report);
+        try {
+            observations.transaction(windowId, actionNumber, accepted, receivedAtMonotonicNanos);
+        } finally {
+            MotorExecutionReport report = atomicCoordinator.onTransactionConfirmed(
+                windowId,
+                actionNumber,
+                accepted,
+                receivedAtMonotonicNanos);
+            if (report != null) {
+                deliverAtomicReport(report);
+            }
         }
     }
 
@@ -273,6 +309,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
     public void onSessionStarted(SessionId sessionId, DimensionId dimensionId, long epochMillis) {
         this.activeSessionId = Objects.requireNonNull(sessionId, "sessionId");
         this.activeDimensionId = Objects.requireNonNull(dimensionId, "dimensionId");
+        observations.reset(sessionId, dimensionId);
         leaseController.onSessionInvalidated("NEW_SESSION_STARTED");
         atomicCoordinator.onSessionInvalidated("NEW_SESSION_STARTED");
     }
@@ -284,6 +321,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         }
         this.activeSessionId = null;
         this.activeDimensionId = null;
+        observations.reset(null, null);
         String effective = reason == null ? MotorReasonCodes.SESSION_STALE : reason;
         leaseController.onSessionInvalidated(effective);
         atomicCoordinator.onSessionInvalidated(effective);

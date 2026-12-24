@@ -726,6 +726,7 @@ final class MotorTestHarness {
     static final class RecordingDiagnosticsSink implements DiagnosticsSink {
 
         final List<DiagnosticsEvent> events = new ArrayList<DiagnosticsEvent>();
+        boolean failRecords;
 
         @Override
         public void openWorldSession(SessionId sessionId, DimensionId dimensionId, long epochMillis) {}
@@ -746,6 +747,9 @@ final class MotorTestHarness {
 
         @Override
         public void record(DiagnosticsEvent event) {
+            if (failRecords) {
+                throw new IllegalStateException("sink unavailable");
+            }
             events.add(event);
         }
 
