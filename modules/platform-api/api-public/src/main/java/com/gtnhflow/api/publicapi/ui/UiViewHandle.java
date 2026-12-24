@@ -8,5 +8,13 @@ public interface UiViewHandle {
 
     UiEntryKey entryKey();
 
+    default UiPanelModel panel() {
+        return UiPanelModel.EMPTY;
+    }
+
+    default void onCommand(UiCommand command) {
+        // Legacy views have no panel commands.
+    }
+
     void onDispose();
 }
