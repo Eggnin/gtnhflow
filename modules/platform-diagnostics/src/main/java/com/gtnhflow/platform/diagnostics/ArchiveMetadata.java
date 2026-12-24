@@ -26,6 +26,7 @@ final class ArchiveMetadata {
     private long gappedEventsCount;
     private boolean hasGaps;
     private final FaultGapBuffer pendingGaps;
+    private final WorldObservationReport observations;
     private final List<DiagnosticsEvent> recordedEventsForSummary;
     private final Map<String, Long> authoritativeSequencesByEventId;
     private final List<String> snapshotSummaries;
@@ -48,6 +49,7 @@ final class ArchiveMetadata {
         this.openedAtEpochMillis = openedAtEpochMillis;
         this.directory = directory;
         this.pendingGaps = new FaultGapBuffer(faultBufferCapacity);
+        this.observations = "WORLD_SESSION".equals(archiveType) ? new WorldObservationReport() : null;
         this.recordedEventsForSummary = retainEventsForSummary ? new ArrayList<DiagnosticsEvent>() : null;
         this.authoritativeSequencesByEventId = retainEventsForSummary ? new HashMap<String, Long>() : null;
         this.snapshotSummaries = new ArrayList<String>();
@@ -108,6 +110,9 @@ final class ArchiveMetadata {
 
     void markIncomplete() {
         hasGaps = true;
+        if (observations != null) {
+            observations.endRound();
+        }
     }
 
     void recordMissingRange(long first, long last) {
@@ -128,10 +133,17 @@ final class ArchiveMetadata {
     }
 
     void trackEventForSummary(DiagnosticsEvent event, long authoritativeSequence) {
+        if (observations != null && event.sessionId().isPresent() && entityId.equals(event.sessionId().get().value())) {
+            observations.observe(event);
+        }
         if (recordedEventsForSummary != null && recordedEventsForSummary.size() < 2048) {
             recordedEventsForSummary.add(event);
             authoritativeSequencesByEventId.put(event.eventId(), Long.valueOf(authoritativeSequence));
         }
+    }
+
+    String renderWorldObservations() {
+        return observations.render(hasGaps);
     }
 
     List<DiagnosticsEvent> recordedEventsForSummary() {

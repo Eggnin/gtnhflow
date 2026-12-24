@@ -925,6 +925,9 @@ final class DiagnosticsWriteWorker {
                     hasGaps,
                     gapSummary);
                 fileSystem.writeBytes(meta.directory().resolve(SUMMARY_FILE), md.getBytes(StandardCharsets.UTF_8));
+            } else if ("WORLD_SESSION".equals(meta.archiveType())) {
+                fileSystem.writeBytes(meta.directory().resolve("observation.md"),
+                    meta.renderWorldObservations().getBytes(StandardCharsets.UTF_8));
             }
 
             boolean unresolvedFault = directoryTracker.isUnresolvedFault(meta.entityId())
