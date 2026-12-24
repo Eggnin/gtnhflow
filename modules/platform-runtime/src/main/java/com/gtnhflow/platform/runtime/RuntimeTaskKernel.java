@@ -71,7 +71,7 @@ import com.gtnhflow.api.publicapi.task.TaskState;
  * {@link ProbeCompletionListener} (ARCHITECTURE_RULES.md §5-§6, specs/platform-core.md §1-§4).
  *
  * <p>Manages task lifecycle states, generations, unified G01-G07 dispatch, G04 single bounded
- * auto-refresh probe derivation and single wakeup, emergency stop / player takeover / reset,
+ * auto-refresh probe derivation and single wakeup, player pause and system emergency stop / reset,
  * session invalidation, and precise {@link ResourceKey}-scoped unresolved restrictions.
  */
 public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener, ProbeCompletionListener {
@@ -116,7 +116,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     private final AtomicBoolean stopRequested = new AtomicBoolean();
     private final AtomicInteger offThreadCalls = new AtomicInteger();
     private volatile boolean emergencyStopped;
-    private boolean playerTakeoverActive;
+    private boolean pausingAll;
     private boolean dispatchAllowed = true;
 
     private final GatePipeline.RuntimeGateContext gateContext = new KernelGateContext();
@@ -276,22 +276,64 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         return Collections.unmodifiableList(active);
     }
 
+    /** Host command. Invalidate every generation before revocation can synchronously deliver a receipt. */
+    public void pauseAllByPlayer() {
+        requireClientThread();
+        if (pausingAll) return;
+        pausingAll = true;
+        try {
+            List<ManagedTask> affected = new ArrayList<>();
+            for (ManagedTask task : tasks.values()) {
+                task.playerPaused = true;
+                if (!task.state.isTerminal() && task.state != TaskState.PAUSED) {
+                    task.generationRevoked = true;
+                    affected.add(task);
+                }
+            }
+            for (ManagedTask task : affected) {
+                if (!task.state.isTerminal()) pause(task, "玩家暂停全部任务");
+            }
+            if (!affected.isEmpty()) {
+                recordGlobalEvent(DiagCategory.TASK_LIFECYCLE, DiagSeverity.INFO,
+                    "PLAYER_PAUSE_ALL", "已暂停任务 " + affected.size() + " 项，需手动恢复");
+            }
+        } finally {
+            pausingAll = false;
+        }
+    }
+
     @Override
     public void pauseTask(TaskId taskId, String reason) {
-        requireClientThread();
-        Objects.requireNonNull(taskId, "taskId");
-        ManagedTask task = tasks.get(taskId);
-        if (task == null || task.state.isTerminal() || task.state == TaskState.PAUSED) {
-            return;
-        }
-        String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "TASK_PAUSED" : reason.trim();
+        requestPause(taskId, reason, true);
+    }
 
-        // Revoke current generation first, then cancel in-flight leases/probes and release locks.
-        task.generationRevoked = true;
-        revokeInFlightExecutionForTask(task, effectiveReason, true);
+    void requestPause(TaskId taskId, String reason, boolean player) {
+        requireClientThread();
+        ManagedTask task = tasks.get(Objects.requireNonNull(taskId, "taskId"));
+        if (task == null || task.state.isTerminal() || pausingAll) return;
+        task.playerPaused |= player;
+        if (task.state != TaskState.PAUSED) {
+            task.generationRevoked = true;
+            pause(task, reason == null || reason.trim().isEmpty() ? "TASK_PAUSED" : reason.trim());
+        }
+    }
+
+    private void pause(ManagedTask task, String reason) {
+        revokeInFlightExecutionForTask(task, reason, true);
+        if (task.state.isTerminal()) return;
         task.state = TaskState.PAUSED;
         task.updatedAtMonotonicNanos = clock.monotonicNanos();
-        recordLifecycleEvent(task, "TASK_PAUSED", effectiveReason);
+        recordLifecycleEvent(task, "TASK_PAUSED", reason);
+    }
+
+    void resumeFromPlugin(TaskId taskId) {
+        requireClientThread();
+        ManagedTask task = tasks.get(taskId);
+        if (task != null && task.playerPaused) {
+            recordPluginDenial(task.pluginId, "PLAYER_CONFIRMATION_REQUIRED", "玩家暂停的任务只能由玩家恢复");
+            return;
+        }
+        resumeTask(taskId);
     }
 
     @Override
@@ -312,16 +354,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 task.pluginId);
             return;
         }
-        if (playerTakeoverActive) {
-            recordSimpleGateReject(
-                GateId.G01,
-                "PLAYER_TAKEOVER",
-                "Cannot resume task while player takeover is active",
-                taskId,
-                task.generation,
-                task.pluginId);
-            return;
-        }
+        if (pausingAll) return;
         if (!sessionManager.isSessionActive(task.sessionId)) {
             recordSimpleGateReject(
                 GateId.G01,
@@ -350,6 +383,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         // Allocate strictly higher generation on resume; full G01-G07 and group lock re-run on next tick (R02).
         task.generation = task.generation.next();
         task.controlRevoked = false;
+        task.playerPaused = false;
         task.generationRevoked = false;
         task.state = TaskState.RUNNING;
         task.updatedAtMonotonicNanos = clock.monotonicNanos();
@@ -408,36 +442,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             "EMERGENCY_STOP_RESET",
             confirmationNote.trim());
         return true;
-    }
-
-    /**
-     * Triggered when player manual movement/input takeover is detected (R01).
-     * Immediately revokes active leases, releases simulated inputs, raises restrictions for
-     * in-flight {@code PENDING} actions, and terminates active tasks without auto-resume.
-     */
-    public void triggerPlayerTakeover(String reason) {
-        requireClientThread();
-        String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "PLAYER_TAKEOVER" : reason.trim();
-        playerTakeoverActive = true;
-        stopTasks(null, "PLAYER_TAKEOVER", effectiveReason);
-
-        recordGlobalEvent(DiagCategory.TASK_LIFECYCLE, DiagSeverity.WARN, "PLAYER_TAKEOVER", effectiveReason);
-    }
-
-    public void clearPlayerTakeover() {
-        requireClientThread();
-        if (playerTakeoverActive) {
-            playerTakeoverActive = false;
-            recordGlobalEvent(
-                DiagCategory.TASK_LIFECYCLE,
-                DiagSeverity.INFO,
-                "PLAYER_TAKEOVER_CLEARED",
-                "Player manual takeover flag cleared");
-        }
-    }
-
-    public boolean isPlayerTakeoverActive() {
-        return playerTakeoverActive;
     }
 
     @Override
@@ -545,25 +549,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         dispatchAllowed = allowDispatch;
         long now = clock.monotonicNanos();
 
-        // Stop input before motor ticks. Revocation can synchronously deliver reports.
-        if (!allowDispatch && !activeLeases.isEmpty()) {
-            for (ActiveLeaseAttempt lease : new ArrayList<>(activeLeases.values())) {
-                pauseTask(lease.task.taskId, "UI_DISPATCH_PAUSED");
-            }
-        }
-
+        // A foreground screen inhibits dispatch only. The motor yields its input while it is visible.
         // 1. Expire overdue continuous control leases and stop simulated inputs immediately (A02).
         // PermitIssuer notifies onLeaseRevoked synchronously to release locks, reservations, and task state.
         permitIssuer.expireOverdueLeases(now);
 
         // 2. Check active probe timeouts (A05).
         checkPendingProbeTimeouts(now);
-        if (!allowDispatch && !pendingProbes.isEmpty()) {
-            for (PendingProbeAttempt probe : new ArrayList<>(pendingProbes.values())) {
-                pauseTask(probe.task.taskId, "UI_DISPATCH_PAUSED");
-            }
-        }
-
         // 3. Check passive crosshair telemetry waits (A03/A05).
         checkPassiveWaits(now);
 
@@ -720,10 +712,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             task.activeLeaseId = null;
         }
 
-        if (report.state() == ControlLeaseState.REVOKED_PLAYER_TAKEOVER) {
-            triggerPlayerTakeover(report.reasonCode().isEmpty() ? "PLAYER_TAKEOVER" : report.reasonCode());
-            return;
-        }
+        // Losing a window can invalidate this lease, never another task or the entire queue.
         if (report.state() == ControlLeaseState.REVOKED_EMERGENCY_STOP) {
             if (!emergencyStopped) {
                 triggerEmergencyStop(report.reasonCode().isEmpty() ? "EMERGENCY_STOPPED" : report.reasonCode());
@@ -778,7 +767,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         if (isEmergencyStopped()
-            || playerTakeoverActive
             || task.state != TaskState.WAITING
             || task.generationRevoked
             || !task.generation.equals(waiter.generation)
@@ -825,6 +813,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         // Wake up strictly once with a fresh ActionId linked to the original ActionId, re-entering G01 (A03).
+        if (!dispatchAllowed) {
+            // The single probe completed. Wait for dispatch without renewing its budget or deadline.
+            pendingPassiveWaits.put(task.taskId, new PassiveWaitAttempt(task, waiter.generation,
+                waiter.originalRequest, waiter.timeoutAtNanos));
+            recordActionTrace(task, waiter.probeActionId, "REFRESH_READY", "等待界面关闭后重新核验");
+            return;
+        }
         wakeAndRecheckFromG01(task, waiter.originalRequest, now);
     }
 
@@ -884,6 +879,8 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         GateEvaluationResult result = gatePipeline.evaluateLive(
             task.snapshot(), request, task.flowTask::gateChecks, gateContext);
         task.lastGateDecision = result.decision();
+        // A pause can arrive inside a plugin rule or feasibility callback. Never convert it into cancellation.
+        if (task.generationRevoked || task.state.isTerminal()) return;
         task.updatedAtMonotonicNanos = now;
 
         if (result.decision().status() == GateDecisionStatus.REJECT) {
@@ -1144,11 +1141,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     }
 
     private void wakeAndRecheckFromG01(ManagedTask task, ActionRequest originalRequest, long now) {
-        // Probe callbacks can arrive during revocation, outside the runnable-task loop.
-        if (!dispatchAllowed) {
-            pauseTask(task.taskId, "UI_DISPATCH_PAUSED");
-            return;
-        }
         task.state = TaskState.RUNNING;
         task.updatedAtMonotonicNanos = now;
 
@@ -1213,7 +1205,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         for (PassiveWaitAttempt waiter : snapshot) {
             ManagedTask task = waiter.task;
             if (isEmergencyStopped()
-                || playerTakeoverActive
                 || task.state != TaskState.WAITING
                 || task.generationRevoked
                 || !task.generation.equals(waiter.generation)
@@ -1227,10 +1218,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 failRefreshTimeout(task, waiter.originalRequest, waiter.timeoutAtNanos);
                 continue;
             }
-            if (!dispatchAllowed) {
-                pauseTask(task.taskId, "UI_DISPATCH_PAUSED");
-                continue;
-            }
+            if (!dispatchAllowed) continue;
             TargetTelemetrySnapshot telemetry = perception.latestTelemetry(waiter.originalRequest.targetRef()).orElse(null);
             GatePipeline.TelemetryCheckResult check = gatePipeline.checkTelemetrySatisfaction(
                 telemetry,
@@ -1469,7 +1457,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     private static boolean isFatalToTask(String reasonCode) {
         return "EMERGENCY_STOPPED".equals(reasonCode)
-            || "PLAYER_TAKEOVER".equals(reasonCode)
             || "SESSION_STALE".equals(reasonCode)
             || "TASK_REVOKED".equals(reasonCode)
             || "PLUGIN_UNREGISTERED".equals(reasonCode);
@@ -1800,11 +1787,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
 
         @Override
-        public boolean isPlayerTakeoverActive() {
-            return playerTakeoverActive;
-        }
-
-        @Override
         public Optional<SessionId> activeSessionId() {
             return sessionManager.currentSessionId();
         }
@@ -1857,11 +1839,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         @Override
         public boolean isEmergencyStopped() {
             return RuntimeTaskKernel.this.isEmergencyStopped();
-        }
-
-        @Override
-        public boolean isPlayerTakeoverActive() {
-            return playerTakeoverActive;
         }
 
         @Override
@@ -1932,6 +1909,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
         private TaskGeneration generation = TaskGeneration.INITIAL;
         private boolean generationRevoked;
+        private boolean playerPaused;
         private boolean controlRevoked;
         private TaskState state = TaskState.QUEUED;
         private StepId currentStepId;

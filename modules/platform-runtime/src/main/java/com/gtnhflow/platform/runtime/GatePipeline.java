@@ -71,8 +71,6 @@ public final class GatePipeline {
 
         boolean isEmergencyStopped();
 
-        boolean isPlayerTakeoverActive();
-
         Optional<SessionId> activeSessionId();
 
         Optional<DimensionId> activeDimensionId();
@@ -446,13 +444,6 @@ public final class GatePipeline {
                 "EMERGENCY_STOPPED",
                 "Emergency stop is active; all new actions are rejected",
                 singletonMap("emergencyStopped", "true"));
-        }
-        if (runtimeContext.isPlayerTakeoverActive()) {
-            return new GateReason(
-                GateId.G01,
-                "PLAYER_TAKEOVER",
-                "Player manual takeover is active; automated actions are blocked",
-                singletonMap("playerTakeover", "true"));
         }
         Optional<SessionId> activeSession = runtimeContext.activeSessionId();
         if (!activeSession.isPresent() || !activeSession.get().equals(request.targetRef().sessionId())) {
@@ -926,13 +917,6 @@ public final class GatePipeline {
                 "EMERGENCY_STOPPED",
                 "Emergency stop triggered before permit issuance",
                 singletonMap("emergencyStopped", "true"));
-        }
-        if (runtimeContext.isPlayerTakeoverActive()) {
-            return new GateReason(
-                GateId.G07,
-                "PLAYER_TAKEOVER",
-                "Player takeover detected before permit issuance",
-                singletonMap("playerTakeover", "true"));
         }
         Optional<SessionId> activeSession = runtimeContext.activeSessionId();
         if (!activeSession.isPresent() || !activeSession.get().equals(request.targetRef().sessionId())) {

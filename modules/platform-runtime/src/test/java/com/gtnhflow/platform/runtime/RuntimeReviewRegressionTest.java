@@ -87,21 +87,20 @@ final class RuntimeReviewRegressionTest {
             "cancelTask must release PENDING atomic diagnostics reservation");
         h.runtime.taskKernel().reconcileAndClearRestriction(t1.resourceKey(), "cleared");
 
-        // 3. Player takeover interruption
-        TaskId taskTakeover = new TaskId("t-pend-takeover");
-        h.runtime.taskKernel().submitTask(oneShotTask(taskTakeover, view ->
+        // 3. Explicit pause interruption
+        TaskId taskPaused = new TaskId("t-pend-paused");
+        h.runtime.taskKernel().submitTask(oneShotTask(taskPaused, view ->
             Optional.of(RuntimeTestHarness.atomicRequest(
-                "act-pend-takeover", taskTakeover, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                "act-pend-paused", taskPaused, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
                 ActionKind.CONTAINER_CLICK, t1, AccessCapability.EXTRACT, null,
                 EvidenceRequirement.NONE, null, null, 0L))));
         h.runtime.onClientTick();
-        Assertions.assertTrue(h.diagnostics.activeReservations.contains(new ActionId("act-pend-takeover")));
+        Assertions.assertTrue(h.diagnostics.activeReservations.contains(new ActionId("act-pend-paused")));
 
-        h.runtime.runtimeTaskKernel().triggerPlayerTakeover("manual override");
+        h.runtime.runtimeTaskKernel().pauseAllByPlayer();
         Assertions.assertTrue(
             h.diagnostics.activeReservations.isEmpty(),
-            "Player takeover must release PENDING atomic diagnostics reservation");
-        h.runtime.runtimeTaskKernel().clearPlayerTakeover();
+            "Explicit pause must release PENDING atomic diagnostics reservation");
         h.runtime.taskKernel().reconcileAndClearRestriction(t1.resourceKey(), "cleared");
 
         // 4. Dimension change interruption

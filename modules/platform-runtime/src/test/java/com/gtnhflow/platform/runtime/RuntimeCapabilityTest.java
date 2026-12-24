@@ -252,4 +252,53 @@ final class RuntimeCapabilityTest {
         assertThrows(IllegalStateException.class, captured.get(0)::currentDimensionId);
         assertTrue(h.motor.executedPermits.isEmpty());
     }
+
+    @Test
+    void playerPauseBetweenG06AndG07SurvivesReleaseAndCannotBeResumedByAPlugin() {
+        TaskKernel kernel = plugin.taskKernel();
+        kernel.submitTask(new RuntimeTestHarness.ScriptedTask(id, "local", null, null, view ->
+            Optional.of(RuntimeTestHarness.atomicRequest("open-" + view.generation().value(), id,
+                view.generation(), "s", "local", ActionKind.OPEN_CONTAINER, target, AccessCapability.OPEN,
+                null, null, null, null, 0L))));
+        h.motor.onPrecheckHook = h.runtime.runtimeTaskKernel()::pauseAllByPlayer;
+        h.runtime.onClientTick();
+        assertEquals(GateId.G07, h.runtime.runtimeTaskKernel().lastGateDecision(id).get().decidedAtGate());
+        assertTrue(h.motor.executedPermits.isEmpty());
+        assertTrue(h.diagnostics.activeReservations.isEmpty());
+        assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
+        h.runtime.runtimeTaskKernel().pauseAllByPlayer();
+        kernel.resumeTask(id);
+        h.runtime.onClientTick();
+        assertEquals(TaskState.PAUSED, kernel.taskSnapshot(id).get().state());
+        assertTrue(h.motor.executedPermits.isEmpty());
+        h.runtime.taskKernel().resumeTask(id);
+        h.runtime.onClientTick();
+        assertEquals(TaskGeneration.INITIAL.next(), h.motor.executedPermits.get(0).generation());
+    }
+
+    @Test
+    void manualResumeUsesConfirmedProgressAndDoesNotRepeatTheFirstStep() {
+        List<String> history = new ArrayList<>();
+        plugin.taskKernel().submitTask(new RuntimeTestHarness.ScriptedTask(id, "local", null, null, view -> {
+            if (!view.lastOutcome().isPresent()) {
+                history.add("first");
+                return Optional.of(open());
+            }
+            assertEquals(ActionOutcomeState.CONFIRMED, view.lastOutcome().get().state());
+            history.add(view.lastOutcome().get().actionId().value());
+            return Optional.empty();
+        }));
+        h.runtime.onClientTick();
+        assertEquals(1, h.motor.executedPermits.size());
+        h.runtime.runtimeTaskKernel().pauseAllByPlayer();
+        h.runtime.onClientTick(false);
+        h.runtime.onClientTick(true);
+        assertEquals(Collections.singletonList("first"), history);
+        h.runtime.taskKernel().resumeTask(id);
+        h.runtime.onClientTick();
+        assertEquals(2, history.size());
+        assertEquals("open", history.get(1));
+        assertEquals(1, h.motor.executedPermits.size());
+        assertEquals(TaskState.SUCCEEDED, plugin.taskKernel().taskSnapshot(id).get().state());
+    }
 }

@@ -16,7 +16,6 @@ import com.gtnhflow.api.publicapi.service.ConfigSnapshot;
 public final class RuntimeShortcutRegistry {
 
     public static final String CONFIG_NAMESPACE = "platform.shortcuts";
-    public static final String ACTION_EMERGENCY_STOP = "platform.emergency_stop";
     public static final String ACTION_TOGGLE_PANEL = "platform.toggle_panel";
     public static final String ACTION_OPEN_RESTRICTIONS = "platform.open_restrictions";
 
@@ -25,7 +24,6 @@ public final class RuntimeShortcutRegistry {
 
     public RuntimeShortcutRegistry(ConfigService configService) {
         this.configService = Objects.requireNonNull(configService, "configService");
-        defaultBindings.put(ACTION_EMERGENCY_STOP, "KEY_END");
         defaultBindings.put(ACTION_TOGGLE_PANEL, "KEY_G");
         defaultBindings.put(ACTION_OPEN_RESTRICTIONS, "KEY_R");
     }

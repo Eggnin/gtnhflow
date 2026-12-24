@@ -680,7 +680,7 @@ final class GatePipelineAcceptanceTest {
     }
 
     @Test
-    void uiStopsLeaseAndReentrantProbeWakeupButPreservesQueuedTasks() {
+    void screenDoesNotPauseJobsOrDispatchUntilClosed() {
         RuntimeTestHarness h = new RuntimeTestHarness();
         TargetRef move = h.registerTarget(new BlockPos3(1, 64, 1), 1L,
             new ResourceKey("target", RuntimeTestHarness.OVERWORLD, "move"));
@@ -701,7 +701,6 @@ final class GatePipelineAcceptanceTest {
         h.perception.putTelemetry(fresh);
         ProbeCompletionEvent reply = new ProbeCompletionEvent(probe.actionId(), h.activeSession, target,
             ProbeCompletionState.COMPLETED_FRESH, "OK", "", fresh, h.clock.monotonicNanos());
-        h.motor.onReleaseHook = () -> h.probePort.listener.onProbeCompleted(reply);
 
         TaskId queued = new TaskId("queued");
         h.runtime.taskKernel().submitTask(oneShotTask(queued, Collections.emptyList(), view ->
@@ -713,22 +712,21 @@ final class GatePipelineAcceptanceTest {
         h.probePort.listener.onProbeCompleted(reply);
         h.runtime.onClientTick(false);
         Assertions.assertEquals(3, h.probePort.tickCount);
-        Assertions.assertTrue(h.motor.releasedInputReasons.contains("UI_DISPATCH_PAUSED"));
-        Assertions.assertEquals(0, h.runtime.runtimePermitIssuer().activeLeaseCount());
-        Assertions.assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
-        Assertions.assertTrue(h.diagnostics.activeReservations.isEmpty());
-        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(moving).get().state());
-        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(waiting).get().state());
+        Assertions.assertEquals(1, h.runtime.runtimePermitIssuer().activeLeaseCount());
+        Assertions.assertEquals(1, h.runtime.resourceLockManager().activeLockCount());
+        Assertions.assertEquals(1, h.diagnostics.activeReservations.size());
+        Assertions.assertEquals(TaskState.RUNNING, h.runtime.taskKernel().taskSnapshot(moving).get().state());
+        Assertions.assertEquals(TaskState.WAITING, h.runtime.taskKernel().taskSnapshot(waiting).get().state());
         Assertions.assertEquals(TaskState.QUEUED, h.runtime.taskKernel().taskSnapshot(queued).get().state());
         Assertions.assertTrue(h.motor.executedPermits.isEmpty());
         h.runtime.onClientTick();
-        Assertions.assertEquals(1, h.motor.executedPermits.size());
-        Assertions.assertEquals("queued-open", h.motor.executedPermits.get(0).actionId().value());
+        Assertions.assertEquals(2, h.motor.executedPermits.size());
+        Assertions.assertEquals("queued-open", h.motor.executedPermits.get(1).actionId().value());
         Assertions.assertEquals(1, h.motor.startedLeases.size());
     }
 
     @Test
-    void uiPausesBothRefreshModesWithoutDiscardingTimeoutsOrIssuingNewProbes() {
+    void uiDefersBothRefreshModesWithoutDiscardingTimeoutsOrIssuingNewProbes() {
         for (boolean passive : new boolean[] { false, true }) {
             for (boolean expired : new boolean[] { false, true }) {
                 RuntimeTestHarness h = new RuntimeTestHarness();
@@ -752,10 +750,10 @@ final class GatePipelineAcceptanceTest {
                 }
                 h.runtime.onClientTick();
                 TaskSnapshot result = h.runtime.taskKernel().taskSnapshot(waiting).get();
-                Assertions.assertEquals(expired ? TaskState.FAILED : TaskState.PAUSED, result.state());
+                Assertions.assertEquals(expired ? TaskState.FAILED : TaskState.SUCCEEDED, result.state());
                 if (expired) Assertions.assertEquals("PROBE_TIMEOUT", result.terminalReasonCode().get());
                 Assertions.assertEquals(passive ? 0 : 1, h.probePort.dispatchedProbes.size());
-                Assertions.assertTrue(h.motor.executedPermits.isEmpty());
+                Assertions.assertEquals(expired ? 0 : 1, h.motor.executedPermits.size());
                 Assertions.assertEquals(0, h.runtime.resourceLockManager().activeLockCount());
                 Assertions.assertTrue(h.diagnostics.activeReservations.isEmpty());
             }

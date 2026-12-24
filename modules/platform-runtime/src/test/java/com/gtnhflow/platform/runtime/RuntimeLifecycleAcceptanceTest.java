@@ -67,7 +67,7 @@ import com.gtnhflow.api.publicapi.ui.UiViewHandle;
 final class RuntimeLifecycleAcceptanceTest {
 
     @Test
-    void r01EmergencyStopAndPlayerTakeoverStopQueuedMovingAndPendingTasksEvenWhenDiagnosticsFails() {
+    void r01SystemStopCancelsButExplicitPausePreservesQueuedMovingAndPendingTasks() {
         RuntimeTestHarness h = new RuntimeTestHarness();
         TargetRef t1 = h.registerTarget(
             new BlockPos3(1, 64, 1), 1L, new ResourceKey("container", RuntimeTestHarness.OVERWORLD, "1,64,1"));
@@ -153,44 +153,44 @@ final class RuntimeLifecycleAcceptanceTest {
         h.runtime.onClientTick();
         Assertions.assertEquals(1, h.motor.executedPermits.size(), "Revoked tasks must never auto-resume");
 
-        // Now verify player manual takeover on queued, moving, and pending-click tasks.
-        h.runtime.taskKernel().reconcileAndClearRestriction(t2.resourceKey(), "cleared before takeover test");
-        TaskId tTakeoverMove = new TaskId("t-takeover-move");
-        h.runtime.taskKernel().submitTask(singleActionTask(tTakeoverMove, view ->
+        // Now verify player pause on queued, moving, and pending-click tasks.
+        h.runtime.taskKernel().reconcileAndClearRestriction(t2.resourceKey(), "cleared before pause test");
+        TaskId tPausedMove = new TaskId("t-pause-move");
+        h.runtime.taskKernel().submitTask(singleActionTask(tPausedMove, view ->
             Optional.of(RuntimeTestHarness.atomicRequest(
-                "act-takeover-move", tTakeoverMove, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                "act-pause-move", tPausedMove, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
                 ActionKind.MOVE_TO_TARGET, t1, AccessCapability.VIEW, null,
                 EvidenceRequirement.NONE, null, null, 0L))));
-        TaskId tTakeoverClick = new TaskId("t-takeover-click");
-        h.runtime.taskKernel().submitTask(singleActionTask(tTakeoverClick, view ->
+        TaskId tPausedClick = new TaskId("t-pause-click");
+        h.runtime.taskKernel().submitTask(singleActionTask(tPausedClick, view ->
             Optional.of(RuntimeTestHarness.atomicRequest(
-                "act-takeover-click", tTakeoverClick, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                "act-pause-click", tPausedClick, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
                 ActionKind.CONTAINER_CLICK, t2, AccessCapability.EXTRACT, null,
                 EvidenceRequirement.NONE, null, null, 0L))));
         h.runtime.onClientTick();
 
-        TaskId tTakeoverQueued = new TaskId("t-takeover-queued");
-        h.runtime.taskKernel().submitTask(singleActionTask(tTakeoverQueued, view ->
+        TaskId tPausedQueued = new TaskId("t-pause-queued");
+        h.runtime.taskKernel().submitTask(singleActionTask(tPausedQueued, view ->
             Optional.of(RuntimeTestHarness.atomicRequest(
-                "act-takeover-queued", tTakeoverQueued, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
+                "act-pause-queued", tPausedQueued, view.generation(), "s1", RuntimeTestHarness.DEFAULT_PLUGIN_ID,
                 ActionKind.OPEN_CONTAINER, t3, AccessCapability.OPEN, null,
                 EvidenceRequirement.NONE, null, null, 0L))));
 
         int releasesBefore = h.motor.releasedInputReasons.size();
-        h.runtime.runtimeTaskKernel().triggerPlayerTakeover("manual WASD pressed");
+        h.runtime.runtimeTaskKernel().pauseAllByPlayer();
         Assertions.assertTrue(h.motor.releasedInputReasons.size() > releasesBefore);
-        Assertions.assertEquals(TaskState.CANCELLED, h.runtime.taskKernel().taskSnapshot(tTakeoverMove).get().state());
-        Assertions.assertEquals(TaskState.CANCELLED, h.runtime.taskKernel().taskSnapshot(tTakeoverClick).get().state());
-        Assertions.assertEquals(TaskState.CANCELLED, h.runtime.taskKernel().taskSnapshot(tTakeoverQueued).get().state());
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(tPausedMove).get().state());
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(tPausedClick).get().state());
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(tPausedQueued).get().state());
         Assertions.assertEquals(1, h.runtime.taskKernel().unresolvedRestrictions().size());
         Assertions.assertEquals(t2.resourceKey(), h.runtime.taskKernel().unresolvedRestrictions().get(0).resourceKey());
 
-        // Late receipt after player takeover must not revive task; duplicate receipt ignored.
-        MotorExecutionReport lateTakeoverReceipt = new MotorExecutionReport(
-            new ActionId("act-takeover-click"),
+        // Late receipt after player pause must not revive task; duplicate receipt ignored.
+        MotorExecutionReport latePausedReceipt = new MotorExecutionReport(
+            new ActionId("act-pause-click"),
             ActionOutcomeState.CONFIRMED,
             "LATE_S32",
-            "Late receipt after takeover",
+            "Late receipt after pause",
             1L,
             null,
             Collections.<SlotSnapshot>emptyList(),
@@ -198,10 +198,12 @@ final class RuntimeLifecycleAcceptanceTest {
             Collections.singleton(t2.resourceKey()),
             false,
             h.clock.monotonicNanos());
-        h.motor.listener.onAtomicExecutionReport(lateTakeoverReceipt);
-        h.motor.listener.onAtomicExecutionReport(lateTakeoverReceipt);
-        Assertions.assertEquals(TaskState.CANCELLED, h.runtime.taskKernel().taskSnapshot(tTakeoverClick).get().state());
-        h.runtime.runtimeTaskKernel().clearPlayerTakeover();
+        h.motor.listener.onAtomicExecutionReport(latePausedReceipt);
+        h.motor.listener.onAtomicExecutionReport(latePausedReceipt);
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(tPausedClick).get().state());
+        h.runtime.onClientTick();
+        Assertions.assertEquals(TaskState.PAUSED, h.runtime.taskKernel().taskSnapshot(tPausedQueued).get().state());
+        Assertions.assertFalse(h.runtime.taskKernel().isEmergencyStopped());
     }
 
     @Test
@@ -476,10 +478,10 @@ final class RuntimeLifecycleAcceptanceTest {
         Assertions.assertTrue(h.runtime.i18nService().hasKey("gtnhflow.gate.G01"));
         h.runtime.runtimeI18nService().setActiveLocale("en_US");
         Assertions.assertTrue(h.runtime.i18nService().translate("gtnhflow.gate.G01").contains("Session"));
-        h.runtime.shortcutRegistry().bind(RuntimeShortcutRegistry.ACTION_EMERGENCY_STOP, "KEY_F12");
+        h.runtime.shortcutRegistry().bind(RuntimeShortcutRegistry.ACTION_TOGGLE_PANEL, "KEY_F12");
         Assertions.assertEquals(
             "KEY_F12",
-            h.runtime.shortcutRegistry().bindingFor(RuntimeShortcutRegistry.ACTION_EMERGENCY_STOP).get());
+            h.runtime.shortcutRegistry().bindingFor(RuntimeShortcutRegistry.ACTION_TOGGLE_PANEL).get());
     }
 
     @Test

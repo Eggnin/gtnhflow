@@ -47,8 +47,6 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
         boolean isEmergencyStopped();
 
-        boolean isPlayerTakeoverActive();
-
         boolean isTaskGenerationValid(TaskId taskId, TaskGeneration generation);
 
         boolean isLeaseConditionStillValid(ControlLease lease, AccessCapability requiredCapability);
@@ -179,10 +177,6 @@ public final class RuntimePermitIssuer implements PermitIssuer {
                 recordPermitReject(permit, "EMERGENCY_STOPPED", "Emergency stop active during permit consumption");
                 return false;
             }
-            if (authView.isPlayerTakeoverActive()) {
-                recordPermitReject(permit, "PLAYER_TAKEOVER", "Player takeover active during permit consumption");
-                return false;
-            }
             Optional<SessionId> activeSession = authView.activeSessionId();
             if (!activeSession.isPresent() || !activeSession.get().equals(permit.sessionId())) {
                 recordPermitReject(permit, "SESSION_STALE", "Session changed prior to permit consumption");
@@ -208,10 +202,6 @@ public final class RuntimePermitIssuer implements PermitIssuer {
             if (authView.isEmergencyStopped()) {
                 revokeLease(lease.leaseId(), "EMERGENCY_STOPPED");
                 return LeaseRenewalStatus.REVOKED_EMERGENCY_STOP;
-            }
-            if (authView.isPlayerTakeoverActive()) {
-                revokeLease(lease.leaseId(), "PLAYER_TAKEOVER");
-                return LeaseRenewalStatus.REVOKED_PLAYER_TAKEOVER;
             }
             Optional<SessionId> activeSession = authView.activeSessionId();
             if (!activeSession.isPresent() || !activeSession.get().equals(lease.sessionId())) {

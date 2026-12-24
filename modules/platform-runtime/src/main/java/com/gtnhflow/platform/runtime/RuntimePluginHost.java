@@ -418,14 +418,14 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         @Override
         public void pauseTask(TaskId taskId, String reason) {
             if (canControl(taskId, "pauseTask")) {
-                delegate.pauseTask(taskId, reason);
+                delegate.requestPause(taskId, reason, false);
             }
         }
 
         @Override
         public void resumeTask(TaskId taskId) {
             if (canControl(taskId, "resumeTask")) {
-                delegate.resumeTask(taskId);
+                delegate.resumeFromPlugin(taskId);
             }
         }
 
