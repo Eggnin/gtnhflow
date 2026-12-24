@@ -139,10 +139,17 @@ public final class ConsoleSlots implements UiSlotRegistry {
     }
 
     public List<Entry> snapshot() {
+        return snapshot(null);
+    }
+
+    /** A host can mount one declaration without instantiating unrelated views. */
+    List<Entry> snapshot(UiEntryKey selected) {
         if (busy) return Collections.emptyList();
         busy = true;
         try {
-            List<Mount> ordered = new ArrayList<>(mounts.values());
+            List<Mount> ordered = new ArrayList<>();
+            if (selected == null) ordered.addAll(mounts.values());
+            else if (mounts.containsKey(selected)) ordered.add(mounts.get(selected));
             ordered.sort(Comparator.comparing((Mount m) -> m.registration.slotKind())
                 .thenComparingInt(m -> m.registration.sortOrder()));
             Map<Mount, Entry> visible = new LinkedHashMap<>();
@@ -177,6 +184,12 @@ public final class ConsoleSlots implements UiSlotRegistry {
             return false;
         }
         return mount.send(new UiCommand(key, commandId, Collections.emptyMap(), nanos), false);
+    }
+
+    boolean activate(Entry drawn, String commandId, long nanos, BooleanSupplier active) {
+        Mount mount = mounts.get(drawn.key);
+        if (mount == null || drawn.frameId != mount.frameId || !drawn.actions.containsKey(commandId)) return false;
+        return mount.send(new UiCommand(drawn.key, commandId, Collections.emptyMap(), nanos), false, active);
     }
 
     boolean drop(Entry drawn, String id, UiItemDrop payload, long nanos, BooleanSupplier active) {
