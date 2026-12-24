@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import com.gtnhflow.api.internal.motor.ControlLeaseReport;
@@ -16,7 +18,9 @@ import com.gtnhflow.api.internal.motor.ControlLeaseState;
 import com.gtnhflow.api.internal.motor.MotorExecutionReport;
 import com.gtnhflow.api.internal.motor.MotorReportListener;
 import com.gtnhflow.api.internal.motor.MotorService;
+import com.gtnhflow.api.internal.motor.MotorTaskRevocation;
 import com.gtnhflow.api.internal.permit.ActionPermit;
+import com.gtnhflow.api.internal.permit.AtomicResourceScope;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.probe.ActiveProbePort;
 import com.gtnhflow.api.internal.probe.ProbeCompletionEvent;
@@ -95,6 +99,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     private PluginRegistrationLookup pluginLookup;
 
     private final Map<TaskId, ManagedTask> tasks = new LinkedHashMap<TaskId, ManagedTask>();
+    // History retains only immutable results, never the task implementation or its plugin.
+    private final Map<TaskId, TaskSnapshot> terminalTasks = new LinkedHashMap<>();
+    private final Map<TaskId, GateDecision> terminalDecisions = new LinkedHashMap<>();
     private final Map<ActionId, PendingAtomicAttempt> pendingAtomics =
         new LinkedHashMap<ActionId, PendingAtomicAttempt>();
     private final Set<ActionId> settledActionIds = new LinkedHashSet<ActionId>();
@@ -105,7 +112,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     private final Map<TaskId, PassiveWaitAttempt> pendingPassiveWaits =
         new LinkedHashMap<TaskId, PassiveWaitAttempt>();
 
-    private boolean emergencyStopped;
+    private final Thread clientThread = Thread.currentThread();
+    private final AtomicBoolean stopRequested = new AtomicBoolean();
+    private final AtomicInteger offThreadCalls = new AtomicInteger();
+    private volatile boolean emergencyStopped;
     private boolean playerTakeoverActive;
     private boolean dispatchAllowed = true;
 
@@ -149,6 +159,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         this.activeProbePort.setCompletionListener(this);
     }
 
+    void requireClientThread() {
+        if (Thread.currentThread() != clientThread) {
+            offThreadCalls.incrementAndGet();
+            throw new IllegalStateException("运行时操作只能在客户端主线程执行");
+        }
+    }
+
     void bindPluginLookup(PluginRegistrationLookup pluginLookup) {
         this.pluginLookup = Objects.requireNonNull(pluginLookup, "pluginLookup");
     }
@@ -175,6 +192,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     }
 
     TaskSnapshot submitTask(FlowTask task, String callerPlugin, BooleanSupplier registrationActive) {
+        requireClientThread();
         Objects.requireNonNull(task, "task");
         TaskId taskId = Objects.requireNonNull(task.taskId(), "task.taskId()");
         String pluginId = requireNonBlank(task.pluginId(), "task.pluginId()");
@@ -197,7 +215,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             return new TaskSnapshot(taskId, TaskGeneration.INITIAL, pluginId, TaskState.CANCELLED, title, null,
                 "PLUGIN_UNREGISTERED", now);
         }
-        if (tasks.containsKey(taskId)) {
+        if (tasks.containsKey(taskId) || terminalTasks.containsKey(taskId)) {
             throw new IllegalStateException("TaskId already submitted: " + taskId);
         }
 
@@ -240,13 +258,15 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public Optional<TaskSnapshot> taskSnapshot(TaskId taskId) {
+        requireClientThread();
         Objects.requireNonNull(taskId, "taskId");
         ManagedTask managed = tasks.get(taskId);
-        return managed == null ? Optional.<TaskSnapshot>empty() : Optional.of(managed.snapshot());
+        return Optional.ofNullable(managed == null ? terminalTasks.get(taskId) : managed.snapshot());
     }
 
     @Override
     public List<TaskSnapshot> activeTasks() {
+        requireClientThread();
         List<TaskSnapshot> active = new ArrayList<TaskSnapshot>();
         for (ManagedTask task : tasks.values()) {
             if (!task.state.isTerminal()) {
@@ -258,6 +278,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public void pauseTask(TaskId taskId, String reason) {
+        requireClientThread();
         Objects.requireNonNull(taskId, "taskId");
         ManagedTask task = tasks.get(taskId);
         if (task == null || task.state.isTerminal() || task.state == TaskState.PAUSED) {
@@ -275,12 +296,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public void resumeTask(TaskId taskId) {
+        requireClientThread();
         Objects.requireNonNull(taskId, "taskId");
         ManagedTask task = tasks.get(taskId);
         if (task == null || (task.state != TaskState.PAUSED && task.state != TaskState.RECONCILING)) {
             return;
         }
-        if (emergencyStopped) {
+        if (isEmergencyStopped()) {
             recordSimpleGateReject(
                 GateId.G01,
                 "EMERGENCY_STOPPED",
@@ -314,8 +336,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             cancelTaskInternal(taskId, "PLUGIN_UNREGISTERED");
             return;
         }
-        if (task.state == TaskState.RECONCILING
-            && restrictionRegistry.hasRestrictionsForTask(task.worldKey, taskId)) {
+        if (restrictionRegistry.hasRestrictionsForTask(task.worldKey, taskId)) {
             recordSimpleGateReject(
                 GateId.G03,
                 "UNRESOLVED_EFFECT",
@@ -328,6 +349,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
         // Allocate strictly higher generation on resume; full G01-G07 and group lock re-run on next tick (R02).
         task.generation = task.generation.next();
+        task.controlRevoked = false;
         task.generationRevoked = false;
         task.state = TaskState.RUNNING;
         task.updatedAtMonotonicNanos = clock.monotonicNanos();
@@ -336,6 +358,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public void cancelTask(TaskId taskId, String reason) {
+        requireClientThread();
         Objects.requireNonNull(taskId, "taskId");
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "TASK_CANCELLED" : reason.trim();
         cancelTaskInternal(taskId, effectiveReason);
@@ -343,10 +366,16 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public void triggerEmergencyStop(String reason) {
+        // No task maps, clocks, listeners, game objects or log calls on the requesting worker.
+        if (Thread.currentThread() != clientThread) {
+            stopRequested.set(true);
+            return;
+        }
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "EMERGENCY_STOPPED" : reason.trim();
 
         // Latch emergency stop and immediately revoke all leases & simulated inputs (never depends on diagnostics).
         emergencyStopped = true;
+        stopRequested.set(false);
         stopTasks(null, "EMERGENCY_STOPPED", effectiveReason);
 
         // Best-effort diagnostics record (never blocks stop).
@@ -355,12 +384,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public boolean isEmergencyStopped() {
-        return emergencyStopped;
+        return emergencyStopped || stopRequested.get();
     }
 
     @Override
     public boolean resetEmergencyStop(String confirmationNote) {
-        if (!emergencyStopped) {
+        requireClientThread();
+        if (!emergencyStopped || stopRequested.get()) {
             return false;
         }
         if (confirmationNote == null || confirmationNote.trim().isEmpty()) {
@@ -386,6 +416,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
      * in-flight {@code PENDING} actions, and terminates active tasks without auto-resume.
      */
     public void triggerPlayerTakeover(String reason) {
+        requireClientThread();
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "PLAYER_TAKEOVER" : reason.trim();
         playerTakeoverActive = true;
         stopTasks(null, "PLAYER_TAKEOVER", effectiveReason);
@@ -394,6 +425,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     }
 
     public void clearPlayerTakeover() {
+        requireClientThread();
         if (playerTakeoverActive) {
             playerTakeoverActive = false;
             recordGlobalEvent(
@@ -410,11 +442,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public List<UnresolvedRestriction> unresolvedRestrictions() {
+        requireClientThread();
         return restrictionRegistry.listRestrictions(sessionManager.currentWorldKey().orElse(null));
     }
 
     @Override
     public boolean reconcileAndClearRestriction(ResourceKey resourceKey, String confirmationNote) {
+        requireClientThread();
         Objects.requireNonNull(resourceKey, "resourceKey");
         if (confirmationNote == null || confirmationNote.trim().isEmpty()) {
             recordGlobalEvent(
@@ -433,6 +467,10 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         details.put("resourceKey", cleared.get().resourceKey().toString());
         details.put("confirmationNote", confirmationNote.trim());
         details.put("originActionId", cleared.get().actionId().value());
+        TaskId owner = cleared.get().taskId();
+        if (!restrictionRegistry.hasRestrictionsForTask(worldKey, owner)) {
+            protectArchive(owner, false);
+        }
         recordGlobalEventWithDetails(
             DiagCategory.TASK_LIFECYCLE,
             DiagSeverity.INFO,
@@ -448,6 +486,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     public boolean reconcileRestrictionWithTrustedSync(
         ResourceKey resourceKey,
         ContainerInventorySnapshot syncSnapshot) {
+        requireClientThread();
         Objects.requireNonNull(resourceKey, "resourceKey");
         Objects.requireNonNull(syncSnapshot, "syncSnapshot");
         WorldKey worldKey = sessionManager.currentWorldKey().orElse(null);
@@ -473,12 +512,14 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public GateDecision previewGates(ActionRequest request, List<GateCheck> pluginChecks) {
+        requireClientThread();
         return gatePipeline.preview(request, pluginChecks, gateContext);
     }
 
     public Optional<GateDecision> lastGateDecision(TaskId taskId) {
+        requireClientThread();
         ManagedTask task = tasks.get(Objects.requireNonNull(taskId, "taskId"));
-        return task == null ? Optional.<GateDecision>empty() : Optional.ofNullable(task.lastGateDecision);
+        return Optional.ofNullable(task == null ? terminalDecisions.get(taskId) : task.lastGateDecision);
     }
 
     /**
@@ -489,7 +530,18 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         onClientTick(true);
     }
 
+    private void applyRequestedStop() {
+        if (stopRequested.get()) triggerEmergencyStop("后台请求急停");
+    }
+
     public void onClientTick(boolean allowDispatch) {
+        requireClientThread();
+        applyRequestedStop();
+        int refused = offThreadCalls.getAndSet(0);
+        if (refused > 0) {
+            recordGlobalEvent(DiagCategory.UNCAUGHT_ERROR, DiagSeverity.WARN, "CLIENT_THREAD_REQUIRED",
+                "已拒绝非客户端线程操作，次数 " + refused);
+        }
         dispatchAllowed = allowDispatch;
         long now = clock.monotonicNanos();
 
@@ -515,6 +567,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         // 3. Check passive crosshair telemetry waits (A03/A05).
         checkPassiveWaits(now);
 
+        applyRequestedStop();
         // 4. Advance MotorService and ActiveProbePort ticks.
         motorService.onClientTick(now);
         activeProbePort.onClientTick(now);
@@ -536,11 +589,13 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 continue;
             }
             stepTask(task, now);
+            applyRequestedStop();
         }
     }
 
     @Override
     public void onAtomicExecutionReport(MotorExecutionReport report) {
+        requireClientThread();
         Objects.requireNonNull(report, "report");
         ActionId actionId = report.actionId();
 
@@ -578,19 +633,15 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         pendingAtomics.remove(actionId);
         settledActionIds.add(actionId);
         task.inFlightAtomicActionId = null;
-        Set<ResourceKey> affected = resolveAffectedResources(report.affectedResources(), pending.canonicalResources);
+        Set<ResourceKey> affected = resolveAffectedResources(report, pending.scope);
         if (report.state() == ActionOutcomeState.UNKNOWN) {
-            raiseRestrictionsForResources(
-                task.worldKey,
-                task.taskId,
-                actionId,
-                report.reasonCode().isEmpty() ? "OUTCOME_UNKNOWN" : report.reasonCode(),
-                "Expected verified effect for " + pending.request.actionKind().name(),
-                report.message().isEmpty() ? "Motor reported UNKNOWN outcome" : report.message(),
-                pending.request.targetRef().dimensionId(),
-                pending.request.targetRef().position(),
-                affected,
+            // Revoke before any callback can deliver a second result for this generation.
+            task.generationRevoked = true;
+            task.state = TaskState.RECONCILING;
+            raiseRestrictions(pending, report.reasonCode().isEmpty() ? "OUTCOME_UNKNOWN" : report.reasonCode(),
+                report.message().isEmpty() ? "动作结果无法确认" : report.message(),
                 report.completedAtMonotonicNanos());
+            revokeControl(task, "OUTCOME_UNKNOWN", false);
         }
 
         lockManager.release(pending.lockHandle);
@@ -617,9 +668,6 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 + ", unrelatedMutation=" + report.unrelatedMutationObserved() + ")");
 
         if (report.state() == ActionOutcomeState.UNKNOWN) {
-            // Do not auto-retry; revoke current generation and move to RECONCILING.
-            task.generationRevoked = true;
-            task.state = TaskState.RECONCILING;
             recordLifecycleEvent(task, "TASK_RECONCILING", "Action ended UNKNOWN; awaiting resource reconciliation");
         }
     }
@@ -641,7 +689,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
         try {
             return report.containerSessionId().equals(motorService.activeContainerSession()) ? window : null;
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             recordTaskUncaughtError(pending.task, "WINDOW_LOOKUP_FAILED", ex);
             return null;
         }
@@ -649,6 +697,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public void onControlLeaseReport(ControlLeaseReport report) {
+        requireClientThread();
         Objects.requireNonNull(report, "report");
         ActiveLeaseAttempt attempt = activeLeases.get(report.leaseId());
         recordLeaseReportEvent(report);
@@ -690,7 +739,8 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             ? ActionOutcomeState.CONFIRMED
             : ActionOutcomeState.REJECTED;
         if (report.state() == ControlLeaseState.EXPIRED || report.state() == ControlLeaseState.BLOCKED) {
-            safeReleaseSimulatedInputs(report.reasonCode().isEmpty() ? report.state().name() : report.reasonCode());
+            permitIssuer.releaseLeaseControl(attempt.lease,
+                report.reasonCode().isEmpty() ? report.state().name() : report.reasonCode());
         }
 
         task.lastOutcome = new ActionOutcome(
@@ -706,6 +756,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     @Override
     public void onProbeCompleted(ProbeCompletionEvent event) {
+        requireClientThread();
         Objects.requireNonNull(event, "event");
         PendingProbeAttempt waiter = pendingProbes.remove(event.probeActionId());
         if (waiter == null) {
@@ -726,7 +777,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             return;
         }
 
-        if (emergencyStopped
+        if (isEmergencyStopped()
             || playerTakeoverActive
             || task.state != TaskState.WAITING
             || task.generationRevoked
@@ -783,19 +834,28 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
             task.updatedAtMonotonicNanos = now;
         }
 
+        TaskGeneration executing = task.generation;
+        PerceptionView queries = new PerceptionView(perception,
+            () -> !task.generationRevoked && executing.equals(task.generation));
         TaskExecutionView view = new DefaultTaskExecutionView(
             task.sessionId,
-            task.generation,
-            perception,
+            executing,
+            queries,
             task.lastOutcome,
             now);
 
         Optional<ActionRequest> nextOpt;
         try {
-            nextOpt = task.flowTask.nextAction(view);
-        } catch (RuntimeException ex) {
+            nextOpt = Objects.requireNonNull(task.flowTask.nextAction(view), "nextAction");
+        } catch (RuntimeException | LinkageError ex) {
             recordTaskUncaughtError(task, "TASK_NEXT_ACTION_EXCEPTION", ex);
             finishTaskTerminal(task, TaskState.FAILED, "TASK_EXCEPTION", ex.getMessage());
+            return;
+        } finally {
+            queries.revoke();
+        }
+        if (task.generationRevoked || !executing.equals(task.generation)) {
+            recordActionTrace(task, null, "TASK_REVOKED", "生成意图期间任务代次已失效");
             return;
         }
 
@@ -872,14 +932,14 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
                 task.generation,
                 request,
                 lockHandle,
-                canonicalResources);
+                permit.resourceScope().get());
             pendingAtomics.put(request.actionId(), attempt);
             task.inFlightAtomicActionId = request.actionId();
 
             MotorExecutionReport immediate;
             try {
                 immediate = motorService.executeAtomic(permit);
-            } catch (RuntimeException ex) {
+            } catch (RuntimeException | LinkageError ex) {
                 recordTaskUncaughtError(task, "MOTOR_EXECUTE_EXCEPTION", ex);
                 // Sending boundary is unknown when motor throws -> treat as UNKNOWN, never auto-retry!
                 onAtomicExecutionReport(new MotorExecutionReport(
@@ -920,7 +980,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         ControlLeaseReport immediateReport;
         try {
             immediateReport = motorService.startOrContinueLease(lease);
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             recordTaskUncaughtError(task, "MOTOR_LEASE_EXCEPTION", ex);
             permitIssuer.revokeLease(lease.leaseId(), "MOTOR_LEASE_EXCEPTION");
             activeLeases.remove(lease.leaseId());
@@ -1026,7 +1086,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         ProbeDispatchResult dispatchResult;
         try {
             dispatchResult = activeProbePort.dispatchProbe(probePermit);
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             pendingProbes.remove(probeActionId);
             lockManager.release(probeLock);
             safeReleaseDiagnosticsReservation(probeActionId);
@@ -1152,7 +1212,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         List<PassiveWaitAttempt> snapshot = new ArrayList<PassiveWaitAttempt>(pendingPassiveWaits.values());
         for (PassiveWaitAttempt waiter : snapshot) {
             ManagedTask task = waiter.task;
-            if (emergencyStopped
+            if (isEmergencyStopped()
                 || playerTakeoverActive
                 || task.state != TaskState.WAITING
                 || task.generationRevoked
@@ -1243,10 +1303,32 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         lockManager.releaseAll();
     }
 
+    private void revokeControl(ManagedTask task, String reason, boolean pendingAtomic) {
+        if (task.controlRevoked) return;
+        task.controlRevoked = true;
+        boolean lease = task.activeLeaseId != null;
+        permitIssuer.revokeAllForTask(task.taskId, reason);
+        if (lease) return; // The issuer already released this lease and notified its owner.
+
+        if (motorService instanceof MotorTaskRevocation) {
+            try {
+                ((MotorTaskRevocation) motorService).revokeTask(task.sessionId, task.taskId, task.generation, reason);
+                return;
+            } catch (RuntimeException | LinkageError failure) {
+                recordGlobalEvent(DiagCategory.UNCAUGHT_ERROR, DiagSeverity.ERROR, "MOTOR_REVOCATION_FAILED",
+                    "动作撤销失败 " + failure.getClass().getSimpleName());
+            }
+        }
+        // Older exclusive motors can relinquish their only pending action or owned window.
+        if ((pendingAtomic || ownsActiveWindow(task)) && activeLeases.isEmpty() && pendingAtomics.isEmpty()) {
+            safeReleaseSimulatedInputs(reason);
+        }
+    }
+
     private boolean ownsActiveWindow(ManagedTask task) {
         try {
             return motorService.activeContainerSession().filter(window -> task.taskId.equals(window.taskId())).isPresent();
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             recordTaskUncaughtError(task, "WINDOW_LOOKUP_FAILED", ex);
             return false;
         }
@@ -1254,26 +1336,17 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
     private void revokeInFlightExecutionForTask(ManagedTask task, String reason, boolean individualStop) {
         long now = clock.monotonicNanos();
-        permitIssuer.revokeAllForTask(task.taskId, reason);
         PendingAtomicAttempt pending = task.inFlightAtomicActionId == null
             ? null : pendingAtomics.remove(task.inFlightAtomicActionId);
         task.inFlightAtomicActionId = null;
-        if (individualStop && (pending != null || ownsActiveWindow(task))) {
-            safeReleaseSimulatedInputs(reason);
+        if (individualStop || motorService instanceof MotorTaskRevocation) {
+            revokeControl(task, reason, pending != null);
+        } else {
+            task.controlRevoked = true; // Global release already ran for all matching generations.
         }
 
         if (pending != null) {
-            raiseRestrictionsForResources(
-                task.worldKey,
-                task.taskId,
-                pending.request.actionId(),
-                reason,
-                "In-flight atomic action interrupted while PENDING: " + pending.request.actionKind().name(),
-                "Interrupted by " + reason + "; reconciliation required before reuse",
-                pending.request.targetRef().dimensionId(),
-                pending.request.targetRef().position(),
-                pending.canonicalResources,
-                now);
+            raiseRestrictions(pending, reason, "动作等待确认时中断 " + reason, now);
             lockManager.release(pending.lockHandle);
             safeReleaseDiagnosticsReservation(pending.request.actionId());
         }
@@ -1327,7 +1400,11 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         task.generationRevoked = true;
         task.terminalReasonCode = reasonCode;
         task.updatedAtMonotonicNanos = clock.monotonicNanos();
+        revokeControl(task, reasonCode == null ? terminalState.name() : reasonCode, false);
         lockManager.releaseAllForTask(task.taskId);
+        tasks.remove(task.taskId);
+        terminalTasks.put(task.taskId, task.snapshot());
+        if (task.lastGateDecision != null) terminalDecisions.put(task.taskId, task.lastGateDecision);
 
         recordLifecycleEvent(
             task,
@@ -1336,43 +1413,54 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         safeCloseTaskArchive(task.taskId, terminalState, reasonCode == null ? "" : reasonCode, summary);
     }
 
-    private void raiseRestrictionsForResources(
-        WorldKey worldKey,
-        TaskId taskId,
-        ActionId actionId,
-        String reasonCode,
-        String expectedSummary,
-        String observedSummary,
-        DimensionId dimensionId,
-        BlockPos3 position,
-        Set<ResourceKey> resources,
-        long nowMonotonicNanos) {
-        for (ResourceKey resourceKey : resources) {
-            UnresolvedRestriction restriction = new UnresolvedRestriction(
-                resourceKey,
-                taskId,
-                actionId,
-                reasonCode,
-                expectedSummary,
-                observedSummary,
-                dimensionId,
-                position,
-                nowMonotonicNanos);
-            restrictionRegistry.addRestriction(worldKey, restriction);
+    private void raiseRestrictions(PendingAtomicAttempt pending, String reason, String observed, long now) {
+        ActionRequest request = pending.request;
+        TargetRef target = request.targetRef();
+        WorldKey world = pending.task.worldKey;
+        Map<ResourceKey, ResourceKey> bindings = pending.scope.lockBindings();
+        Set<ResourceKey> effects = new LinkedHashSet<>(pending.scope.possibleEffects());
+        String expected = "核对 " + request.actionKind().name();
+        if (ResourceLockManager.quickTransfer(request)) {
+            // A quick move has one net effect. Review both ends together, but block each possible
+            // destination independently at G03, even for a request targeting a different container.
+            ResourceKey source = bindings.get(target.resourceKey());
+            Set<ResourceKey> transfer = new LinkedHashSet<>();
+            transfer.add(source);
+            for (int i = 0; i < 36; i++) {
+                transfer.add(bindings.get(ResourceLockManager.playerSlot(i)));
+            }
+            restrictionRegistry.addGroup(world, new UnresolvedRestriction(source, request.taskId(),
+                request.actionId(), reason, expected + " 来源与背包 0–35 格", observed,
+                target.dimensionId(), target.position(), now), transfer);
+            effects.removeAll(transfer);
         }
+        for (ResourceKey key : effects) {
+            restrictionRegistry.addRestriction(world, new UnresolvedRestriction(key, request.taskId(),
+                request.actionId(), reason, expected + " " + key, observed, target.dimensionId(), target.position(), now));
+        }
+        protectArchive(request.taskId(), true);
     }
 
-    private Set<ResourceKey> resolveAffectedResources(Set<ResourceKey> reported, Set<ResourceKey> fallback) {
-        Set<ResourceKey> source = (reported != null && !reported.isEmpty()) ? reported : fallback;
-        Set<ResourceKey> canonical = new LinkedHashSet<ResourceKey>();
-        for (ResourceKey key : source) {
-            canonical.add(lockManager.canonicalize(key));
+    private Set<ResourceKey> resolveAffectedResources(MotorExecutionReport report, AtomicResourceScope scope) {
+        // The motor currently cannot supply negative evidence per resource. Omission is not proof.
+        if (report.state() == ActionOutcomeState.UNKNOWN || report.affectedResources().isEmpty()) {
+            return scope.possibleEffects();
         }
-        // A target-only motor report cannot establish the state of the shared cursor.
-        if (fallback.contains(ResourceLockManager.PLAYER_CURSOR)) {
-            canonical.add(ResourceLockManager.PLAYER_CURSOR);
+        Set<ResourceKey> canonical = new LinkedHashSet<>();
+        for (ResourceKey key : report.affectedResources()) {
+            canonical.add(scope.lockBindings().getOrDefault(key, key));
         }
         return Collections.unmodifiableSet(canonical);
+    }
+
+    private void protectArchive(TaskId taskId, boolean protectedNow) {
+        try {
+            diagnosticsSink.markTaskUnresolvedFault(taskId, protectedNow);
+        } catch (RuntimeException | LinkageError failure) {
+            recordGlobalEventWithDetails(DiagCategory.DIAGNOSTICS_HEALTH, DiagSeverity.ERROR,
+                "ARCHIVE_PROTECTION_FAILED", "未决任务归档保护更新失败 " + failure.getClass().getSimpleName(),
+                Collections.singletonMap("taskId", taskId.value()));
+        }
     }
 
     private boolean isPluginRegistered(String pluginId) {
@@ -1394,8 +1482,9 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
     private void safeReleaseSimulatedInputs(String reason) {
         try {
             motorService.releaseAllSimulatedInputs(reason);
-        } catch (RuntimeException ignored) {
-            // Never allow motor error to interrupt stop/revocation.
+        } catch (RuntimeException | LinkageError failure) {
+            recordGlobalEvent(DiagCategory.UNCAUGHT_ERROR, DiagSeverity.ERROR,
+                "INPUT_RELEASE_FAILED", "释放模拟输入失败 " + failure.getClass().getSimpleName());
         }
     }
 
@@ -1559,7 +1648,44 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
     }
 
+    void recordPluginEvent(String pluginId, DiagnosticsEvent event) {
+        requireClientThread();
+        Objects.requireNonNull(event, "event");
+        SessionId session = sessionManager.currentSessionId().orElse(null);
+        DimensionId dimension = sessionManager.currentDimensionId().orElse(null);
+        ManagedTask task = event.taskId().map(tasks::get).orElse(null);
+        boolean ownsTask = task == null
+            ? !event.taskId().isPresent() && !event.taskGeneration().isPresent() && !event.stepId().isPresent()
+            : task.pluginId.equals(pluginId) && task.sessionId.equals(session) && !task.generationRevoked
+                && task.generation.equals(event.taskGeneration().orElse(task.generation))
+                && (!event.stepId().isPresent() || event.stepId().get().equals(task.currentStepId));
+        // A plugin cannot consume action reservations, impersonate G01-G07 or write another task's log.
+        if (session == null || !session.equals(event.sessionId().orElse(session))
+            || !Objects.equals(dimension, event.dimensionId().orElse(dimension))
+            || event.actionId().isPresent()
+            || (event.category() != DiagCategory.UI_ACTION && event.category() != DiagCategory.ACTION_TRACE
+                && event.category() != DiagCategory.UNCAUGHT_ERROR)
+            || !ownsTask) {
+            recordPluginDenial(pluginId, "PLUGIN_EVENT_DENIED", "事件身份或类别不属于当前插件");
+            throw new SecurityException("PLUGIN_EVENT_DENIED");
+        }
+
+        long seq = idGenerator.nextEventSequence();
+        Map<String, String> details = new LinkedHashMap<>(event.details());
+        details.put("pluginId", pluginId);
+        DiagnosticsEvent.Builder copy = DiagnosticsEvent.builder(
+            idGenerator.nextEventId(seq), "plugin." + pluginId, event.category(), event.severity())
+            .sequenceNumber(seq).epochMillis(clock.epochMillis()).monotonicNanos(clock.monotonicNanos())
+            .clientTick(clock.clientTick()).sessionId(session).dimensionId(dimension)
+            .reasonCode(event.reasonCode()).message(event.message()).details(details);
+        if (task != null) {
+            copy.taskId(task.taskId).taskGeneration(task.generation).stepId(task.currentStepId);
+        }
+        diagnosticsSink.record(copy.build());
+    }
+
     void recordPluginDenial(String pluginId, String code, String operation) {
+        requireClientThread();
         recordSimpleGateReject(GateId.G01, code, operation, null, null, pluginId);
     }
 
@@ -1597,12 +1723,11 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         }
     }
 
-    private void recordTaskUncaughtError(ManagedTask task, String reasonCode, RuntimeException ex) {
+    private void recordTaskUncaughtError(ManagedTask task, String reasonCode, Throwable ex) {
         try {
             long seq = idGenerator.nextEventSequence();
             Map<String, String> details = new LinkedHashMap<String, String>();
-            details.put("exceptionType", ex.getClass().getName());
-            details.put("exceptionMessage", ex.getMessage() == null ? "" : ex.getMessage());
+            RuntimeFaults.describe(details, ex);
             diagnosticsSink.record(DiagnosticsEvent.builder(
                 idGenerator.nextEventId(seq),
                 "platform-runtime",
@@ -1671,7 +1796,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
         @Override
         public boolean isEmergencyStopped() {
-            return emergencyStopped;
+            return RuntimeTaskKernel.this.isEmergencyStopped();
         }
 
         @Override
@@ -1731,7 +1856,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
         @Override
         public boolean isEmergencyStopped() {
-            return emergencyStopped;
+            return RuntimeTaskKernel.this.isEmergencyStopped();
         }
 
         @Override
@@ -1807,6 +1932,7 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
 
         private TaskGeneration generation = TaskGeneration.INITIAL;
         private boolean generationRevoked;
+        private boolean controlRevoked;
         private TaskState state = TaskState.QUEUED;
         private StepId currentStepId;
         private String terminalReasonCode;
@@ -1854,19 +1980,19 @@ public final class RuntimeTaskKernel implements TaskKernel, MotorReportListener,
         private final TaskGeneration generation;
         private final ActionRequest request;
         private final ResourceLockHandle lockHandle;
-        private final Set<ResourceKey> canonicalResources;
+        private final AtomicResourceScope scope;
 
         private PendingAtomicAttempt(
             ManagedTask task,
             TaskGeneration generation,
             ActionRequest request,
             ResourceLockHandle lockHandle,
-            Set<ResourceKey> canonicalResources) {
+            AtomicResourceScope scope) {
             this.task = task;
             this.generation = generation;
             this.request = request;
             this.lockHandle = lockHandle;
-            this.canonicalResources = canonicalResources;
+            this.scope = scope;
         }
     }
 

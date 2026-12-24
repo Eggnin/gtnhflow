@@ -30,6 +30,8 @@ public final class SessionManager {
         void onBeforeSessionInvalidated(SessionId previousSessionId, String reason);
     }
 
+    private final Thread clientThread = Thread.currentThread();
+    private final RuntimeFaults faults;
     private final RuntimeClock clock;
     private final RuntimeIdGenerator idGenerator;
     private final DiagnosticsSink diagnosticsSink;
@@ -50,9 +52,21 @@ public final class SessionManager {
         this.idGenerator = Objects.requireNonNull(idGenerator, "idGenerator");
         this.diagnosticsSink = Objects.requireNonNull(diagnosticsSink, "diagnosticsSink");
         this.activeProbePort = Objects.requireNonNull(activeProbePort, "activeProbePort");
+        this.faults = new RuntimeFaults(clock, idGenerator, diagnosticsSink);
+    }
+
+    public Optional<String> lastLifecycleFailure() {
+        return Optional.ofNullable(faults.lastFailure());
+    }
+
+    private void requireClientThread() {
+        if (Thread.currentThread() != clientThread) {
+            throw new IllegalStateException("会话切换必须在客户端主线程执行");
+        }
     }
 
     public void addListener(SessionLifecycleListener listener) {
+        requireClientThread();
         Objects.requireNonNull(listener, "listener");
         // SessionManager already invokes diagnosticsSink.openWorldSession/closeWorldSession directly;
         // deduplicate when the same DiagnosticsSink instance is also registered as a SessionLifecycleListener.
@@ -65,6 +79,7 @@ public final class SessionManager {
     }
 
     public boolean removeListener(SessionLifecycleListener listener) {
+        requireClientThread();
         return listeners.remove(listener);
     }
 
@@ -96,6 +111,7 @@ public final class SessionManager {
     }
 
     public SessionId transitionSession(WorldKey worldKey, DimensionId dimensionId, String reason) {
+        requireClientThread();
         Objects.requireNonNull(dimensionId, "dimensionId");
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "SESSION_TRANSITION" : reason.trim();
         long epochMillis = clock.epochMillis();
@@ -111,8 +127,8 @@ public final class SessionManager {
         currentDimensionId = dimensionId;
         currentWorldKey = worldKey;
 
-        safeInvalidateProbePort(nextSession, dimensionId);
         safeOpenDiagnosticsWorldSession(nextSession, dimensionId, epochMillis);
+        safeInvalidateProbePort(nextSession, dimensionId);
 
         List<SessionLifecycleListener> snapshot = new ArrayList<SessionLifecycleListener>(listeners);
         for (SessionLifecycleListener listener : snapshot) {
@@ -121,14 +137,15 @@ public final class SessionManager {
             }
             try {
                 listener.onSessionStarted(nextSession, dimensionId, epochMillis);
-            } catch (RuntimeException ignored) {
-                // Listener exceptions must not leave session state half-initialized.
+            } catch (RuntimeException | LinkageError failure) {
+                faults.report("SESSION_START_LISTENER_FAILED", nextSession, failure);
             }
         }
         return nextSession;
     }
 
     public void endSession(String reason) {
+        requireClientThread();
         if (currentSessionId == null) {
             return;
         }
@@ -137,6 +154,7 @@ public final class SessionManager {
         SessionId previous = currentSessionId;
         currentSessionId = null;
         currentDimensionId = null;
+        currentWorldKey = null;
         invalidatePreviousSession(previous, effectiveReason, epochMillis);
     }
 
@@ -177,8 +195,8 @@ public final class SessionManager {
         for (SessionInvalidationHook hook : hooks) {
             try {
                 hook.onBeforeSessionInvalidated(previous, reason);
-            } catch (RuntimeException ignored) {
-                // Revocation hooks must not prevent subsequent cleanup.
+            } catch (RuntimeException | LinkageError failure) {
+                faults.report("SESSION_REVOCATION_FAILED", previous, failure);
             }
         }
 
@@ -189,8 +207,8 @@ public final class SessionManager {
             }
             try {
                 listener.onSessionInvalidated(previous, reason, epochMillis);
-            } catch (RuntimeException ignored) {
-                // Faulty listener must not block session teardown.
+            } catch (RuntimeException | LinkageError failure) {
+                faults.report("SESSION_END_LISTENER_FAILED", previous, failure);
             }
         }
 
@@ -204,24 +222,24 @@ public final class SessionManager {
     private void safeInvalidateProbePort(SessionId nextSession, DimensionId nextDimension) {
         try {
             activeProbePort.invalidateForSessionChange(nextSession, nextDimension);
-        } catch (RuntimeException ignored) {
-            // Probe port failure must not block session transition.
+        } catch (RuntimeException | LinkageError failure) {
+            faults.report("PROBE_INVALIDATION_FAILED", nextSession, failure);
         }
     }
 
     private void safeOpenDiagnosticsWorldSession(SessionId sessionId, DimensionId dimensionId, long epochMillis) {
         try {
             diagnosticsSink.openWorldSession(sessionId, dimensionId, epochMillis);
-        } catch (RuntimeException ignored) {
-            // Diagnostics failure must never block gameplay session start.
+        } catch (RuntimeException | LinkageError failure) {
+            faults.report("WORLD_ARCHIVE_OPEN_FAILED", sessionId, failure);
         }
     }
 
     private void safeCloseDiagnosticsWorldSession(SessionId sessionId, String reason, long epochMillis) {
         try {
             diagnosticsSink.closeWorldSession(sessionId, reason, epochMillis);
-        } catch (RuntimeException ignored) {
-            // Diagnostics failure must never block session invalidation.
+        } catch (RuntimeException | LinkageError failure) {
+            faults.report("WORLD_ARCHIVE_CLOSE_FAILED", sessionId, failure);
         }
     }
 }

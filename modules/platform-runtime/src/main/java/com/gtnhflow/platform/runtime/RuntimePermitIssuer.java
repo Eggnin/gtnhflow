@@ -9,7 +9,9 @@ import java.util.Objects;
 import java.util.Optional;
 
 import com.gtnhflow.api.internal.motor.MotorService;
+import com.gtnhflow.api.internal.motor.MotorTaskRevocation;
 import com.gtnhflow.api.internal.permit.ActionPermit;
+import com.gtnhflow.api.internal.permit.AtomicResourceScope;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
 import com.gtnhflow.api.internal.permit.PermitIssuer;
@@ -54,6 +56,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         void onLeaseRevoked(ControlLease lease, String reason);
     }
 
+    private final RuntimeFaults faults;
     private final RuntimeClock clock;
     private final RuntimeIdGenerator idGenerator;
     private final RuntimeConfig config;
@@ -61,7 +64,10 @@ public final class RuntimePermitIssuer implements PermitIssuer {
     private final DiagnosticsSink diagnosticsSink;
     private RuntimeAuthorizationView authView;
 
-    private final Map<String, PermitRecord> issuedPermits = new LinkedHashMap<String, PermitRecord>();
+    private final Thread clientThread = Thread.currentThread();
+    // G07 and consumption are synchronous. Only the current handoff may hold a permit.
+    private ActionPermit handoff;
+    private String lastConsumedToken;
     private final Map<String, LeaseRecord> activeLeases = new LinkedHashMap<String, LeaseRecord>();
 
     public RuntimePermitIssuer(
@@ -75,38 +81,39 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         this.config = Objects.requireNonNull(config, "config");
         this.motorService = Objects.requireNonNull(motorService, "motorService");
         this.diagnosticsSink = Objects.requireNonNull(diagnosticsSink, "diagnosticsSink");
+        this.faults = new RuntimeFaults(clock, idGenerator, diagnosticsSink);
     }
 
     void bindAuthorizationView(RuntimeAuthorizationView authView) {
         this.authView = Objects.requireNonNull(authView, "authView");
     }
 
+    void requireClientThread() {
+        if (Thread.currentThread() != clientThread) {
+            throw new IllegalStateException("授权操作只能在客户端主线程执行");
+        }
+    }
+
     @Override
     public ActionPermit issueAtomicPermit(ActionRequest request, long nowMonotonicNanos) {
-        Objects.requireNonNull(request, "request");
-        if (request.executionMode() != ExecutionMode.ATOMIC_PERMIT) {
-            throw new IllegalArgumentException("Cannot issue atomic permit for " + request.executionMode());
-        }
-        long expiresAt = nowMonotonicNanos + config.atomicPermitTtlNanos();
-        if (request.deadlineMonotonicNanos() > 0L && request.deadlineMonotonicNanos() < expiresAt) {
-            expiresAt = Math.max(nowMonotonicNanos, request.deadlineMonotonicNanos());
-        }
+        throw new UnsupportedOperationException("G07 必须提供已核验的资源范围");
+    }
 
-        ActionPermit permit = new ActionPermit(
-            idGenerator.nextPermitToken(),
-            request.actionId(),
-            request.targetRef().sessionId(),
-            request.taskId(),
-            request.generation(),
-            request.actionKind(),
-            request.targetRef(),
-            request.containerSessionId().orElse(null),
-            request.parameters(),
-            nowMonotonicNanos,
-            expiresAt);
-
-        issuedPermits.put(permit.permitToken(), new PermitRecord(permit));
-        return permit;
+    @Override
+    public ActionPermit issueAtomicPermit(ActionRequest request, AtomicResourceScope resources, long nowMonotonicNanos) {
+        requireClientThread();
+        long ttl = config.atomicPermitTtlNanos();
+        long expiry = nowMonotonicNanos > Long.MAX_VALUE - ttl ? Long.MAX_VALUE : nowMonotonicNanos + ttl;
+        if (request.deadlineMonotonicNanos() > 0L) {
+            expiry = Math.min(expiry, request.deadlineMonotonicNanos());
+        }
+        if (handoff != null) {
+            ActionPermit abandoned = handoff;
+            handoff = null;
+            recordPermitReject(abandoned, "PERMIT_REVOKED", "前一次许可未当次消费，已作废");
+        }
+        handoff = new ActionPermit(idGenerator.nextPermitToken(), request, resources, nowMonotonicNanos, expiry);
+        return handoff;
     }
 
     @Override
@@ -115,6 +122,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         int maxDurationTicks,
         Map<String, String> stopConditions,
         long nowMonotonicNanos) {
+        requireClientThread();
         Objects.requireNonNull(request, "request");
         if (request.executionMode() != ExecutionMode.CONTINUOUS_LEASE) {
             throw new IllegalArgumentException("Cannot issue control lease for " + request.executionMode());
@@ -150,58 +158,49 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
     @Override
     public boolean consumePermit(ActionPermit permit, long nowMonotonicNanos) {
+        requireClientThread();
         if (permit == null) {
             recordPermitReject(null, "PERMIT_INVALID", "Null ActionPermit");
             return false;
         }
-        PermitRecord record = issuedPermits.get(permit.permitToken());
-        if (record == null || !record.permit.equals(permit)) {
-            recordPermitReject(permit, "PERMIT_INVALID", "Unrecognized or forged ActionPermit");
+        if (permit != handoff) {
+            boolean replay = permit.permitToken().equals(lastConsumedToken);
+            recordPermitReject(permit, replay ? "PERMIT_REPLAYED" : "PERMIT_INVALID",
+                replay ? "一次性许可已消费" : "许可不属于当前签发");
             return false;
         }
-        if (record.consumed) {
-            recordPermitReject(permit, "PERMIT_REPLAYED", "ActionPermit already consumed and cannot be replayed");
-            return false;
-        }
-        if (record.revoked) {
-            recordPermitReject(permit, "PERMIT_REVOKED", "ActionPermit was revoked before consumption");
-            return false;
-        }
+        handoff = null;
         if (permit.isExpiredAt(nowMonotonicNanos)) {
-            record.revoked = true;
             recordPermitReject(permit, "PERMIT_EXPIRED", "ActionPermit expired prior to consumption");
             return false;
         }
         if (authView != null) {
             if (authView.isEmergencyStopped()) {
-                record.revoked = true;
                 recordPermitReject(permit, "EMERGENCY_STOPPED", "Emergency stop active during permit consumption");
                 return false;
             }
             if (authView.isPlayerTakeoverActive()) {
-                record.revoked = true;
                 recordPermitReject(permit, "PLAYER_TAKEOVER", "Player takeover active during permit consumption");
                 return false;
             }
             Optional<SessionId> activeSession = authView.activeSessionId();
             if (!activeSession.isPresent() || !activeSession.get().equals(permit.sessionId())) {
-                record.revoked = true;
                 recordPermitReject(permit, "SESSION_STALE", "Session changed prior to permit consumption");
                 return false;
             }
             if (!authView.isTaskGenerationValid(permit.taskId(), permit.generation())) {
-                record.revoked = true;
                 recordPermitReject(permit, "TASK_REVOKED", "Task generation revoked prior to permit consumption");
                 return false;
             }
         }
 
-        record.consumed = true;
+        lastConsumedToken = permit.permitToken();
         return true;
     }
 
     @Override
     public LeaseRenewalStatus renewLease(ControlLease lease, long nowMonotonicNanos) {
+        requireClientThread();
         Objects.requireNonNull(lease, "lease");
         LeaseRecord record = activeLeases.get(lease.leaseId());
 
@@ -222,7 +221,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         }
 
         if (record == null || record.revoked || !record.lease.equals(lease)) {
-            safeReleaseSimulatedInputs("LEASE_NOT_ACTIVE:" + lease.leaseId());
+            recordLeaseEvent(lease, "LEASE_NOT_ACTIVE", "忽略已失效的续租，保留当前任务控制权");
             return LeaseRenewalStatus.REVOKED_CONDITION_DEVIATED;
         }
 
@@ -246,6 +245,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
 
     @Override
     public void revokeLease(String leaseId, String reason) {
+        requireClientThread();
         if (leaseId == null || leaseId.trim().isEmpty()) {
             return;
         }
@@ -253,7 +253,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         LeaseRecord removed = activeLeases.remove(leaseId.trim());
         if (removed != null) {
             removed.revoked = true;
-            safeReleaseSimulatedInputs(effectiveReason);
+            releaseLeaseControl(removed.lease, effectiveReason);
             recordLeaseEvent(removed.lease, effectiveReason, "Continuous control lease revoked");
             notifyLeaseRevoked(removed.lease, effectiveReason);
         }
@@ -265,6 +265,7 @@ public final class RuntimePermitIssuer implements PermitIssuer {
     }
 
     public List<ControlLease> expireOverdueLeases(long nowMonotonicNanos) {
+        requireClientThread();
         if (activeLeases.isEmpty()) {
             return Collections.emptyList();
         }
@@ -283,11 +284,10 @@ public final class RuntimePermitIssuer implements PermitIssuer {
     }
 
     public void revokeAllForTask(TaskId taskId, String reason) {
+        requireClientThread();
         Objects.requireNonNull(taskId, "taskId");
-        for (PermitRecord record : issuedPermits.values()) {
-            if (!record.consumed && record.permit.taskId().equals(taskId)) {
-                record.revoked = true;
-            }
+        if (handoff != null && handoff.taskId().equals(taskId)) {
+            handoff = null;
         }
         List<String> leaseIds = new ArrayList<String>();
         for (LeaseRecord record : activeLeases.values()) {
@@ -301,12 +301,9 @@ public final class RuntimePermitIssuer implements PermitIssuer {
     }
 
     public void revokeAll(String reason) {
+        requireClientThread();
         String effectiveReason = (reason == null || reason.trim().isEmpty()) ? "REVOKED_ALL" : reason.trim();
-        for (PermitRecord record : issuedPermits.values()) {
-            if (!record.consumed) {
-                record.revoked = true;
-            }
-        }
+        handoff = null;
         List<LeaseRecord> snapshot = new ArrayList<LeaseRecord>(activeLeases.values());
         activeLeases.clear();
         for (LeaseRecord record : snapshot) {
@@ -321,10 +318,15 @@ public final class RuntimePermitIssuer implements PermitIssuer {
     }
 
     public void clearCompletedLease(String leaseId) {
+        requireClientThread();
         LeaseRecord removed = activeLeases.remove(leaseId);
         if (removed != null) {
             removed.revoked = true;
         }
+    }
+
+    public Optional<String> lastControlFailure() {
+        return Optional.ofNullable(faults.lastFailure());
     }
 
     public int activeLeaseCount() {
@@ -335,17 +337,30 @@ public final class RuntimePermitIssuer implements PermitIssuer {
         if (authView != null) {
             try {
                 authView.onLeaseRevoked(lease, reason);
-            } catch (RuntimeException ignored) {
-                // Cleanup hook exceptions must never block revocation or input release.
+            } catch (RuntimeException | LinkageError failure) {
+                faults.report("LEASE_REVOCATION_CALLBACK_FAILED", lease.sessionId(), failure);
             }
         }
+    }
+
+    void releaseLeaseControl(ControlLease lease, String reason) {
+        if (motorService instanceof MotorTaskRevocation) {
+            try {
+                ((MotorTaskRevocation) motorService).revokeTask(
+                    lease.sessionId(), lease.taskId(), lease.generation(), reason);
+                return;
+            } catch (RuntimeException | LinkageError failure) {
+                faults.report("MOTOR_REVOCATION_FAILED", lease.sessionId(), failure);
+            }
+        }
+        safeReleaseSimulatedInputs(reason);
     }
 
     private void safeReleaseSimulatedInputs(String reason) {
         try {
             motorService.releaseAllSimulatedInputs(reason);
-        } catch (RuntimeException ignored) {
-            // Best-effort safety guard; never leave caller crashed during revocation.
+        } catch (RuntimeException | LinkageError failure) {
+            faults.report("INPUT_RELEASE_FAILED", null, failure);
         }
     }
 
@@ -412,17 +427,6 @@ public final class RuntimePermitIssuer implements PermitIssuer {
                 .build());
         } catch (RuntimeException ignored) {
             // Diagnostics failure must never block lease revocation or input release.
-        }
-    }
-
-    private static final class PermitRecord {
-
-        private final ActionPermit permit;
-        private boolean consumed;
-        private boolean revoked;
-
-        private PermitRecord(ActionPermit permit) {
-            this.permit = permit;
         }
     }
 

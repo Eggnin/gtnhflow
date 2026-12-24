@@ -131,6 +131,7 @@ public final class GatePipeline {
         ActionRequest request,
         List<GateCheck> pluginChecks,
         RuntimeGateContext runtimeContext) {
+        permitIssuer.requireClientThread();
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(runtimeContext, "runtimeContext");
 
@@ -146,7 +147,7 @@ public final class GatePipeline {
         }
         passed.add(GateId.G04);
 
-        GateReason g05Reject = evaluateG05(request, pluginChecks, now, true);
+        GateReason g05Reject = evaluateG05(request, pluginChecks, now, true, runtimeContext);
         if (g05Reject != null) {
             return GateDecision.reject(GateId.G05, passed, g05Reject);
         }
@@ -163,6 +164,7 @@ public final class GatePipeline {
         ActionRequest request,
         Supplier<List<GateCheck>> pluginChecks,
         RuntimeGateContext runtimeContext) {
+        permitIssuer.requireClientThread();
         Objects.requireNonNull(scheduledTask, "scheduledTask");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(runtimeContext, "runtimeContext");
@@ -177,7 +179,7 @@ public final class GatePipeline {
             GateReason g01Reject = evaluateG01(scheduledTask, request, runtimeContext, now);
             if (g01Reject != null) {
                 // No budget or lock yet. Attribute the rejection to the actual caller, never a borrowed task.
-                recordGateReject(request, g01Reject, scheduledTask);
+                recordGateReject(request, g01Reject, scheduledTask, passed);
                 return GateEvaluationResult.rejected(GateDecision.reject(GateId.G01, passed, g01Reject));
             }
             passed.add(GateId.G01);
@@ -195,7 +197,15 @@ public final class GatePipeline {
             passed.add(GateId.G02);
 
             // === G03: Resource alias canonicalization, unresolved restrictions, atomic group lock ===
-            Set<ResourceKey> canonicalResources = lockManager.canonicalizeGroup(request, perception);
+            Map<ResourceKey, ResourceKey> bindings;
+            try {
+                bindings = lockManager.resolveBindings(request, perception);
+            } catch (NumberFormatException invalid) {
+                return rejectAndCleanup(request, passed, new GateReason(GateId.G03, "INVALID_ACTION_PARAMETER",
+                    "无法从槽号或点击模式确定受影响资源", singletonMap("actionKind", request.actionKind().name())),
+                    null, diagnosticsReserved);
+            }
+            Set<ResourceKey> canonicalResources = new LinkedHashSet<>(bindings.values());
             WorldKey worldKey = runtimeContext.activeWorldKey().orElse(null);
 
             Optional<UnresolvedRestriction> activeRestriction =
@@ -251,7 +261,7 @@ public final class GatePipeline {
 
             // === G05: Plugin read-only rules (strictly tightening, no duplicates, exception-safe) ===
             List<GateCheck> rules = Objects.requireNonNull(pluginChecks.get(), "Null plugin gate check list");
-            GateReason g05Reject = evaluateG05(request, rules, now, false);
+            GateReason g05Reject = evaluateG05(request, rules, now, false, runtimeContext);
             if (g05Reject != null) {
                 return rejectAndCleanup(request, passed, g05Reject, acquiredLock, diagnosticsReserved);
             }
@@ -277,8 +287,15 @@ public final class GatePipeline {
                 return rejectAndCleanup(request, passed, g07Reject, acquiredLock, diagnosticsReserved);
             }
 
+            if (!acquiredLock.lockedResources().equals(canonicalResources)
+                || !bindings.equals(lockManager.resolveBindings(request, perception))) {
+                return rejectAndCleanup(request, passed,
+                    new GateReason(GateId.G07, "REQUEST_CHANGED", "物理资源映射已变化",
+                        singletonMap("lockedResources", canonicalResources.toString())), acquiredLock, diagnosticsReserved);
+            }
             if (request.executionMode() == ExecutionMode.ATOMIC_PERMIT) {
-                ActionPermit permit = permitIssuer.issueAtomicPermit(request, g07Now);
+                ActionPermit permit = permitIssuer.issueAtomicPermit(request,
+                    ResourceLockManager.atomicScope(request, bindings), g07Now);
                 passed.add(GateId.G07);
                 GateDecision allowed = GateDecision.allow(GateId.G07, passed);
                 return GateEvaluationResult.allowedAtomic(allowed, acquiredLock, canonicalResources, permit);
@@ -293,7 +310,7 @@ public final class GatePipeline {
             passed.add(GateId.G07);
             GateDecision allowed = GateDecision.allow(GateId.G07, passed);
             return GateEvaluationResult.allowedLease(allowed, acquiredLock, canonicalResources, lease);
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             recordUncaughtError(request, "GATE_PIPELINE_EXCEPTION", ex);
             Map<String, String> measured = new LinkedHashMap<String, String>();
             measured.put("exceptionType", ex.getClass().getName());
@@ -786,7 +803,8 @@ public final class GatePipeline {
         ActionRequest request,
         List<GateCheck> pluginChecks,
         long nowMonotonicNanos,
-        boolean previewOnly) {
+        boolean previewOnly,
+        RuntimeGateContext runtimeContext) {
         if (request.actionKind() == ActionKind.ACTIVE_PROBE) {
             return null;
         }
@@ -795,7 +813,6 @@ public final class GatePipeline {
         }
 
         Set<String> seenRuleKeys = new LinkedHashSet<String>();
-        GateCheckContext context = new DefaultGateCheckContext(request, perception, previewOnly, nowMonotonicNanos);
 
         for (GateCheck check : pluginChecks) {
             if (check == null) {
@@ -815,9 +832,12 @@ public final class GatePipeline {
             }
 
             GateDecision decision;
+            PerceptionView queries = new PerceptionView(perception, () ->
+                runtimeContext.isPluginRegistered(request.pluginId()) && (previewOnly ||
+                    runtimeContext.isTaskGenerationActiveForGate(request.taskId(), request.generation(), false)));
             try {
-                decision = check.evaluate(context);
-            } catch (RuntimeException ex) {
+                decision = check.evaluate(new DefaultGateCheckContext(request, queries, previewOnly, nowMonotonicNanos));
+            } catch (RuntimeException | LinkageError ex) {
                 if (!previewOnly) {
                     recordUncaughtError(request, "GATE_RULE_EXCEPTION:" + ruleKey, ex);
                 }
@@ -830,6 +850,8 @@ public final class GatePipeline {
                     "GATE_RULE_EXCEPTION",
                     "Plugin GateCheck threw an exception: " + ruleKey,
                     measured);
+            } finally {
+                queries.revoke();
             }
 
             if (decision == null) {
@@ -1031,7 +1053,7 @@ public final class GatePipeline {
             lockManager.release(acquiredLock);
         }
         releaseDiagnosticsReservation(request, diagnosticsReserved);
-        recordGateReject(request, reason, null);
+        recordGateReject(request, reason, null, passedGates);
         GateDecision decision = GateDecision.reject(reason.gateId(), passedGates, reason);
         return GateEvaluationResult.rejected(decision);
     }
@@ -1047,11 +1069,13 @@ public final class GatePipeline {
         }
     }
 
-    private void recordGateReject(ActionRequest request, GateReason reason, TaskSnapshot scheduledTask) {
+    private void recordGateReject(ActionRequest request, GateReason reason, TaskSnapshot scheduledTask, List<GateId> passed) {
         try {
             long seq = idGenerator.nextEventSequence();
             Map<String, String> details = new LinkedHashMap<String, String>();
+            details.putAll(reason.measuredValues());
             details.put("gateId", reason.gateId().name());
+            details.put("passedGates", passed.toString());
             details.put("actionKind", request.actionKind().name());
             details.put("targetPos", request.targetRef().position().toString());
             details.put("resourceKey", request.targetRef().resourceKey().toString());
@@ -1060,8 +1084,6 @@ public final class GatePipeline {
                 // Diagnostics charges events with an ActionId against its reservation. G01 has no such claim.
                 details.put("requestedActionId", request.actionId().value());
             }
-            details.putAll(reason.measuredValues());
-
             diagnosticsSink.record(DiagnosticsEvent.builder(
                 idGenerator.nextEventId(seq),
                 "platform-runtime",
@@ -1086,12 +1108,11 @@ public final class GatePipeline {
         }
     }
 
-    private void recordUncaughtError(ActionRequest request, String reasonCode, RuntimeException ex) {
+    private void recordUncaughtError(ActionRequest request, String reasonCode, Throwable ex) {
         try {
             long seq = idGenerator.nextEventSequence();
             Map<String, String> details = new LinkedHashMap<String, String>();
-            details.put("exceptionType", ex.getClass().getName());
-            details.put("exceptionMessage", ex.getMessage() == null ? "" : ex.getMessage());
+            RuntimeFaults.describe(details, ex);
             diagnosticsSink.record(DiagnosticsEvent.builder(
                 idGenerator.nextEventId(seq),
                 "platform-runtime",

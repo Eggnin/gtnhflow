@@ -3,6 +3,7 @@ package com.gtnhflow.platform.runtime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -54,6 +55,14 @@ public final class UnresolvedRestrictionRegistry {
         bucket(worldKey, true).put(canonical, normalized);
     }
 
+    /** One player review for an indivisible transfer, indexed by every affected physical key. */
+    void addGroup(WorldKey worldKey, UnresolvedRestriction review, Set<ResourceKey> physicalKeys) {
+        Map<ResourceKey, UnresolvedRestriction> map = bucket(worldKey, true);
+        for (ResourceKey key : physicalKeys) {
+            map.put(key, review);
+        }
+    }
+
     public Optional<UnresolvedRestriction> findAnyRestriction(WorldKey worldKey, Set<ResourceKey> canonicalKeys) {
         Map<ResourceKey, UnresolvedRestriction> map = bucket(worldKey, false);
         if (map == null || map.isEmpty()) {
@@ -82,7 +91,7 @@ public final class UnresolvedRestrictionRegistry {
         if (map == null || map.isEmpty()) {
             return Collections.emptyList();
         }
-        return Collections.unmodifiableList(new ArrayList<UnresolvedRestriction>(map.values()));
+        return Collections.unmodifiableList(new ArrayList<>(new LinkedHashSet<>(map.values())));
     }
 
     public boolean hasRestrictionsForTask(WorldKey worldKey, TaskId taskId) {
@@ -106,11 +115,12 @@ public final class UnresolvedRestrictionRegistry {
             return Optional.empty();
         }
         ResourceKey canonical = lockManager.canonicalize(resourceKey);
-        UnresolvedRestriction removed = map.remove(canonical);
-        if (removed == null && !canonical.equals(resourceKey)) {
-            removed = map.remove(resourceKey);
+        UnresolvedRestriction review = map.get(canonical);
+        if (review == null || !review.resourceKey().equals(canonical)) {
+            return Optional.empty();
         }
-        return Optional.ofNullable(removed);
+        map.values().removeIf(item -> item == review);
+        return Optional.of(review);
     }
 
     enum SyncRejection {

@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
+import com.gtnhflow.api.internal.permit.AtomicResourceScope;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.id.DimensionId;
@@ -38,7 +39,14 @@ public final class ResourceLockManager {
     public void registerAlias(ResourceKey aliasKey, ResourceKey canonicalKey) {
         Objects.requireNonNull(aliasKey, "aliasKey");
         Objects.requireNonNull(canonicalKey, "canonicalKey");
-        registeredAliases.put(aliasKey, canonicalKey);
+        if (aliasKey.equals(canonicalKey)) {
+            registeredAliases.remove(aliasKey);
+        } else {
+            if (canonicalize(canonicalKey).equals(aliasKey)) {
+                throw new IllegalArgumentException("Resource alias cycle");
+            }
+            registeredAliases.put(aliasKey, canonicalKey);
+        }
     }
 
     public void clearAliases() {
@@ -48,49 +56,81 @@ public final class ResourceLockManager {
     public ResourceKey canonicalize(ResourceKey key) {
         Objects.requireNonNull(key, "key");
         ResourceKey current = key;
-        int hops = 0;
-        while (registeredAliases.containsKey(current) && hops < 8) {
-            ResourceKey next = registeredAliases.get(current);
-            if (next.equals(current)) {
-                break;
-            }
-            current = next;
-            hops++;
+        while (registeredAliases.containsKey(current)) {
+            current = registeredAliases.get(current);
         }
         return current;
     }
 
-    public Set<ResourceKey> canonicalizeGroup(ActionRequest request, WorldPerception perception) {
-        TargetRef targetRef = request.targetRef();
-        Set<ResourceKey> requiredResources = request.requiredResources();
-        ResourceKey targetCanonical = targetRef.resourceKey();
-        if (perception != null) {
-            Optional<ResourceKey> perceivedCanonical =
-                perception.canonicalResourceKey(targetRef.dimensionId(), targetRef.position());
-            if (perceivedCanonical.isPresent()) {
-                targetCanonical = perceivedCanonical.get();
-            }
-        }
-        targetCanonical = canonicalize(targetCanonical);
-
-        Set<ResourceKey> group = new LinkedHashSet<ResourceKey>();
-        group.add(targetCanonical);
-        if (requiredResources != null) {
-            for (ResourceKey raw : requiredResources) {
-                if (raw.equals(targetRef.resourceKey())) {
-                    group.add(targetCanonical);
-                } else {
-                    group.add(canonicalize(raw));
-                }
-            }
+    /** Resolve all aliases before acquiring any lock. A second resolution at G07 must agree. */
+    Map<ResourceKey, ResourceKey> resolveBindings(ActionRequest request, WorldPerception perception) {
+        TargetRef target = request.targetRef();
+        ResourceKey physical = perception.canonicalResourceKey(target.dimensionId(), target.position())
+            .orElse(target.resourceKey());
+        Map<ResourceKey, ResourceKey> bindings = new LinkedHashMap<>();
+        for (ResourceKey key : request.requiredResources()) {
+            bindings.put(key, canonicalize(key.equals(target.resourceKey()) ? physical : key));
         }
         if (request.actionKind() == ActionKind.CONTAINER_CLICK || request.actionKind() == ActionKind.ATOMIC_TRANSFER) {
             String direction = request.parameters().get("operationDirection");
             if ("PICKUP_TO_CURSOR".equalsIgnoreCase(direction) || "PLACE_FROM_CURSOR".equalsIgnoreCase(direction)) {
-                group.add(PLAYER_CURSOR);
+                bindings.put(PLAYER_CURSOR, canonicalize(PLAYER_CURSOR));
+            }
+            if ("PLACE_FROM_CURSOR".equalsIgnoreCase(direction)) {
+                String raw = request.parameters().get("targetSlot");
+                if (raw != null) {
+                    int slot = Integer.parseInt(raw.trim());
+                    if (slot >= 0 && slot < 36) bindPlayerSlot(bindings, slot);
+                }
+            } else if (quickTransfer(request)) {
+                // The destination of a quick transfer is chosen by the container.
+                for (int i = 0; i < 36; i++) bindPlayerSlot(bindings, i);
             }
         }
-        return Collections.unmodifiableSet(group);
+        return Collections.unmodifiableMap(bindings);
+    }
+
+    static boolean quickTransfer(ActionRequest request) {
+        String direction = request.parameters().getOrDefault("operationDirection", "WITHDRAW");
+        return request.actionKind() == ActionKind.CONTAINER_CLICK
+            && ("SHIFT_TRANSFER".equalsIgnoreCase(direction) || ("WITHDRAW".equalsIgnoreCase(direction)
+                && Integer.parseInt(request.parameters().getOrDefault("clickMode", "0").trim()) == 1));
+    }
+
+    static ResourceKey playerSlot(int index) {
+        return new ResourceKey("player", PLAYER_CURSOR.dimensionId(), "slot:" + index);
+    }
+
+    private void bindPlayerSlot(Map<ResourceKey, ResourceKey> bindings, int index) {
+        ResourceKey slot = playerSlot(index);
+        bindings.put(slot, canonicalize(slot));
+    }
+
+    static AtomicResourceScope atomicScope(ActionRequest request, Map<ResourceKey, ResourceKey> bindings) {
+        ResourceKey target = bindings.get(request.targetRef().resourceKey());
+        Set<ResourceKey> effects = new LinkedHashSet<>();
+        switch (request.actionKind()) {
+            case ACTIVE_PROBE:
+                break;
+            case OPEN_CONTAINER:
+            case CLOSE_CONTAINER:
+                // Auxiliary locks cannot be modified by a window lifecycle action.
+                effects.add(target);
+                break;
+            case CONTAINER_CLICK:
+                if ("PLACE_FROM_CURSOR".equalsIgnoreCase(request.parameters().get("operationDirection"))) {
+                    // The open container is locked for identity only; this click targets a player slot.
+                    bindings.forEach((key, physical) -> {
+                        if (!key.equals(request.targetRef().resourceKey())) effects.add(physical);
+                    });
+                    break;
+                }
+                effects.addAll(bindings.values());
+                break;
+            default:
+                effects.addAll(bindings.values());
+        }
+        return new AtomicResourceScope(bindings, effects);
     }
 
     public LockAcquireResult tryAcquireGroup(

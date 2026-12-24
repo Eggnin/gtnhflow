@@ -1,5 +1,6 @@
 package com.gtnhflow.platform.runtime;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -15,6 +16,7 @@ import com.gtnhflow.api.publicapi.action.UnresolvedRestriction;
 import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
+import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsReporter;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.gate.GateCheck;
 import com.gtnhflow.api.publicapi.gate.GateDecision;
@@ -95,6 +97,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
     @Override
     public void registerPlugin(FlowPlugin plugin) {
+        taskKernel.requireClientThread();
         Objects.requireNonNull(plugin, "plugin");
         String pluginId = requireNonBlank(plugin.pluginId(), "pluginId");
         if (plugins.containsKey(pluginId)) {
@@ -106,8 +109,11 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         plugins.put(pluginId, view);
         FlowPluginContext context = new PublicOnlyPluginContext(
             view,
-            worldPerception,
-            diagnosticsSink,
+            new PerceptionView(worldPerception, view::requireActive),
+            event -> {
+                view.requireActive();
+                taskKernel.recordPluginEvent(pluginId, event);
+            },
             new PluginConfig(view, configService),
             i18nService,
             new PluginUiSlots(pluginId, () -> view.active, uiSlotRegistry,
@@ -118,7 +124,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         try {
             plugin.onEnable(context);
             recordLifecycleEvent("PLUGIN_REGISTERED", "Plugin enabled: " + pluginId, pluginId);
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             if (plugins.remove(pluginId, view)) {
                 revokePlugin(pluginId, view);
             }
@@ -129,6 +135,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
     @Override
     public boolean unregisterPlugin(String pluginId) {
+        taskKernel.requireClientThread();
         if (pluginId == null || pluginId.trim().isEmpty()) {
             return false;
         }
@@ -142,7 +149,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         // Invoke plugin disable hook without deleting persisted ConfigService profiles (R03).
         try {
             removed.plugin.onDisable();
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             recordUncaughtError("PLUGIN_DISABLE_FAILED", cleanId, ex);
         }
 
@@ -211,13 +218,12 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         }
     }
 
-    private void recordUncaughtError(String reasonCode, String pluginId, RuntimeException ex) {
+    private void recordUncaughtError(String reasonCode, String pluginId, Throwable ex) {
         try {
             long seq = idGenerator.nextEventSequence();
             Map<String, String> details = new LinkedHashMap<String, String>();
             details.put("pluginId", pluginId);
-            details.put("exceptionType", ex.getClass().getName());
-            details.put("exceptionMessage", ex.getMessage() == null ? "" : ex.getMessage());
+            RuntimeFaults.describe(details, ex);
             diagnosticsSink.record(DiagnosticsEvent.builder(
                 idGenerator.nextEventId(seq),
                 "platform-runtime",
@@ -257,6 +263,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         }
 
         private void check(ConfigScope scope, String namespace) {
+            owner.delegate.requireClientThread();
             if (owner.active && scope == ConfigScope.PLUGIN_PROFILE && owner.pluginId.equals(namespace)) {
                 return;
             }
@@ -292,7 +299,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
         private final TaskKernel taskKernel;
         private final WorldPerception worldPerception;
-        private final DiagnosticsSink diagnosticsSink;
+        private final DiagnosticsReporter diagnosticsSink;
         private final ConfigService configService;
         private final I18nService i18nService;
         private final UiSlotRegistry uiSlotRegistry;
@@ -301,7 +308,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         private PublicOnlyPluginContext(
             TaskKernel taskKernel,
             WorldPerception worldPerception,
-            DiagnosticsSink diagnosticsSink,
+            DiagnosticsReporter diagnosticsSink,
             ConfigService configService,
             I18nService i18nService,
             UiSlotRegistry uiSlotRegistry,
@@ -326,7 +333,7 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
         }
 
         @Override
-        public DiagnosticsSink diagnosticsSink() {
+        public DiagnosticsReporter diagnosticsSink() {
             return diagnosticsSink;
         }
 
@@ -373,7 +380,17 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
             return delegate.submitTask(task, pluginId, () -> active);
         }
 
+        private boolean requireActive() {
+            delegate.requireClientThread();
+            if (!active) {
+                delegate.recordPluginDenial(pluginId, "PLUGIN_UNREGISTERED", "插件注册已失效");
+                throw new IllegalStateException("PLUGIN_UNREGISTERED");
+            }
+            return true;
+        }
+
         private boolean canControl(TaskId taskId, String operation) {
+            delegate.requireClientThread();
             if (active && delegate.taskSnapshot(taskId).filter(task -> pluginId.equals(task.pluginId())).isPresent()) {
                 return true;
             }
@@ -384,12 +401,18 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
         @Override
         public Optional<TaskSnapshot> taskSnapshot(TaskId taskId) {
-            return active ? delegate.taskSnapshot(taskId) : Optional.empty();
+            return active ? delegate.taskSnapshot(taskId).filter(task -> pluginId.equals(task.pluginId()))
+                : Optional.empty();
         }
 
         @Override
         public List<TaskSnapshot> activeTasks() {
-            return active ? delegate.activeTasks() : Collections.emptyList();
+            if (!active) return Collections.emptyList();
+            List<TaskSnapshot> owned = new ArrayList<>();
+            for (TaskSnapshot task : delegate.activeTasks()) {
+                if (pluginId.equals(task.pluginId())) owned.add(task);
+            }
+            return Collections.unmodifiableList(owned);
         }
 
         @Override
@@ -435,7 +458,12 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
         @Override
         public List<UnresolvedRestriction> unresolvedRestrictions() {
-            return active ? delegate.unresolvedRestrictions() : Collections.emptyList();
+            if (!active) return Collections.emptyList();
+            List<UnresolvedRestriction> owned = new ArrayList<>();
+            for (UnresolvedRestriction restriction : delegate.unresolvedRestrictions()) {
+                if (taskSnapshot(restriction.taskId()).isPresent()) owned.add(restriction);
+            }
+            return Collections.unmodifiableList(owned);
         }
 
         @Override
@@ -446,6 +474,11 @@ public final class RuntimePluginHost implements PluginLifecycleHost {
 
         @Override
         public GateDecision previewGates(ActionRequest request, List<GateCheck> pluginChecks) {
+            requireActive();
+            if (!pluginId.equals(request.pluginId())) {
+                delegate.recordPluginDenial(pluginId, "TASK_IDENTITY_MISMATCH", "不能以其他插件身份预览");
+                throw new SecurityException("TASK_IDENTITY_MISMATCH");
+            }
             return delegate.previewGates(request, pluginChecks);
         }
     }

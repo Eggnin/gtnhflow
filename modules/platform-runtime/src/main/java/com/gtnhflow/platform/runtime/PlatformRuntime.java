@@ -35,6 +35,7 @@ public final class PlatformRuntime {
     private final SessionStorageViews storageViews;
     private final RuntimePermitIssuer permitIssuer;
     private final GatePipeline gatePipeline;
+    private final WorldPerception readOnlyPerception;
     private final RuntimeTaskKernel taskKernel;
     private final RuntimePluginHost pluginHost;
 
@@ -57,6 +58,7 @@ public final class PlatformRuntime {
         Objects.requireNonNull(uiSlotRegistry, "uiSlotRegistry");
         Objects.requireNonNull(uiKit, "uiKit");
 
+        this.readOnlyPerception = new PerceptionView(worldPerception, () -> true);
         this.idGenerator = new RuntimeIdGenerator();
         this.configService = new ScopedConfigService(configPersistencePort);
         this.i18nService = new RuntimeI18nService();
@@ -114,6 +116,11 @@ public final class PlatformRuntime {
 
     public RuntimeConfig runtimeConfig() {
         return runtimeConfig;
+    }
+
+    /** For the host console. Plugins and callbacks must use their own revocable views. */
+    public WorldPerception readOnlyPerception() {
+        return readOnlyPerception;
     }
 
     public TaskKernel taskKernel() {

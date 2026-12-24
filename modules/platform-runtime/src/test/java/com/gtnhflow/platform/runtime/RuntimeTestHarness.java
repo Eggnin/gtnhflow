@@ -81,7 +81,7 @@ final class RuntimeTestHarness {
     final FakeClock clock = new FakeClock();
     final StubDiagnosticsSink diagnostics = new StubDiagnosticsSink();
     final StubWorldPerception perception = new StubWorldPerception();
-    final StubMotorService motor = new StubMotorService();
+    final StubMotorService motor;
     final StubActiveProbePort probePort = new StubActiveProbePort();
     final StubUiSlotRegistry uiSlots = new StubUiSlotRegistry();
     final StubUiKit uiKit = new StubUiKit();
@@ -90,6 +90,11 @@ final class RuntimeTestHarness {
     SessionId activeSession;
 
     RuntimeTestHarness() {
+        this(new StubMotorService());
+    }
+
+    RuntimeTestHarness(StubMotorService motor) {
+        this.motor = motor;
         this.runtime = new PlatformRuntime(
             clock,
             RuntimeConfig.defaults(),
@@ -250,6 +255,15 @@ final class RuntimeTestHarness {
         boolean allowReservations = true;
         boolean throwOnRecord;
         boolean throwOnArchiveClose;
+        boolean throwOnProtection;
+        final Map<TaskId, Boolean> protection = new LinkedHashMap<>();
+        final Set<TaskId> protectedWhenClosed = new LinkedHashSet<>();
+
+        @Override
+        public void markTaskUnresolvedFault(TaskId id, boolean protect) {
+            if (throwOnProtection) throw new IllegalStateException("unavailable");
+            protection.put(id, protect);
+        }
 
         @Override
         public void openWorldSession(SessionId sessionId, DimensionId dimensionId, long epochMillis) {
@@ -276,6 +290,7 @@ final class RuntimeTestHarness {
             if (throwOnArchiveClose) {
                 throw new IllegalStateException("Simulated archive write failure");
             }
+            if (Boolean.TRUE.equals(protection.get(taskId))) protectedWhenClosed.add(taskId);
             closedTaskArchives.put(taskId, terminalState);
         }
 
@@ -472,7 +487,7 @@ final class RuntimeTestHarness {
         }
     }
 
-    static final class StubMotorService implements MotorService {
+    static class StubMotorService implements MotorService {
 
         MotorReportListener listener;
         MotorPrecheckResult nextPrecheck = new MotorPrecheckResult(true, "OK", "", null);
