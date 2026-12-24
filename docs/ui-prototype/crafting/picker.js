@@ -2,8 +2,9 @@
 function targetPicker(kit,art,prefs) {
   const {icon}=kit
   const saved=prefs.read()||{}
-  let recent=Array.isArray(saved.recent)?saved.recent:[]
-  const favorites=new Set(Array.isArray(saved.favorites)?saved.favorites:[])
+  const keys=list=>Array.isArray(list)?list.filter(k=>typeof k==='string'):[]
+  let recent=[...new Set(keys(saved.recent))].slice(0,8)
+  const favorites=new Set(keys(saved.favorites))
   const save=()=>prefs.save({recent,favorites:[...favorites]})
   const groups=['全部','收藏','电路','金属','零件','机器','其他']
   function group(k) {
@@ -36,7 +37,7 @@ function targetPicker(kit,art,prefs) {
     function filter(){
       const value=input.value.trim().toLowerCase()
       const shown=all.filter(k=>(!category||(category===1?favorites.has(k):group(k)===groups[category]))&&
-        [v.names[k],v.tier[k],...v.choices[k].map(r=>r.name)].some(t=>t.toLowerCase().includes(value)))
+        [v.names[k],...v.choices[k].flatMap(r=>[r.name,r.tier])].some(t=>t.toLowerCase().includes(value)))
       const perPage=root.clientWidth<410?8:12
       const pages=Math.max(1,Math.ceil(shown.length/perPage))
       page=Math.min(pages-1,Math.max(0,page))

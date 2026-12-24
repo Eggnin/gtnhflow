@@ -6,13 +6,14 @@ function craftingPlugin(art, modelFactory, schematic) {
     model ??= modelFactory(kit.freeze,prefs)
     model.mount()
     const picker=targetPicker(kit,art,prefs.child("picker"))
+    const fixture=createSampleTree(kit.freeze)
     const warehouse = warehouseView(kit,art)
     const management = managementView(kit,art,schematic)
     const supply = supplyView(kit,art)
     const time = s => s>=60 ? Math.floor(s/60)+' 分 '+String(s%60).padStart(2,'0')+' 秒':s+' 秒'
     const energy = eu => eu>=1e6 ? +(eu/1e6).toFixed(2)+' MEU' : eu>=1000 ? +(eu/1000).toFixed(2)+' kEU' : eu+' EU'
-    const explorer = recipeExplorer(kit,art,supply,createSampleTree(kit.freeze),{time,energy},prefs.child('diagram'))
-    const power=r=>r.eu===0?'手动':r.eu<=32?'LV · 32 V':r.eu<=128?'MV · 128 V':'HV · 512 V'
+    const explorer = recipeExplorer(kit,art,supply,fixture,{time,energy},prefs.child('diagram'))
+    const power=r=>r.eu===0?'手动':r.tier+' · '+r.voltage+' V'
     let large=true
     const label = o => '#0'+o.id
     const percent = o => Math.floor(o.done/o.count*100)
@@ -120,7 +121,7 @@ function craftingPlugin(art, modelFactory, schematic) {
         if (selected.offsetTop+selected.offsetHeight>list.clientHeight) list.scrollTop=selected.offsetTop
         if (selected.offsetLeft+selected.offsetWidth>list.clientWidth) list.scrollLeft=selected.offsetLeft
       }
-      if (main.querySelector('.warehouse')) warehouse.bind(main,v)
+      if (main.querySelector('.warehouse')) warehouse.bind(main,v,large?fixture:null)
       const stage=main.querySelector('.stage')
       if (!stage) return
       const area=stage.parentElement
@@ -224,7 +225,7 @@ function craftingPlugin(art, modelFactory, schematic) {
 
     function queue(v) {
       return `<section class="page">
-        <div class="spread"><h1>订单队列</h1><button class="btn primary" data-act=":page:terminal">${icon('plus')} 新建订单</button></div>
+        <div class="spread"><h1>订单队列</h1><button class="btn primary" data-act=":open:search">${icon('plus')} 新建订单</button></div>
         <p>离线演示按「推进一步」更新已核实的产量。暂停或急停后，恢复需重新核验。</p>
         ${v.orders.map(o=>{
           const active=v.live.some(t=>t.id===o.id)
@@ -297,7 +298,7 @@ function craftingPlugin(art, modelFactory, schematic) {
     return {
       nav:[
         {id:'terminal',label:'合成终端',icon:'hammer',draw:terminal,drop:'drop'},
-        {id:'warehouse',label:'仓库终端',icon:'layers',draw:warehouse.draw,drop:'inspect'},
+        {id:'warehouse',label:'仓库终端',icon:'layers',draw:v=>warehouse.draw(v,large?fixture:null),drop:'inspect'},
         {id:'queue',label:'订单队列',icon:'queue',draw:queue,badge},
         {id:'binding',label:'设备管理',icon:'machine',draw:management.draw}
       ],
@@ -310,7 +311,8 @@ function craftingPlugin(art, modelFactory, schematic) {
       suspend(reason) {model.suspend(); if (reason==='停用') { observer?.disconnect(); explorer.detach() }},
       command(parts,flags) {
         const [op,key,arg] = parts
-        if (op==='sample') {large=key==='open';return {page:'terminal'}}
+        if (op==='sample') {large=key==='open';warehouse.reset();return {page:'terminal'}}
+        if (large && (op==='preview'||op==='submit')) return {message:'复杂示例仅供浏览，请先选择普通配方'}
         if (op==='direction') {vertical=!vertical;scale('reset');return}
         if (op==='page') return {page:key}
         if (op==='open') return {open:parts.slice(1).join(':')}
@@ -318,6 +320,7 @@ function craftingPlugin(art, modelFactory, schematic) {
         const result=model.command(parts,flags)
         if (result?.page==='terminal') {
           if (['target','drop','plan'].includes(op)) picker.remember(key)
+          if (large) warehouse.reset()
           large=false;scale('reset')
         }
         if (op==='inspect' && result?.page) warehouse.reset()

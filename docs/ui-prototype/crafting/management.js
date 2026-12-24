@@ -17,7 +17,7 @@ function managementView({icon}, art, schematic) {
           <button class="link small" data-act=":device:health:${d.id}">${d.healthy?'模拟停用':'模拟恢复'}</button></div>
         <div class="cluster">
           <button class="btn" data-act=":device:${d.pinned?'auto':'prefer'}:${d.id}" ${d.issue&&!d.pinned?'disabled':''}>${d.pinned?'恢复自动选择':'指定本台规划'}</button>
-          ${d.chosen?`<button class="btn" data-act=":target:${d.example}">规划${v.names[d.example]}</button>`:''}
+          ${d.chosen?`<button class="btn" data-act=":target:${d.example}:${d.routeIndex??0}">规划${v.names[d.example]}</button>`:''}
         </div>
       </div></div>
       <div class="spread wrap"><small class="${d.issue?'warn':'mid'}">${d.issue|| (d.pinned?'已指定本台，新计划使用此实例':d.chosen?'当前自动选用此实例':'已登记为候选实例')}</small>

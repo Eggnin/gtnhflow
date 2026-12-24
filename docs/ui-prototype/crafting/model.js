@@ -1,8 +1,11 @@
 // UI fixtures only. These simplified ratios are not GTNH recipe data.
 function createCraftingDemo(freeze, prefs, items, resolve) {
   const names=Object.fromEntries(items.map(({key,name})=>[key,name]))
-  const tier = {advanced:'MV',circuit:'LV',alloy:'LV',cable:'LV',aluminium:'MV'}
-  const route = (name, seconds, eu, inputs, reason='') => ({name,seconds,eu,inputs,reason})
+  const ratings=[['手动',0],['LV',32],['MV',128],['HV',512]]
+  const route = (name, seconds, eu, inputs, reason='') => {
+    const [tier,voltage]=ratings.find(([,limit])=>eu<=limit)
+    return {name,seconds,eu,inputs,reason,tier,voltage}
+  }
   const {stores,stock,targetRoutes}=resourceDemo(items,resolve,route)
   const routes = {
     advanced:[
@@ -25,13 +28,10 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
     aluminium:[route('电力高炉',20,120,{powder:1})]
   }
   const goals={...routes}
-  for (const [id,spec] of Object.entries(targetRoutes)) {
-    goals[id]=[spec]
-    tier[id]=spec.eu>32?'MV':'LV'
-  }
+  for (const [id,spec] of Object.entries(targetRoutes)) goals[id]=[spec]
   const saved = prefs.read() || {}
   const pinned = Object.fromEntries(Object.entries(saved.pinned || {}).filter(
-    ([id,i])=>Number.isInteger(i) && goals[id]?.[i]?.reason===''))
+    ([id,i])=>Object.hasOwn(goals,id) && Number.isInteger(i) && goals[id][i]?.reason===''))
   const selected = {...pinned}
   const devices=deviceDemo(stores,goals,saved.devices,saved.bound)
   const save = ()=>prefs.save({pinned,devices:devices.profile()})
@@ -50,7 +50,14 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
   const live = o=>['排队中','运行中','已暂停'].includes(o.state)
   function plan(id, amount, overrides={}) {
     const bill = new Map(), resources = new Map()
-    const requireDevice=entry=>{ resources.set(entry.id,entry);return entry }
+    let blocked
+    const requireDevice=entry=>{
+      // Keep the first rejection and the highest load for each instance on resume.
+      if (entry.issue && !blocked) blocked=entry
+      const eu=Math.max(resources.get(entry.id)?.eu??0,entry.eu)
+      resources.set(entry.id,{id:entry.id,eu})
+      return entry
+    }
 
     let seconds = 0, energy = 0
     function visit(key,n) {
@@ -65,7 +72,7 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
       }
       const index = overrides[key] ?? selected[key] ?? 0
       const spec = options[index]
-      const machine=requireDevice(devices.station(spec.name))
+      const machine=requireDevice(devices.station(spec))
       seconds += spec.seconds*n
       energy += spec.seconds*n*20*spec.eu
       const children = Object.entries(spec.inputs).map(([k,v])=>visit(k,v*n))
@@ -76,18 +83,21 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
     const rows=[...bill.values()]
     const missing=rows.filter(r=>r.lack)
     const max=Math.min(64,...rows.map(r=>Math.floor(r.stock/(r.need/amount))))
-    const blocked=[...resources.values()].find(r=>r.issue)
     if (blocked) tree.blocked=blocked.issue
-    return {tree,rows,missing,seconds,energy,max,resources:[...resources.keys()],blockId:blocked?.id}
+    return {tree,rows,missing,seconds,energy,max,resources:[...resources.values()],blockId:blocked?.id}
   }
 
   for (const o of orders) {
-    o.resources=plan(o.item,o.count).resources
-    if (live(o) && devices.blocked(o.resources)) o.state='已暂停'
+    const initial=plan(o.item,o.count)
+    o.resources=initial.resources
+    if (live(o) && initial.tree.blocked) o.state='已暂停'
   }
+  // A persisted exclusion may have paused the initial running example.
+  schedule()
 
   function read(flags) {
     const result=plan(target,qty)
+    const tier=Object.fromEntries(Object.entries(goals).map(([key,list])=>[key,list[selected[key]??0].tier]))
     const choices = Object.fromEntries(Object.entries(goals).map(([key,list])=>[key,list.map((r,i)=>{
       if (list.length===1 && key!==target) return {...r,index:i,selected:true,pin:i===pinned[key]}
       const alt=!r.reason && plan(target,qty,{[key]:i})
@@ -99,7 +109,7 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
     }))
     const queue=orders.map(o=>({...o,blocked:live(o)?devices.blocked(o.resources):''}))
     return freeze(structuredClone({...result,target,qty,previous,table,compact,onlyMissing,names,tier,choices,stores,stock:warehouse,inspected,
-      devices:devices.snapshot(),orders:queue,live:queue.filter(live),flags,version}))
+      devices:devices.snapshot(result.resources),orders:queue,live:queue.filter(live),flags,version}))
   }
   function pauseAll() {
     orders.filter(live).forEach(o=>{o.state='已暂停'})
@@ -138,6 +148,11 @@ function createCraftingDemo(freeze, prefs, items, resolve) {
         if (!Object.hasOwn(goals,key)) {
           return {message:`${names[key]||'该物品'}没有可用的演示配方，已保留原计划`,
             event:['TASK_LIFECYCLE','预览未展开 · 无可用路线'],local:true}
+        }
+        if (op==='target' && arg!==undefined) {
+          const index=Number(arg)
+          if (!Number.isInteger(index) || goals[key][index]?.reason!=='') return {message:'设备示例路线不可用'}
+          selected[key]=index
         }
         previous=op==='plan' && key!==target ? {target,qty} : undefined
         target=key

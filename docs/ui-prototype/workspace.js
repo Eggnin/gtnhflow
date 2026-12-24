@@ -33,7 +33,7 @@ function createWorkspace(game, preview, prefs, record) {
   sizes=measure()
   const saved=prefs.read()
   let desired=saved && [saved.left,saved.right].every(n=>Number.isInteger(n)&&n>=0&&n<=40)
-    && saved.left+saved.right>0 ? saved : null
+    && saved.left+saved.right>0 ? {left:saved.left,right:saved.right,fill:saved.fill===true} : null
   const handles={}
   const other=side=>side==='left'?'right':'left'
   const maxFor=side=>Math.min(sizes.limit,sizes.capacity-shown[other(side)])

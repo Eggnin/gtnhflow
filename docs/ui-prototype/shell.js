@@ -267,7 +267,7 @@ function mountPrototype(root, kit, plugins, createFrame) {
     }
   })
   const stored = prefs('theme').read()
-  if (Object.hasOwn(themes,stored)) theme=stored
+  if (typeof stored==='string' && Object.hasOwn(themes,stored)) theme=stored
   plugins.forEach(connect)
   log('TASK_LIFECYCLE','世界会话 S01 · 模拟数据')
   render()

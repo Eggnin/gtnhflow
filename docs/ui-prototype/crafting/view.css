@@ -178,6 +178,7 @@
   .plan section {border:0;padding:0}
   .plan .materials,.plan h3,.plan .goal>.spread:first-child,.plan .quick,.goal .target-name .row,
   .quantity>span,.plan .cost>.spread {display:none}
+  .plan .goal>.spread:first-child:has([data-act=":previous"]) {display:flex;grid-column:1/-1}
   .plan .cost {gap:4px;width:44%}
   .plan .cost .preview {height:30px;margin:0}
   .plan .cost .missing {padding:2px}
