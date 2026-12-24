@@ -371,10 +371,12 @@ public final class Mc1710WorldProbeAccess implements WorldProbeAccess {
         return PhysicalBlockInfo.ContainerCategory.NONE;
     }
 
-    private static long computeInstanceToken(Block block, int meta, TileEntity te) {
+    private long computeInstanceToken(Block block, int meta, TileEntity te) {
         long blockHash = (((long) System.identityHashCode(block)) << 32) ^ (meta & 0xFFFFL);
         if (te != null && !te.isInvalid()) {
-            return blockHash ^ (((long) System.identityHashCode(te)) * 0x9E3779B97F4A7C15L);
+            // A GT host can replace its inner machine without changing block, metadata or host.
+            return blockHash ^ (((long) System.identityHashCode(te)) * 0x9E3779B97F4A7C15L)
+                ^ Long.rotateLeft(gt5uAdapter.machineToken(te), 16); // Keep serial changes separate from block metadata.
         }
         return blockHash;
     }

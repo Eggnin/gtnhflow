@@ -13,6 +13,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
 
+import com.google.common.collect.MapMaker;
 import com.gtnhflow.api.publicapi.model.FluidKey;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
 import com.gtnhflow.api.publicapi.model.ItemKey;
@@ -59,6 +60,23 @@ public final class Gt5uPerceptionAdapter {
 
     public boolean isAvailable() {
         return status().available();
+    }
+
+    long machineToken(TileEntity te) {
+        return bridge.read(live -> live.machineToken(te), 0L);
+    }
+
+    // Client-thread only. Weak keys compare by identity and never keep an unloaded machine alive.
+    // Assign serials instead of trusting identityHashCode to distinguish two instances of one model.
+    static final class MachineIdentities {
+
+        private final Map<Object, Integer> serials = new MapMaker().weakKeys().makeMap();
+        private int nextSerial;
+
+        long token(int modelId, Object machine) {
+            int serial = machine == null ? 0 : serials.computeIfAbsent(machine, ignored -> ++nextSerial);
+            return ((long) modelId << 32) | (serial & 0xffffffffL);
+        }
     }
 
     public Optional<PhysicalBlockInfo.ContainerCategory> classifyTileEntity(TileEntity te) {
@@ -109,6 +127,16 @@ public final class Gt5uPerceptionAdapter {
     }
 
     private static final class LiveGt5uBridge {
+
+        private final MachineIdentities identities = new MachineIdentities();
+
+        private long machineToken(TileEntity te) {
+            if (!(te instanceof IGregTechTileEntity)) {
+                return 0L;
+            }
+            IGregTechTileEntity gt = (IGregTechTileEntity) te;
+            return identities.token(gt.getMetaTileID(), gt.getMetaTileEntity());
+        }
 
         private LiveGt5uBridge() {
             // Verify key GT5U interfaces are resolvable at initialization time.

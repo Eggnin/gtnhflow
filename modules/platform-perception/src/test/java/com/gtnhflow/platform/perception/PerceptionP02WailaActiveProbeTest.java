@@ -1,6 +1,7 @@
 package com.gtnhflow.platform.perception;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -401,6 +402,26 @@ final class PerceptionP02WailaActiveProbeTest {
             EvidenceState.UNKNOWN,
             snapUnknown.attributes().get("stutteringCause").state(),
             "Stuttering without vent/energy proof must stay UNKNOWN");
+    }
+
+    @Test
+    void sameHostMachineReplacementInvalidatesTelemetryWithoutBlockEvent() {
+        PerceptionTestHarness.MutableClock clock = new PerceptionTestHarness.MutableClock();
+        PerceptionTestHarness.FakeWorldProbeAccess world = new PerceptionTestHarness.FakeWorldProbeAccess();
+        WorldPerceptionService service = new WorldPerceptionService(
+            PerceptionConfig.builder().sessionDiscardWindowMs(0L).build(), clock, world, null, null);
+        service.onSessionStarted(new SessionId("machine-change"), PerceptionTestHarness.OVERWORLD, clock.epochMillis());
+        BlockPos3 pos = new BlockPos3(5, 64, 4);
+        world.putBlock(PerceptionTestHarness.OVERWORLD, gtSingleblock(pos, 101L));
+        TargetRef old = service.resolveTarget(PerceptionTestHarness.OVERWORLD, pos, null).get();
+        service.onTelemetryPacketReceived(PerceptionTestHarness.wailaPacket(
+            pos, "BaseMetaTileEntity", Collections.singletonMap("Eu", "21"), clock.monotonicNanos()));
+        Assertions.assertTrue(service.latestTelemetry(old).isPresent());
+        world.putBlock(PerceptionTestHarness.OVERWORLD, gtSingleblock(pos, 102L));
+        Assertions.assertFalse(service.latestTelemetry(old).isPresent());
+        TargetRef current = service.resolveTarget(PerceptionTestHarness.OVERWORLD, pos, null).get();
+        Assertions.assertNotEquals(old.instanceVersion(), current.instanceVersion());
+        Assertions.assertFalse(service.latestTelemetry(current).isPresent());
     }
 
     private static PhysicalBlockInfo gtSingleblock(BlockPos3 pos, long token) {
