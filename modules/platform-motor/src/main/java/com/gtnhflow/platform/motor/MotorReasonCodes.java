@@ -45,6 +45,7 @@ public final class MotorReasonCodes {
     public static final String INVENTORY_FULL = "INVENTORY_FULL";
     public static final String FORBIDDEN_DROP_ACTION = "FORBIDDEN_DROP_ACTION";
     public static final String INVALID_PARAMETERS = "INVALID_PARAMETERS";
+    public static final String RESOURCE_SCOPE_INVALID = "RESOURCE_SCOPE_INVALID";
 
     // Protocol verification & settlement (M01 / M02 / M04 / M06)
     public static final String PENDING_CONFIRMATION = "PENDING_CONFIRMATION";

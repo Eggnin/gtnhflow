@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.ItemKey;
@@ -30,6 +32,47 @@ import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 final class MotorM03CursorAndWindowSafetyTest {
 
     private static final ItemKey DIAMOND = new ItemKey("minecraft:diamond", 0);
+
+    @Test
+    void offThreadControlNeverReadsPlayerStateOrClearsPendingBindings() throws Exception {
+        OpenFixture f = new OpenFixture();
+        int releases = f.player.releaseInputsCallCount;
+        FutureTask<Void> worker = new FutureTask<>(() -> {
+            Assertions.assertThrows(IllegalStateException.class,
+                () -> f.motor.executeAtomic(MotorTestHarness.permitFrom(f.open, f.clock)));
+            Assertions.assertThrows(IllegalStateException.class,
+                () -> f.motor.revokeTask(f.open.targetRef().sessionId(), f.open.taskId(), f.open.generation(), "cancel"));
+            Assertions.assertThrows(IllegalStateException.class, () -> f.motor.releaseAllSimulatedInputs("stop"));
+            return null;
+        });
+        new Thread(worker, "motor-test").start();
+        worker.get();
+        Assertions.assertEquals(releases, f.player.releaseInputsCallCount);
+        Assertions.assertEquals(0, f.player.openRightClickCount);
+        Assertions.assertEquals(ActionOutcomeState.PENDING,
+            f.motor.executeAtomic(MotorTestHarness.permitFrom(f.open, f.clock)).state());
+    }
+
+    @Test
+    void pendingOpenRevocationIsScopedAndLateWindowNeverBinds() {
+        OpenFixture f = new OpenFixture();
+        SessionId session = f.open.targetRef().sessionId();
+        TaskId task = f.open.taskId();
+        int releases = f.player.releaseInputsCallCount;
+        Assertions.assertEquals(ActionOutcomeState.PENDING,
+            f.motor.executeAtomic(MotorTestHarness.permitFrom(f.open, f.clock)).state());
+        f.motor.revokeTask(new SessionId("old"), task, f.open.generation(), "old session");
+        f.motor.revokeTask(session, new TaskId("other"), f.open.generation(), "other");
+        f.motor.revokeTask(session, task, TaskGeneration.INITIAL.next(), "wrong generation");
+        Assertions.assertTrue(f.reports.atomicReports.isEmpty());
+        f.motor.revokeTask(session, task, f.open.generation(), "cancel");
+        f.motor.revokeTask(session, task, f.open.generation(), "duplicate");
+        Assertions.assertEquals(1, f.reports.atomicReports.size());
+        Assertions.assertEquals(ActionOutcomeState.UNKNOWN, f.reports.atomicReports.get(0).state());
+        Assertions.assertEquals(f.open.actionId(), f.reports.atomicReports.get(0).actionId());
+        Assertions.assertEquals(releases, f.player.releaseInputsCallCount);
+        f.assertWindowRemainsWithPlayer();
+    }
 
     @Test
     void releaseFailureCannotBindALateWindowAfterCancellation() {

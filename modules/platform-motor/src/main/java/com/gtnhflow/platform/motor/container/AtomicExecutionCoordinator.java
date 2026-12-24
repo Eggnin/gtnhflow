@@ -1,5 +1,7 @@
 package com.gtnhflow.platform.motor.container;
 
+import static com.gtnhflow.platform.motor.container.AtomicCommand.parseInt;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -26,7 +28,10 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
 import com.gtnhflow.api.publicapi.id.ActionId;
 import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.ResourceKey;
+import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
+import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.FluidSlotSnapshot;
@@ -184,6 +189,13 @@ public final class AtomicExecutionCoordinator {
             || !permit.sessionId().equals(command.target.sessionId())) {
             return immediateReport(command, ActionOutcomeState.NOT_SENT, "PERMIT_INVALID",
                 "许可已过期或会话不匹配", 0L, now);
+        }
+        if (!command.coversProtocol()) {
+            String message = "许可缺少完整的物理资源范围，已取消发送";
+            recordContainerEvent(DiagSeverity.WARN, MotorReasonCodes.RESOURCE_SCOPE_INVALID,
+                message, command, command.container.map(ContainerSessionId::windowId).orElse(-1));
+            return immediateReport(command, ActionOutcomeState.NOT_SENT, MotorReasonCodes.RESOURCE_SCOPE_INVALID,
+                message, 0L, now);
         }
         MotorPrecheckResult check = precheck(command);
         if (!check.feasible()) {
@@ -673,6 +685,24 @@ public final class AtomicExecutionCoordinator {
         return null;
     }
 
+    /** An armed open always has a pending operation. A confirmed window can outlive that operation. */
+    public MotorExecutionReport revokeTask(SessionId sessionId, TaskId taskId, TaskGeneration generation, String reason) {
+        if (pendingOperation != null) {
+            AtomicCommand command = pendingOperation.command;
+            if (!command.target.sessionId().equals(sessionId) || !command.taskId.equals(taskId)
+                || !command.generation.equals(generation)) return null;
+            return onEmergencyOrTakeover(reason == null ? "TASK_REVOKED" : reason);
+        }
+        ContainerSessionState window = windowVerifier.activeSession().orElse(null);
+        if (window != null && window.targetRef().sessionId().equals(sessionId)
+            && window.sessionId().taskId().equals(taskId) && window.generation().equals(generation)) {
+            windowVerifier.invalidateActiveSession();
+            recordContainerEvent(DiagSeverity.INFO, "TASK_REVOKED", "任务代次已撤销，窗口交还玩家",
+                null, window.windowId());
+        }
+        return null;
+    }
+
     /**
      * Handles emergency stop / player takeover without clicking back, dropping cursor items,
      * or closing player windows (M03).
@@ -1131,7 +1161,7 @@ public final class AtomicExecutionCoordinator {
             session.sessionId(),
             combineSnapshots(beforeContainer, beforePlayer, beforeCursor),
             Collections.<SlotSnapshot>emptyList(),
-            Collections.singleton(command.target.resourceKey()),
+            command.affectedResources(),
             false,
             now);
     }
@@ -1202,7 +1232,7 @@ public final class AtomicExecutionCoordinator {
             null,
             Collections.<SlotSnapshot>emptyList(),
             Collections.<SlotSnapshot>emptyList(),
-            Collections.singleton(command.target.resourceKey()),
+            command.affectedResources(),
             false,
             clock.monotonicNanos());
     }
@@ -1420,7 +1450,9 @@ public final class AtomicExecutionCoordinator {
             }
         }
 
-        Set<ResourceKey> affected = Collections.singleton(op.command.target.resourceKey());
+        Set<ResourceKey> affected = state == ActionOutcomeState.CONFIRMED
+            ? op.command.confirmedResources(op.beforePlayerSlots, afterPlayer)
+            : op.command.affectedResources();
         List<SlotSnapshot> beforeAll = combineSnapshots(op.beforeContainerSlots, op.beforePlayerSlots, op.beforeCursor);
         List<SlotSnapshot> afterAll = combineSnapshots(afterCont, afterPlayer, afterCursor);
 
@@ -1477,7 +1509,7 @@ public final class AtomicExecutionCoordinator {
             command.container.orElse(activeContainerSession().orElse(null)),
             Collections.<SlotSnapshot>emptyList(),
             Collections.<SlotSnapshot>emptyList(),
-            Collections.singleton(command.target.resourceKey()),
+            command.affectedResources(),
             false,
             now);
     }
@@ -1659,17 +1691,6 @@ public final class AtomicExecutionCoordinator {
     private static boolean validTimeout(String raw) {
         long value = parseLong(raw, -1L);
         return raw == null || (value > 0 && value <= MAX_RECEIPT_TIMEOUT_MS);
-    }
-
-    private static int parseInt(String raw, int fallback) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return fallback;
-        }
-        try {
-            return Integer.parseInt(raw.trim());
-        } catch (NumberFormatException ex) {
-            return fallback;
-        }
     }
 
     private static long parseLong(String raw, long fallback) {

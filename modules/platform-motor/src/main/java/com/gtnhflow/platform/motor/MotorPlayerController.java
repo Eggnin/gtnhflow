@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.gtnhflow.api.publicapi.diagnostics.PlayerFieldState;
+import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
@@ -197,6 +199,11 @@ public interface MotorPlayerController {
      * Reads current client player main inventory slot snapshots (indices 0..35).
      */
     List<SlotSnapshot> readPlayerInventorySlots();
+
+    /** Client-thread evidence for diagnostics only. An unavailable player contributes no synthetic data. */
+    default Optional<PlayerFieldState> capturePlayerFieldState(DimensionId dimension) {
+        return Optional.empty();
+    }
 
     /**
      * Reads the current item stack held on the player's cursor (slotIndex = 0).

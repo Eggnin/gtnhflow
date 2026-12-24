@@ -19,6 +19,9 @@ import com.gtnhflow.api.publicapi.diagnostics.DiagCategory;
 import com.gtnhflow.api.publicapi.diagnostics.DiagSeverity;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsEvent;
 import com.gtnhflow.api.publicapi.diagnostics.DiagnosticsSink;
+import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
+import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
@@ -412,6 +415,16 @@ public final class ContinuousLeaseController {
             return tickLookAtTarget(session, nowMonotonicNanos);
         }
         return tickMoveToTarget(session, nowMonotonicNanos);
+    }
+
+    /** The issuer owns settlement of this revocation. Never echo a second lease transition. */
+    public void revokeTask(SessionId sessionId, TaskId taskId, TaskGeneration generation, String reason) {
+        ActiveLeaseSession session = activeSession;
+        if (session == null || !session.lease.sessionId().equals(sessionId)
+            || !session.lease.taskId().equals(taskId) || !session.lease.generation().equals(generation)) return;
+        activeSession = null;
+        playerController.releaseAllSimulatedInputs(reason == null ? "TASK_REVOKED" : reason);
+        recordNavTrace(session.lease, "TASK_REVOKED", "任务代次已撤销，已释放本次租约输入", session.totalTicks);
     }
 
     /**

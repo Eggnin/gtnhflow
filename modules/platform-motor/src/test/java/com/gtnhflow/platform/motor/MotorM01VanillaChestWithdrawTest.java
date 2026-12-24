@@ -153,9 +153,21 @@ final class MotorM01VanillaChestWithdrawTest {
             clickParams);
         Assertions.assertTrue(motor.evaluateFeasibility(clickReq).feasible());
 
+        int releasesBeforeClick = player.releaseInputsCallCount;
+        SlotSnapshot carriedBefore = player.cursorSlot;
         MotorExecutionReport clickImmediate = motor.executeAtomic(MotorTestHarness.permitFrom(clickReq, clock));
         Assertions.assertEquals(ActionOutcomeState.PENDING, clickImmediate.state());
         Assertions.assertEquals(1, player.windowClickCount);
+        Assertions.assertEquals(1, player.lastClickMode);
+        Assertions.assertEquals(0, player.lastWindowSlot);
+        Assertions.assertTrue(player.activeInputs.isEmpty());
+        Assertions.assertSame(carriedBefore, player.cursorSlot);
+        Assertions.assertEquals(SlotSnapshot.empty(0), player.cursorSlot);
+        Assertions.assertEquals(37, clickImmediate.affectedResources().size());
+        Assertions.assertFalse(clickImmediate.affectedResources().contains(MotorTestHarness.CURSOR));
+        for (int i = 0; i < 36; i++) {
+            Assertions.assertTrue(clickImmediate.affectedResources().contains(MotorTestHarness.playerSlot(i)));
+        }
 
         // Client container reflects local predicted result: chest slot 0 empty, player slot 0 has 1x iron_ingot, cursor empty
         List<SlotSnapshot> chestAfter = Arrays.asList(SlotSnapshot.empty(0), SlotSnapshot.empty(1));
@@ -175,7 +187,14 @@ final class MotorM01VanillaChestWithdrawTest {
         Assertions.assertEquals(ActionOutcomeState.CONFIRMED, clickSettled.state());
         Assertions.assertEquals(1L, clickSettled.verifiedUnits());
         Assertions.assertEquals(MotorReasonCodes.S32_CONFIRMED, clickSettled.reasonCode());
+        Assertions.assertEquals(2, clickSettled.affectedResources().size());
+        Assertions.assertTrue(clickSettled.affectedResources().contains(chestRef.resourceKey()));
+        Assertions.assertTrue(clickSettled.affectedResources().contains(MotorTestHarness.playerSlot(0)));
         Assertions.assertFalse(clickSettled.unrelatedMutationObserved());
+        Assertions.assertEquals(1, player.windowClickCount);
+        Assertions.assertEquals(releasesBeforeClick, player.releaseInputsCallCount);
+        Assertions.assertTrue(player.activeInputs.isEmpty());
+        Assertions.assertEquals(SlotSnapshot.empty(0), player.cursorSlot);
 
         // 4. Close container cleanly via G06 -> executeAtomic
         ActionRequest closeReq = MotorTestHarness.atomicRequest(

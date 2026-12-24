@@ -21,6 +21,7 @@ import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
@@ -229,6 +230,26 @@ final class MotorM05NavigationTest {
         assertEquals(10, issuer.renewCalls);
         assertTrue(sink.events.size() <= 5);
         assertTrue(player.activeInputs.isEmpty());
+    }
+
+    @Test
+    void revokeOnlyMatchingLeaseAndIgnoreLateNotifications() {
+        ControlLease first = start();
+        tick();
+        int releases = player.releaseInputsCallCount;
+        motor.revokeTask(new SessionId("other"), task, first.generation(), "old world");
+        motor.revokeTask(session, new TaskId("window"), first.generation(), "another task");
+        motor.revokeTask(session, task, TaskGeneration.INITIAL.next(), "wrong generation");
+        assertEquals(releases, player.releaseInputsCallCount);
+        assertTrue(player.activeInputs.containsKey(MotorPlayerController.SimulatedInput.MOVE_FORWARD));
+        motor.revokeTask(session, task, first.generation(), "cancel");
+        motor.revokeTask(session, task, first.generation(), "duplicate");
+        tick();
+        assertEquals(releases + 1, player.releaseInputsCallCount);
+        assertTrue(player.activeInputs.isEmpty());
+        assertTrue(listener.leaseReports.isEmpty());
+        assertEquals(0, player.windowClickCount);
+        assertEquals(0, player.closeWindowCount);
     }
 
     @Test

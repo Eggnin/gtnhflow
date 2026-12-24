@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -20,13 +21,16 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.gtnhflow.api.internal.hook.ContainerHookDecision;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.motor.MotorExecutionReport;
+import com.gtnhflow.api.internal.permit.ActionPermit;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
 import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
+import com.gtnhflow.api.publicapi.id.ResourceKey;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
 import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.ItemKey;
@@ -128,6 +132,114 @@ final class MotorM04M06ReconciliationTest {
     }
 
     @Test
+    void legacyPermitCannotClaimAReadOnlyOrImplicitResourceScope() {
+        ActionRequest request = openRequest();
+        long now = clock.monotonicNanos();
+        ActionPermit legacy = new ActionPermit("legacy", request.actionId(), session, task, request.generation(),
+            request.actionKind(), target, null, request.parameters(), now, now + MotorTestHarness.TICK_NANOS);
+        MotorExecutionReport refused = motor.executeAtomic(legacy);
+        assertEquals(NOT_SENT, refused.state());
+        assertEquals(MotorReasonCodes.RESOURCE_SCOPE_INVALID, refused.reasonCode());
+        assertEquals(0, player.openRightClickCount);
+        assertTrue(sink.events.stream().anyMatch(event -> event.reasonCode().equals(refused.reasonCode())));
+    }
+
+    @Test
+    void openReportsCanonicalTargetAndExcludesAuxiliaryLock() {
+        ResourceKey physical = new ResourceKey("block", new DimensionId(0), "both");
+        Map<ResourceKey, ResourceKey> bindings = new LinkedHashMap<>();
+        bindings.put(target.resourceKey(), physical);
+        bindings.put(MotorTestHarness.CURSOR, MotorTestHarness.CURSOR);
+        ActionPermit permit = MotorTestHarness.scopedPermit(openRequest(), clock, bindings, Collections.singleton(physical));
+        MotorExecutionReport pending = motor.executeAtomic(permit);
+        assertEquals(PENDING, pending.state());
+        assertEquals(Collections.singleton(physical), pending.affectedResources());
+        motor.revokeTask(session, task, TaskGeneration.INITIAL, "stop");
+        assertEquals(UNKNOWN, onlyReport().state());
+        assertEquals(Collections.singleton(physical), onlyReport().affectedResources());
+    }
+
+    @Test
+    void confirmedWindowReleasedWithoutClosingOrTouchingCarriedStack() {
+        open();
+        motor.revokeTask(session, task, TaskGeneration.INITIAL.next(), "other generation");
+        assertEquals(window, motor.activeContainerSession().get());
+        SlotSnapshot held = SlotSnapshot.occupied(0, GOLD, 1);
+        player.cursorSlot = held;
+        motor.revokeTask(session, task, TaskGeneration.INITIAL, "cancel");
+        assertFalse(motor.activeContainerSession().isPresent());
+        assertTrue(listener.atomicReports.isEmpty());
+        assertSame(held, player.cursorSlot);
+        assertEquals(3, player.openWindowId);
+        assertEquals(0, player.closeWindowCount);
+        assertEquals(0, player.windowClickCount);
+    }
+
+    @Test
+    void scopedCancelDuringClickKeepsCursorAndIgnoresLateReceipts() {
+        start(DIR_PICKUP_TO_CURSOR);
+        pickup();
+        SlotSnapshot carried = player.cursorSlot;
+        motor.revokeTask(session, new TaskId("other"), TaskGeneration.INITIAL, "other");
+        assertEquals(window, motor.activeContainerSession().get());
+        motor.revokeTask(session, task, TaskGeneration.INITIAL, "cancel");
+        receipt(true);
+        sync();
+        assertEquals(UNKNOWN, onlyReport().state());
+        assertEquals(new HashSet<>(Arrays.asList(target.resourceKey(), MotorTestHarness.CURSOR)),
+            onlyReport().affectedResources());
+        assertFalse(motor.activeContainerSession().isPresent());
+        assertSame(carried, player.cursorSlot);
+        assertEquals(1, player.windowClickCount);
+        assertEquals(0, player.closeWindowCount);
+    }
+
+    @Test
+    void pickupCannotTreatCursorAsAnExclusionOnlyLock() {
+        open();
+        Map<ResourceKey, ResourceKey> incomplete = new LinkedHashMap<>();
+        incomplete.put(target.resourceKey(), target.resourceKey());
+        incomplete.put(MotorTestHarness.CURSOR, MotorTestHarness.CURSOR);
+        MotorExecutionReport refused = motor.executeAtomic(MotorTestHarness.scopedPermit(
+            click(DIR_PICKUP_TO_CURSOR), clock, incomplete, Collections.singleton(target.resourceKey())));
+        assertEquals(NOT_SENT, refused.state());
+        assertEquals(MotorReasonCodes.RESOURCE_SCOPE_INVALID, refused.reasonCode());
+        assertEquals(0, player.windowClickCount);
+    }
+
+    @Test
+    void playerSlotMustMatchTheAuthorizedDestinationWhenPlacing() {
+        start(DIR_PICKUP_TO_CURSOR);
+        pickup();
+        receipt(true);
+        Map<ResourceKey, ResourceKey> bindings = new LinkedHashMap<>();
+        bindings.put(target.resourceKey(), target.resourceKey());
+        bindings.put(MotorTestHarness.CURSOR, MotorTestHarness.CURSOR);
+        bindings.put(MotorTestHarness.playerSlot(1), MotorTestHarness.playerSlot(1));
+        MotorExecutionReport refused = motor.executeAtomic(MotorTestHarness.scopedPermit(click(DIR_PLACE_FROM_CURSOR),
+            clock, bindings, new HashSet<>(Arrays.asList(MotorTestHarness.CURSOR, MotorTestHarness.playerSlot(1)))));
+        assertEquals(NOT_SENT, refused.state());
+        assertEquals(MotorReasonCodes.RESOURCE_SCOPE_INVALID, refused.reasonCode());
+        assertEquals(1, player.windowClickCount);
+        assertEquals(SlotSnapshot.occupied(0, IRON, 16), player.cursorSlot);
+    }
+
+    @Test
+    void quickTransferNeedsAllThirtySixDifferentPlayerSlots() {
+        open();
+        Map<ResourceKey, ResourceKey> bindings = new LinkedHashMap<>();
+        bindings.put(target.resourceKey(), target.resourceKey());
+        for (int i = 0; i < 36; i++) {
+            bindings.put(MotorTestHarness.playerSlot(i), MotorTestHarness.playerSlot(Math.min(34, i)));
+        }
+        MotorExecutionReport refused = motor.executeAtomic(MotorTestHarness.scopedPermit(
+            click(DIR_WITHDRAW), clock, bindings, new HashSet<>(bindings.values())));
+        assertEquals(NOT_SENT, refused.state());
+        assertEquals(MotorReasonCodes.RESOURCE_SCOPE_INVALID, refused.reasonCode());
+        assertEquals(0, player.windowClickCount);
+    }
+
+    @Test
     void negativeReceiptNeedsFreshResyncAndDuplicatesCannotExtendIt() {
         start(DIR_WITHDRAW);
         clock.advanceMillis(5);
@@ -214,7 +326,9 @@ final class MotorM04M06ReconciliationTest {
         assertEquals(UNKNOWN, onlyReport().state());
         assertEquals(39, onlyReport().beforeSlots().size());
         assertEquals(39, onlyReport().afterSlots().size());
-        assertEquals(Collections.singleton(target.resourceKey()), onlyReport().affectedResources());
+        assertEquals(2, onlyReport().affectedResources().size());
+        assertTrue(onlyReport().affectedResources().contains(target.resourceKey()));
+        assertTrue(onlyReport().affectedResources().contains(MotorTestHarness.CURSOR));
         assertFalse(motor.activeContainerSession().isPresent());
     }
 

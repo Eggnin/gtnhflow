@@ -9,6 +9,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
+import com.gtnhflow.api.publicapi.diagnostics.PlayerFieldState;
+import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
 import com.gtnhflow.api.publicapi.model.BlockFace;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
@@ -37,6 +39,7 @@ import net.minecraft.util.Vec3;
 public final class Mc1710MotorPlayerController implements MotorPlayerController {
 
     private static final int MAIN_INVENTORY_SIZE = 36;
+    private final Thread clientThread = Thread.currentThread();
 
     private final Map<SimulatedInput, Boolean> simulatedInputs =
         new EnumMap<SimulatedInput, Boolean>(SimulatedInput.class);
@@ -294,13 +297,41 @@ public final class Mc1710MotorPlayerController implements MotorPlayerController 
         if (p == null || p.inventory == null || p.inventory.mainInventory == null) {
             return Collections.emptyList();
         }
-        ItemStack[] main = p.inventory.mainInventory;
-        int size = Math.min(MAIN_INVENTORY_SIZE, main.length);
+        return copySlots(p.inventory.mainInventory, MAIN_INVENTORY_SIZE);
+    }
+
+    private List<SlotSnapshot> copySlots(ItemStack[] stacks, int limit) {
+        int size = Math.min(limit, stacks.length);
         List<SlotSnapshot> out = new ArrayList<SlotSnapshot>(size);
         for (int i = 0; i < size; i++) {
-            out.add(toSlotSnapshot(i, main[i]));
+            out.add(toSlotSnapshot(i, stacks[i]));
         }
         return Collections.unmodifiableList(out);
+    }
+
+    @Override
+    public Optional<PlayerFieldState> capturePlayerFieldState(DimensionId dimension) {
+        if (Thread.currentThread() != clientThread) {
+            throw new IllegalStateException("玩家现场采样只能在客户端主线程执行");
+        }
+        Minecraft client = mc();
+        EntityPlayerSP player = client == null ? null : client.thePlayer;
+        if (player == null || client.theWorld == null || player.worldObj != client.theWorld
+            || client.theWorld.provider == null || dimension == null
+            || client.theWorld.provider.dimensionId != dimension.value() || player.dimension != dimension.value()) {
+            return Optional.empty();
+        }
+        InventoryPlayer inventory = player.inventory;
+        if (inventory == null || inventory.mainInventory == null || inventory.mainInventory.length < MAIN_INVENTORY_SIZE
+            || inventory.armorInventory == null || inventory.currentItem < 0 || inventory.currentItem > 8) {
+            return Optional.empty();
+        }
+        Vec3d position = playerExactPosition();
+        return Optional.of(new PlayerFieldState(dimension, playerFeet(), position.x(), position.y(), position.z(),
+            player.rotationYaw, player.rotationPitch, inventory.currentItem,
+            copySlots(inventory.mainInventory, MAIN_INVENTORY_SIZE),
+            copySlots(inventory.armorInventory, inventory.armorInventory.length),
+            toSlotSnapshot(0, inventory.getItemStack())));
     }
 
     @Override

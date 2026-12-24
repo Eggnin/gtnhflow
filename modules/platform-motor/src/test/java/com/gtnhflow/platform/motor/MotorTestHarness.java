@@ -14,6 +14,7 @@ import com.gtnhflow.api.internal.motor.ControlLeaseReport;
 import com.gtnhflow.api.internal.motor.MotorExecutionReport;
 import com.gtnhflow.api.internal.motor.MotorReportListener;
 import com.gtnhflow.api.internal.permit.ActionPermit;
+import com.gtnhflow.api.internal.permit.AtomicResourceScope;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
 import com.gtnhflow.api.publicapi.action.AccessCapability;
@@ -96,6 +97,21 @@ final class MotorTestHarness {
     static ActionRequest atomicRequest(
         String actionId, TaskId taskId, ActionKind kind, TargetRef targetRef, ContainerSessionId containerSessionId,
         Map<String, String> params, AccessCapability capability) {
+        return atomicRequest(actionId, taskId, kind, targetRef, containerSessionId, params, capability,
+            Collections.emptySet());
+    }
+
+    /** Native requests must explicitly declare participating slots. G03 only adds them for standard quick moves. */
+    static ActionRequest inventoryTransfer(String id, TaskId task, TargetRef target, ContainerSessionId window,
+        Map<String, String> params, AccessCapability capability) {
+        Set<ResourceKey> inventory = new HashSet<>();
+        for (int i = 0; i < 36; i++) inventory.add(playerSlot(i));
+        return atomicRequest(id, task, ActionKind.ATOMIC_TRANSFER, target, window, params, capability, inventory);
+    }
+
+    private static ActionRequest atomicRequest(
+        String actionId, TaskId taskId, ActionKind kind, TargetRef targetRef, ContainerSessionId containerSessionId,
+        Map<String, String> params, AccessCapability capability, Set<ResourceKey> resources) {
         return new ActionRequest(
             new ActionId(actionId),
             taskId,
@@ -108,7 +124,7 @@ final class MotorTestHarness {
             capability,
             containerSessionId,
             EvidenceRequirement.NONE,
-            Collections.<ResourceKey>emptySet(),
+            resources,
             params,
             0L);
     }
@@ -137,19 +153,37 @@ final class MotorTestHarness {
     }
 
     static ActionPermit permitFrom(ActionRequest req, FakeMotorClock clock) {
+        Map<ResourceKey, ResourceKey> locks = new LinkedHashMap<>();
+        for (ResourceKey key : req.requiredResources()) locks.put(key, key);
+        String direction = req.parameters().get(MotorParameterKeys.OPERATION_DIRECTION);
+        boolean place = MotorParameterKeys.DIR_PLACE_FROM_CURSOR.equalsIgnoreCase(direction);
+        if (req.actionKind() == ActionKind.CONTAINER_CLICK
+            && (MotorParameterKeys.DIR_PICKUP_TO_CURSOR.equalsIgnoreCase(direction) || place)) {
+            locks.put(CURSOR, CURSOR);
+            if (place) {
+                String destination = req.parameters().get(MotorParameterKeys.TARGET_SLOT);
+                ResourceKey slot = new ResourceKey("player", new DimensionId(0), "slot:" + destination);
+                locks.put(slot, slot);
+            }
+        } else if (req.actionKind() == ActionKind.CONTAINER_CLICK) {
+            for (int i = 0; i < 36; i++) locks.put(playerSlot(i), playerSlot(i));
+        }
+        Set<ResourceKey> effects = new HashSet<>(locks.values());
+        if (place) effects.remove(req.targetRef().resourceKey());
+        return scopedPermit(req, clock, locks, effects);
+    }
+
+    static final ResourceKey CURSOR = new ResourceKey("player", new DimensionId(0), "cursor");
+
+    static ResourceKey playerSlot(int index) {
+        return new ResourceKey("player", new DimensionId(0), "slot:" + index);
+    }
+
+    static ActionPermit scopedPermit(ActionRequest req, FakeMotorClock clock, Map<ResourceKey, ResourceKey> locks,
+        Set<ResourceKey> effects) {
         long now = clock.monotonicNanos();
-        return new ActionPermit(
-            "permit-" + req.actionId().value(),
-            req.actionId(),
-            req.targetRef().sessionId(),
-            req.taskId(),
-            req.generation(),
-            req.actionKind(),
-            req.targetRef(),
-            req.containerSessionId().orElse(null),
-            req.parameters(),
-            now,
-            now + 5_000_000_000L);
+        return new ActionPermit("permit-" + req.actionId().value(), req, new AtomicResourceScope(locks, effects),
+            now, now + 5_000_000_000L);
     }
 
     static ControlLease leaseFrom(
@@ -417,6 +451,7 @@ final class MotorTestHarness {
         boolean worldLoaded = true;
         boolean verifiedWindow = true;
         int lastWindowSlot = -1;
+        int lastClickMode = -1;
 
         @Override
         public boolean supportsVerifiedWindowProtocol() {
@@ -655,6 +690,7 @@ final class MotorTestHarness {
                 throw ex;
             }
             lastWindowSlot = slotIndex;
+            lastClickMode = mode;
             windowClickCount++;
             return nextActionNumber++;
         }

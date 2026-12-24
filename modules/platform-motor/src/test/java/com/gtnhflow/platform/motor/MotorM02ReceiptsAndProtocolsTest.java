@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import com.gtnhflow.api.internal.hook.ContainerWindowEvent;
 import com.gtnhflow.api.internal.motor.MotorExecutionReport;
 import com.gtnhflow.api.internal.motor.MotorPrecheckResult;
+import com.gtnhflow.api.publicapi.action.AccessCapability;
 import com.gtnhflow.api.publicapi.action.ActionKind;
 import com.gtnhflow.api.publicapi.action.ActionOutcomeState;
 import com.gtnhflow.api.publicapi.action.ActionRequest;
@@ -163,8 +164,16 @@ final class MotorM02ReceiptsAndProtocolsTest {
         Map<String, String> verifiedParams = new LinkedHashMap<String, String>(unverifiedParams);
         verifiedParams.put(MotorParameterKeys.PROTOCOL_VERIFIED, "true");
         verifiedParams.put(MotorParameterKeys.OPERATION_DIRECTION, MotorParameterKeys.DIR_WITHDRAW);
-        ActionRequest req = MotorTestHarness.atomicRequest(
-            "ae2-withdraw", taskId, ActionKind.ATOMIC_TRANSFER, termRef, bound, verifiedParams);
+        // The current G03 contract for a native request with no explicit player keys only binds the target.
+        ActionRequest incomplete = MotorTestHarness.atomicRequest(
+            "native-target-only", taskId, ActionKind.ATOMIC_TRANSFER, termRef, bound, verifiedParams);
+        MotorExecutionReport notSent = motor.executeAtomic(MotorTestHarness.permitFrom(incomplete, clock));
+        Assertions.assertEquals(ActionOutcomeState.NOT_SENT, notSent.state());
+        Assertions.assertEquals(MotorReasonCodes.RESOURCE_SCOPE_INVALID, notSent.reasonCode());
+        Assertions.assertEquals(0, player.customTransferCount);
+
+        ActionRequest req = MotorTestHarness.inventoryTransfer(
+            "ae2-withdraw", taskId, termRef, bound, verifiedParams, AccessCapability.EXTRACT);
         Assertions.assertTrue(motor.evaluateFeasibility(req).feasible());
         Assertions.assertEquals(ActionOutcomeState.PENDING, motor.executeAtomic(MotorTestHarness.permitFrom(req, clock)).state());
 
@@ -241,8 +250,8 @@ final class MotorM02ReceiptsAndProtocolsTest {
         drawerParams.put(MotorParameterKeys.EXPECTED_ITEM_REGISTRY, "minecraft:iron_ingot");
         drawerParams.put(MotorParameterKeys.EXPECTED_DELTA_UNITS, "16");
 
-        ActionRequest drawerReq = MotorTestHarness.atomicRequest(
-            "drawer-ins", taskId, ActionKind.ATOMIC_TRANSFER, targetRef, null, drawerParams);
+        ActionRequest drawerReq = MotorTestHarness.inventoryTransfer(
+            "drawer-ins", taskId, targetRef, null, drawerParams, AccessCapability.INSERT);
         Assertions.assertTrue(motor.evaluateFeasibility(drawerReq).feasible());
         Assertions.assertEquals(ActionOutcomeState.PENDING, motor.executeAtomic(MotorTestHarness.permitFrom(drawerReq, clock)).state());
 
@@ -270,8 +279,8 @@ final class MotorM02ReceiptsAndProtocolsTest {
         tankParams.put(MotorParameterKeys.EXPECTED_FLUID_REGISTRY, "water");
         tankParams.put(MotorParameterKeys.EXPECTED_FLUID_DELTA_MB, "1000");
 
-        ActionRequest tankReq = MotorTestHarness.atomicRequest(
-            "tank-ext", taskId, ActionKind.ATOMIC_TRANSFER, targetRef, null, tankParams);
+        ActionRequest tankReq = MotorTestHarness.inventoryTransfer(
+            "tank-ext", taskId, targetRef, null, tankParams, AccessCapability.EXTRACT);
         // A tank total without an exact, verified hand-held item transition is insufficient.
         Assertions.assertEquals(ActionOutcomeState.NOT_SENT, motor.executeAtomic(MotorTestHarness.permitFrom(tankReq, clock)).state());
         Assertions.assertEquals(1, player.directBlockClickCount);
@@ -304,7 +313,8 @@ final class MotorM02ReceiptsAndProtocolsTest {
         muiParams.put(MotorParameterKeys.SOURCE_SLOT, "0");
         muiParams.put(MotorParameterKeys.EXPECTED_ITEM_REGISTRY, "minecraft:iron_ingot");
         muiParams.put(MotorParameterKeys.EXPECTED_DELTA_UNITS, "4");
-        ActionRequest muiReq = MotorTestHarness.atomicRequest("mui-pull", taskId, ActionKind.ATOMIC_TRANSFER, targetRef, muiSession, muiParams);
+        ActionRequest muiReq = MotorTestHarness.inventoryTransfer(
+            "mui-pull", taskId, targetRef, muiSession, muiParams, AccessCapability.EXTRACT);
         Assertions.assertEquals(ActionOutcomeState.PENDING, motor.executeAtomic(MotorTestHarness.permitFrom(muiReq, clock)).state());
 
         List<SlotSnapshot> muiContAfter = Collections.singletonList(SlotSnapshot.empty(0));
@@ -336,7 +346,8 @@ final class MotorM02ReceiptsAndProtocolsTest {
         neiParams.put(MotorParameterKeys.PROTOCOL_VERIFIED, "true");
         neiParams.put(MotorParameterKeys.EXPECTED_ITEM_REGISTRY, "minecraft:iron_ingot");
         neiParams.put(MotorParameterKeys.EXPECTED_DELTA_UNITS, "9");
-        ActionRequest neiReq = MotorTestHarness.atomicRequest("nei-fill", taskId, ActionKind.ATOMIC_TRANSFER, targetRef, muiSession, neiParams);
+        ActionRequest neiReq = MotorTestHarness.inventoryTransfer(
+            "nei-fill", taskId, targetRef, muiSession, neiParams, AccessCapability.INSERT);
         Assertions.assertEquals(ActionOutcomeState.PENDING, motor.executeAtomic(MotorTestHarness.permitFrom(neiReq, clock)).state());
 
         List<SlotSnapshot> neiContAfter = Collections.singletonList(SlotSnapshot.occupied(0, IRON_INGOT, 8L));

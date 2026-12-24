@@ -18,6 +18,7 @@ import com.gtnhflow.api.internal.motor.MotorExecutionReport;
 import com.gtnhflow.api.internal.motor.MotorPrecheckResult;
 import com.gtnhflow.api.internal.motor.MotorReportListener;
 import com.gtnhflow.api.internal.motor.MotorService;
+import com.gtnhflow.api.internal.motor.MotorTaskRevocation;
 import com.gtnhflow.api.internal.permit.ActionPermit;
 import com.gtnhflow.api.internal.permit.ControlLease;
 import com.gtnhflow.api.internal.permit.LeaseRenewalStatus;
@@ -29,6 +30,8 @@ import com.gtnhflow.api.publicapi.id.ContainerSessionId;
 import com.gtnhflow.api.publicapi.id.DimensionId;
 import com.gtnhflow.api.publicapi.id.SessionId;
 import com.gtnhflow.api.publicapi.id.TargetRef;
+import com.gtnhflow.api.publicapi.id.TaskGeneration;
+import com.gtnhflow.api.publicapi.id.TaskId;
 import com.gtnhflow.api.publicapi.model.BlockPos3;
 import com.gtnhflow.api.publicapi.model.SlotSnapshot;
 import com.gtnhflow.api.publicapi.service.SessionLifecycleListener;
@@ -45,8 +48,10 @@ import com.gtnhflow.platform.motor.nav.ReachabilityAnalyzer;
  * <p>Executes exclusively on the client main thread, never self-authorizes, never retries business
  * actions on its own, and submits purely factual before/after reports to {@code platform-runtime}.
  */
-public final class PlatformMotorService implements MotorService, ContainerWindowHook, SessionLifecycleListener {
+public final class PlatformMotorService implements MotorService, MotorTaskRevocation,
+    ContainerWindowHook, SessionLifecycleListener {
 
+    private final Thread clientThread = Thread.currentThread();
     private final MotorClock clock;
     private final ContinuousLeaseController leaseController;
     private final AtomicExecutionCoordinator atomicCoordinator;
@@ -92,6 +97,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public MotorPrecheckResult evaluateFeasibility(ActionRequest request) {
+        requireClientThread();
         Objects.requireNonNull(request, "request");
         if (!isCurrent(request.targetRef())) {
             return new MotorPrecheckResult(false, MotorReasonCodes.SESSION_STALE, "会话或维度已失效", Collections.emptyMap());
@@ -111,6 +117,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public MotorExecutionReport executeAtomic(ActionPermit permit) {
+        requireClientThread();
         Objects.requireNonNull(permit, "permit");
         if (!isCurrent(permit.targetRef()) || !permit.sessionId().equals(activeSessionId)) {
             return new MotorExecutionReport(permit.actionId(), ActionOutcomeState.NOT_SENT,
@@ -127,6 +134,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public ControlLeaseReport startOrContinueLease(ControlLease lease) {
+        requireClientThread();
         Objects.requireNonNull(lease, "lease");
         if (!isCurrent(lease.targetRef()) || !lease.sessionId().equals(activeSessionId)) {
             return new ControlLeaseReport(lease.leaseId(), lease.taskId(), lease.generation(), lease.actionKind(),
@@ -145,8 +153,15 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         return target.sessionId().equals(activeSessionId) && target.dimensionId().equals(activeDimensionId);
     }
 
+    private void requireClientThread() {
+        if (Thread.currentThread() != clientThread) {
+            throw new IllegalStateException("动作与窗口操作只能在客户端主线程执行");
+        }
+    }
+
     @Override
     public void onClientTick(long nowMonotonicNanos) {
+        requireClientThread();
         ControlLeaseReport leaseReport = leaseController.onClientTick(nowMonotonicNanos);
         if (leaseReport != null) {
             deliverLeaseReport(leaseReport);
@@ -158,7 +173,18 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
     }
 
     @Override
+    public void revokeTask(SessionId sessionId, TaskId taskId, TaskGeneration generation, String reason) {
+        requireClientThread();
+        if (activeSessionId == null || !activeSessionId.equals(sessionId)) return;
+        // Drop all matching state before callbacks, which may synchronously re-enter the motor.
+        MotorExecutionReport interrupted = atomicCoordinator.revokeTask(sessionId, taskId, generation, reason);
+        leaseController.revokeTask(sessionId, taskId, generation, reason);
+        if (interrupted != null) deliverAtomicReport(interrupted);
+    }
+
+    @Override
     public void releaseAllSimulatedInputs(String reason) {
+        requireClientThread();
         // Emergency stop & player takeover MUST immediately release all simulated inputs and
         // preserve cursor items / player windows without depending on diagnostics or network.
         ControlLeaseReport leaseReport;
@@ -185,31 +211,37 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public void onBlockUseObserved(BlockPos3 position, int face, long time) {
+        requireClientThread();
         observations.blockUse(position, face, time);
     }
 
     @Override
     public void onWindowIdObserved(int windowId, int windowType, int containerSlots, long time) {
+        requireClientThread();
         observations.open(windowId, windowType, containerSlots, time);
     }
 
     @Override
     public void onWindowItemsObserved(int windowId, WindowItemCounts counts, long time) {
+        requireClientThread();
         observations.items(windowId, counts, time);
     }
 
     @Override
     public void onSlotUpdateObserved(int windowId, int slotIndex, int count, long time) {
+        requireClientThread();
         observations.slot(windowId, slotIndex, count, time);
     }
 
     @Override
     public void onWindowClickObserved(int windowId, int slotIndex, int button, int mode, short actionNumber, long time) {
+        requireClientThread();
         observations.click(windowId, slotIndex, button, mode, actionNumber, time);
     }
 
     @Override
     public ContainerHookDecision onWindowOpen(ContainerWindowEvent event) {
+        requireClientThread();
         if (leaseController.hasActiveLease()) {
             releaseAllSimulatedInputs(MotorReasonCodes.PLAYER_TAKEOVER);
         }
@@ -223,6 +255,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public void onWindowClosed(int windowId, long closedAtMonotonicNanos) {
+        requireClientThread();
         try {
             observations.close(windowId, closedAtMonotonicNanos);
         } finally {
@@ -239,6 +272,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         short actionNumber,
         boolean accepted,
         long receivedAtMonotonicNanos) {
+        requireClientThread();
         try {
             observations.transaction(windowId, actionNumber, accepted, receivedAtMonotonicNanos);
         } finally {
@@ -261,6 +295,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         List<SlotSnapshot> playerSlots,
         SlotSnapshot cursorSlot,
         long receivedAtMonotonicNanos) {
+        requireClientThread();
         MotorExecutionReport report = atomicCoordinator.onWindowItemsSynced(
             windowId,
             containerSlots,
@@ -280,6 +315,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         SlotSnapshot cursorSlot,
         Map<String, String> protocolAttributes,
         long receivedAtMonotonicNanos) {
+        requireClientThread();
         MotorExecutionReport report = atomicCoordinator.onCustomProtocolUpdate(
             adapterId,
             windowId,
@@ -298,6 +334,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
         MotorPlayerController.DirectStorageSnapshot afterStorage,
         List<SlotSnapshot> afterPlayerSlots,
         long receivedAtMonotonicNanos) {
+        requireClientThread();
         MotorExecutionReport report = atomicCoordinator.onDirectBlockStorageSynced(
             targetPosition,
             afterStorage,
@@ -312,6 +349,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public void onSessionStarted(SessionId sessionId, DimensionId dimensionId, long epochMillis) {
+        requireClientThread();
         this.activeSessionId = Objects.requireNonNull(sessionId, "sessionId");
         this.activeDimensionId = Objects.requireNonNull(dimensionId, "dimensionId");
         observations.reset(sessionId, dimensionId);
@@ -321,6 +359,7 @@ public final class PlatformMotorService implements MotorService, ContainerWindow
 
     @Override
     public void onSessionInvalidated(SessionId previousSessionId, String reason, long epochMillis) {
+        requireClientThread();
         if (!Objects.equals(previousSessionId, activeSessionId)) {
             return;
         }
